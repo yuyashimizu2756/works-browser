@@ -146,9 +146,9 @@ function secondsText(value: number): string {
 /**
  * ライトボックス / プレイヤー（#5 / #8）。
  *
- * - 画像: `←` / `→` で移動、ホイールでズーム、`0` で原寸、`Shift+F` で全画面、`Esc` で閉じる
+ * - 画像: `←` / `→` で移動、ホイールでズーム、`0` で原寸、`F` で全画面、`Esc` で閉じる
  * - 動画: `Space` 再生 / 停止、`←` / `→` ±5 秒、`Shift+←` / `→` 前後ファイル
- * - #8 / #51: 上部バー / `⋯` からお気に入り（`F`・表示中ファイル）・評価（`1`〜`5` / `Shift+0`）・
+ * - #8 / #51: 上部バー / `⋯` からお気に入り（`Shift+F`・表示中ファイル）・評価（`1`〜`5` / `Shift+0`）・
  *   タグ（`T`）・生成情報（`I`）・スライドショー（`S`）・フォルダ / パス / ゴミ箱
  * - 動画の再生位置は 5 秒ごと・一時停止 / シーク / 閉じる時に保存し、次回は続きから
  * - 動画のシークバー上では、カーソル地点のフレームを 150ms 後に小さくプレビュー（#47）
@@ -1415,9 +1415,9 @@ export function Lightbox({
                 'text-white/80 hover:bg-white/10',
                 favorite && 'text-[var(--highlight)]',
               )}
-              aria-label={favorite ? 'お気に入りから外す（F）' : 'お気に入りに追加（F）'}
+              aria-label={favorite ? 'お気に入りから外す（Shift+F）' : 'お気に入りに追加（Shift+F）'}
               aria-pressed={favorite}
-              title={favorite ? 'お気に入りから外す（F）' : 'お気に入りに追加（F）'}
+              title={favorite ? 'お気に入りから外す（Shift+F）' : 'お気に入りに追加（Shift+F）'}
               disabled={fileFavoriteBusy}
               data-lightbox-favorite-toggle
               onClick={toggleFavorite}
@@ -1471,8 +1471,8 @@ export function Lightbox({
           variant="ghost"
           size="icon-sm"
           className="flex-none text-white hover:bg-white/10"
-          aria-label={isFullscreen ? '全画面を解除（Shift+F）' : '全画面（Shift+F）'}
-          title={isFullscreen ? '全画面を解除（Shift+F）' : '全画面（Shift+F）'}
+          aria-label={isFullscreen ? '全画面を解除（F）' : '全画面（F）'}
+          title={isFullscreen ? '全画面を解除（F）' : '全画面（F）'}
           data-lightbox-fullscreen
           onClick={toggleFullscreen}
         >

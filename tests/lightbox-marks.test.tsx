@@ -135,7 +135,7 @@ describe('#13 ライトボックスのマーク', () => {
     await waitFor(() => expect(marks()).toHaveAttribute('data-lightbox-marks-loaded', 'true'))
     expect(marks()).toHaveAttribute('data-lightbox-favorite', 'true')
 
-    fireEvent.click(screen.getByLabelText('お気に入りから外す（F）'))
+    fireEvent.click(screen.getByLabelText('お気に入りから外す（Shift+F）'))
     expect(marks()).toHaveAttribute('data-lightbox-favorite', 'false')
 
     await act(async () => {
@@ -231,9 +231,9 @@ describe('#37 マーク読み込み直後のキー入力（#35 の再発検出�
     fireEvent.keyDown(window, { key: '3', code: 'Digit3' })
     expect(payloads[0]).toEqual({ rating: 3 })
 
-    // 保存完了前に F（★）。#51 で★はファイル単位なので mark を触らない。
+    // 保存完了前に Shift+F（★）。#51 で★はファイル単位なので mark を触らない。
     act(() => {
-      staleListener(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF' }))
+      staleListener(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', shiftKey: true }))
     })
 
     // 評価の書き込みは 1 回だけ。★は file 用コマンドへ行く。
@@ -267,7 +267,7 @@ describe('#37 マーク読み込み直後のキー入力（#35 の再発検出�
     fireEvent.keyDown(window, { key: '3', code: 'Digit3' })
     expect(setWorkMark).not.toHaveBeenCalled()
     // #51: ★はファイル単位なので、評価の読み込み状態に関係なく効く。
-    fireEvent.keyDown(window, { key: 'F', code: 'KeyF' })
+    fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
     expect(setFileFavorite).toHaveBeenCalledWith(11, true)
   })
 })

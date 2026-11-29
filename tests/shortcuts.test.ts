@@ -47,11 +47,11 @@ describe('resolveListShortcut', () => {
     expect(resolveListShortcut(press('Escape'))).toEqual({ kind: 'close' })
   })
 
-  it('ライトボックスは F = 表示中ファイルの★ / Shift+F = 全画面（#51）', () => {
-    expect(matchesShortcut('detail-favorite', press('F'))).toBe(true)
-    expect(matchesShortcut('detail-favorite', press('F', { shiftKey: true }))).toBe(false)
-    expect(matchesShortcut('detail-fullscreen', press('F', { shiftKey: true }))).toBe(true)
-    expect(matchesShortcut('detail-fullscreen', press('F'))).toBe(false)
+  it('ライトボックスは F = 全画面 / Shift+F = 表示中ファイルの★（#51）', () => {
+    expect(matchesShortcut('detail-fullscreen', press('F'))).toBe(true)
+    expect(matchesShortcut('detail-fullscreen', press('F', { shiftKey: true }))).toBe(false)
+    expect(matchesShortcut('detail-favorite', press('F', { shiftKey: true }))).toBe(true)
+    expect(matchesShortcut('detail-favorite', press('F'))).toBe(false)
   })
 
   it('入力欄・選択欄・contenteditable では無効', () => {

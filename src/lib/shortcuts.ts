@@ -260,9 +260,9 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'detail-fullscreen',
     group: 'detail',
-    keys: 'Shift+F',
-    description: '全画面の切り替え（F はお気に入り）',
-    match: { key: ['f', 'F'], shift: true },
+    keys: 'F',
+    description: '全画面の切り替え',
+    match: { key: ['f', 'F'], shift: false },
   },
   {
     id: 'detail-reset',
@@ -282,9 +282,9 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'detail-favorite',
     group: 'detail',
-    keys: 'F',
-    description: '表示中のファイルのお気に入りを切り替え（Shift+F は全画面）',
-    match: { key: ['f', 'F'], shift: false },
+    keys: 'Shift+F',
+    description: '表示中のファイルのお気に入りを切り替え（F は全画面）',
+    match: { key: ['f', 'F'], shift: true },
   },
   {
     id: 'detail-rate',

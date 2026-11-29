@@ -83,19 +83,19 @@ afterEach(() => {
 
 describe('#8 上部バーとキーボード', () => {
   it('新しいキーがショートカット定義にあり、既存キーと重ならない', () => {
-    expect(shortcutKeys('detail-favorite')).toBe('F')
-    expect(shortcutKeys('detail-fullscreen')).toBe('Shift+F')
+    expect(shortcutKeys('detail-favorite')).toBe('Shift+F')
+    expect(shortcutKeys('detail-fullscreen')).toBe('F')
     expect(shortcutKeys('detail-rate')).toBe('1〜5')
     expect(shortcutKeys('detail-unrated')).toBe('Shift+0')
     expect(shortcutKeys('detail-tags')).toBe('T')
     expect(shortcutKeys('detail-meta')).toBe('I')
     expect(shortcutKeys('detail-slideshow')).toBe('S')
 
-    expect(matchesShortcut('detail-favorite', { key: 'F' })).toBe(true)
-    // Shift+F は全画面（お気に入りにはならない）
-    expect(matchesShortcut('detail-favorite', { key: 'F', shiftKey: true })).toBe(false)
-    expect(matchesShortcut('detail-fullscreen', { key: 'F', shiftKey: true })).toBe(true)
-    expect(matchesShortcut('detail-fullscreen', { key: 'F' })).toBe(false)
+    expect(matchesShortcut('detail-favorite', { key: 'F', shiftKey: true })).toBe(true)
+    // F は全画面（お気に入りにはならない）
+    expect(matchesShortcut('detail-favorite', { key: 'F' })).toBe(false)
+    expect(matchesShortcut('detail-fullscreen', { key: 'F' })).toBe(true)
+    expect(matchesShortcut('detail-fullscreen', { key: 'F', shiftKey: true })).toBe(false)
     // 評価の 1〜5 は Shift 付きでは反応しない
     expect(matchesShortcut('detail-rate', { key: '3' })).toBe(true)
     expect(matchesShortcut('detail-rate', { key: '3', shiftKey: true })).toBe(false)
@@ -104,7 +104,7 @@ describe('#8 上部バーとキーボード', () => {
     expect(matchesShortcut('detail-unrated', { code: 'Digit0', shiftKey: true })).toBe(true)
   })
 
-  it('F で表示中ファイルのお気に入り、1〜5 と Shift+0 で評価が保存される', async () => {
+  it('Shift+F で表示中ファイルのお気に入り、1〜5 と Shift+0 で評価が保存される', async () => {
     const fake = createFakeTagData()
     setTagData(fake.data)
     const setFileFavorite = vi
@@ -128,7 +128,7 @@ describe('#8 上部バーとキーボード', () => {
       ),
     )
 
-    fireEvent.keyDown(window, { key: 'F', code: 'KeyF' })
+    fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
     await waitFor(() =>
       expect(document.querySelector('[data-lightbox-marks]')).toHaveAttribute(
         'data-lightbox-favorite',
