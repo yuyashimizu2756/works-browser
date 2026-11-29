@@ -164,6 +164,11 @@ pub fn respond(db_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> 
     let Some(path) = path else {
         return error_response(StatusCode::NOT_FOUND, "ファイルが見つかりません");
     };
+    // #54: 索引に残っていても実体が無い（アプリ外でリネーム / 移動された）。
+    // UI は 404 を `<img>` / `<video>` の error で拾い、索引から外す。
+    if !path.is_file() {
+        return error_response(StatusCode::NOT_FOUND, "ファイルが見つかりません");
+    }
 
     match serve_file(&path, request.headers().get(header::RANGE)) {
         Ok(response) => response,
@@ -461,6 +466,11 @@ mod tests {
 
         // 存在しない ID は 404
         let request = Request::builder().uri("/999").body(Vec::new()).unwrap();
+        assert_eq!(respond(&db_path, &request).status(), StatusCode::NOT_FOUND);
+
+        // #54: 索引に残っていても実体が無ければ 404（UI が索引から外す）
+        std::fs::remove_file(&path).unwrap();
+        let request = Request::builder().uri("/1").body(Vec::new()).unwrap();
         assert_eq!(respond(&db_path, &request).status(), StatusCode::NOT_FOUND);
 
         // ID でないパスは 400

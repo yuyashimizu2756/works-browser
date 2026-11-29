@@ -3,9 +3,10 @@
 //! スキーマは `docs/scan-design.md` の 4 章が正。バージョンは `meta` テーブルの
 //! `version` キーで管理し、`SCHEMA_VERSION` を上げたときに差分マイグレーションを足す。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
@@ -14,7 +15,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -340,6 +341,15 @@ ALTER TABLE files ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_files_favorite ON files(favorite) WHERE favorite = 1;
 "#;
 
+/// 実体なしで除去した件数（#54、スキーマ v14）。
+///
+/// 走査後の突き合わせ（[`reconcile_missing`]）や、実体が無いファイルを開いたときの
+/// 除去件数を `scan_runs` に残す。`removed`（走査で見つからなかった件数）とは分け、
+/// 「索引にはあったが実体が無かった」件数だけを数える。
+const SCHEMA_V14: &str = r#"
+ALTER TABLE scan_runs ADD COLUMN missing_removed INTEGER NOT NULL DEFAULT 0;
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -498,6 +508,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 
     if current < 13 {
         conn.execute_batch(SCHEMA_V13)?;
+    }
+
+    if current < 14 {
+        conn.execute_batch(SCHEMA_V14)?;
     }
 
     if current < SCHEMA_VERSION {
@@ -1120,13 +1134,16 @@ pub struct ScanRunResult<'a> {
     pub files: u64,
     pub works: u64,
     pub total_bytes: i64,
+    /// #54: 実体が無いために索引から外した件数。
+    pub missing_removed: u64,
 }
 
 pub fn finish_scan_run(conn: &Connection, run_id: i64, result: &ScanRunResult<'_>) -> Result<()> {
     conn.execute(
         "UPDATE scan_runs SET finished_at = ?1, status = ?2, added = ?3, updated = ?4,
-       removed = ?5, duplicates = ?6, files = ?7, works = ?8, total_bytes = ?9
-     WHERE id = ?10",
+       removed = ?5, duplicates = ?6, files = ?7, works = ?8, total_bytes = ?9,
+       missing_removed = ?10
+     WHERE id = ?11",
         params![
             now_ms(),
             result.status,
@@ -1137,6 +1154,7 @@ pub fn finish_scan_run(conn: &Connection, run_id: i64, result: &ScanRunResult<'_
             result.files as i64,
             result.works as i64,
             result.total_bytes,
+            result.missing_removed as i64,
             run_id
         ],
     )?;
@@ -2331,6 +2349,194 @@ pub fn remove_file_rows(conn: &mut Connection, ids: &[i64]) -> Result<RemovedRow
 
     transaction.commit()?;
     Ok(RemovedRows { files, works })
+}
+
+// ---------------------------------------------------------------------------
+// 索引と実体の突き合わせ（#54）
+// ---------------------------------------------------------------------------
+
+/// 起動時に全件を突き合わせる上限（これ以下なら毎回、超えたら間引く）。
+///
+/// 1,500 件で 1 秒以内に収まることを前提に、数百万件の索引で起動のたびに
+/// 全ファイルを stat しないためのしきい値。
+pub const RECONCILE_FULL_CHECK_LIMIT: u64 = 20_000;
+
+/// 上限を超えた索引で、前回の突き合わせからこの時間が経つまで再実行しない。
+pub const RECONCILE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 前回の突き合わせ完了時刻（ms）を `meta` に保存するキー。
+pub const RECONCILE_META_KEY: &str = "missing_checked_at";
+
+/// 1 回の DELETE で扱う id 数（SQLite のパラメータ上限に余裕を持たせる）。
+const RECONCILE_CHUNK: usize = 500;
+
+/// 実体なしで除去した 1 ルート分の件数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MissingRemovalCount {
+    pub root_id: i64,
+    pub removed: u64,
+}
+
+/// [`reconcile_missing`] の結果。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ReconcileReport {
+    /// 実体を確認したファイル数（ルートが見つからない分は含めない）。
+    pub checked: u64,
+    /// 索引から外したファイル数。
+    pub removed: u64,
+    /// ルートごとの除去件数。
+    pub roots: Vec<MissingRemovalCount>,
+    /// 件数が多いため今回は間引いた（何もしなかった）。
+    pub skipped: bool,
+    pub duration_ms: u64,
+}
+
+/// 索引と実体を突き合わせ、存在しないファイルの行を索引から外す（#54）。
+///
+/// - ルートの実パス自体が無い（ドライブ未接続・移動）場合は、そのルートを**触らない**。
+///   読み取り不能なだけで索引を消さないため。
+/// - 除去した作品は [`remove_file_rows`] が `file_count` / `total_bytes` / `kind` と
+///   カバーを再計算し、空になった作品を削除する。
+/// - `force = false` のとき、索引が [`RECONCILE_FULL_CHECK_LIMIT`] を超えていて
+///   前回から [`RECONCILE_INTERVAL_MS`] 未満なら `skipped = true` を返す。
+///
+/// `scan_runs` への記録は呼び出し側が [`record_missing_removed`] で行う
+/// （走査中は現在の走査結果にまとめて書くため）。
+pub fn reconcile_missing(conn: &mut Connection, force: bool) -> Result<ReconcileReport> {
+    let started = Instant::now();
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))?;
+    let total = total.max(0) as u64;
+
+    if !force && total > RECONCILE_FULL_CHECK_LIMIT {
+        let last = get_meta(conn, RECONCILE_META_KEY)?.and_then(|value| value.parse::<i64>().ok());
+        if last.is_some_and(|last| now_ms().saturating_sub(last) < RECONCILE_INTERVAL_MS) {
+            return Ok(ReconcileReport {
+                skipped: true,
+                duration_ms: started.elapsed().as_millis() as u64,
+                ..ReconcileReport::default()
+            });
+        }
+    }
+
+    let mut missing: Vec<(i64, i64)> = Vec::new();
+    let mut checked = 0u64;
+    let mut root_presence: HashMap<i64, (bool, String)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT f.id, w.root_id, r.real_path, f.rel_path
+               FROM files f
+               JOIN works w ON w.id = f.work_id
+               JOIN roots r ON r.id = w.root_id
+              ORDER BY f.id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let file_id: i64 = row.get(0)?;
+            let root_id: i64 = row.get(1)?;
+            let root_real: String = row.get(2)?;
+            let rel_path: String = row.get(3)?;
+
+            let (root_exists, root_path) = root_presence
+                .entry(root_id)
+                .or_insert_with(|| (Path::new(&root_real).is_dir(), root_real.clone()));
+            if !*root_exists {
+                // ドライブ未接続など。実体が無いのではなく「読めない」ので残す。
+                continue;
+            }
+
+            checked += 1;
+            if !join_root(root_path, &rel_path).is_file() {
+                missing.push((file_id, root_id));
+            }
+        }
+    }
+
+    let mut counts: HashMap<i64, u64> = HashMap::new();
+    let mut removed = 0u64;
+    for chunk in missing.chunks(RECONCILE_CHUNK) {
+        let ids: Vec<i64> = chunk.iter().map(|(id, _)| *id).collect();
+        let result = remove_file_rows(conn, &ids)?;
+        removed += result.files;
+        if result.files > 0 {
+            for (_, root_id) in chunk {
+                *counts.entry(*root_id).or_default() += 1;
+            }
+        }
+    }
+
+    set_meta(conn, RECONCILE_META_KEY, &now_ms().to_string())?;
+    let mut roots: Vec<MissingRemovalCount> = counts
+        .into_iter()
+        .map(|(root_id, removed)| MissingRemovalCount { root_id, removed })
+        .collect();
+    roots.sort_by_key(|entry| entry.root_id);
+
+    Ok(ReconcileReport {
+        checked,
+        removed,
+        roots,
+        skipped: false,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+/// 実体が無ければ 1 件だけ索引から外す（ファイルを開いたとき用・#54）。
+///
+/// 実体がある / ルートが読めない（未接続）なら何もせず `false`。
+/// 除去したときは最新の `scan_runs` に件数を足す。
+pub fn remove_missing_file(conn: &mut Connection, file_id: i64) -> Result<bool> {
+    let row: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT w.root_id, r.real_path, f.rel_path
+               FROM files f
+               JOIN works w ON w.id = f.work_id
+               JOIN roots r ON r.id = w.root_id
+              WHERE f.id = ?1",
+            [file_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((root_id, root_real, rel_path)) = row else {
+        return Ok(false);
+    };
+    if !Path::new(&root_real).is_dir() {
+        return Ok(false);
+    }
+    if join_root(&root_real, &rel_path).is_file() {
+        return Ok(false);
+    }
+
+    let result = remove_file_rows(conn, &[file_id])?;
+    if result.files > 0 {
+        record_missing_removed(
+            conn,
+            &[MissingRemovalCount {
+                root_id,
+                removed: result.files,
+            }],
+        )?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// ルートごとの「実体なしで除去した件数」を、そのルートの最新の `scan_runs` に足す。
+///
+/// 起動時の突き合わせやオープン時の除去には走査中の `run_id` が無いため、
+/// 直近の走査結果へ記録する（新しい走査行は作らない = 「最終走査」を汚さない）。
+pub fn record_missing_removed(conn: &Connection, counts: &[MissingRemovalCount]) -> Result<()> {
+    for count in counts {
+        if count.removed == 0 {
+            continue;
+        }
+        conn.execute(
+            "UPDATE scan_runs SET missing_removed = missing_removed + ?1
+              WHERE id = (SELECT id FROM scan_runs
+                           WHERE root_id = ?2 ORDER BY id DESC LIMIT 1)",
+            params![count.removed as i64, count.root_id],
+        )?;
+    }
+    Ok(())
 }
 
 /// Undo 用: 削除前のスナップショットから `works` / `files` の行を戻す。

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::config::{self, AppConfig};
@@ -104,6 +105,48 @@ fn error_message(error: &IndexError) -> String {
 
 fn open(state: &State<'_, AppState>) -> Result<Connection, String> {
     db::open(&state.db_path).map_err(|error| error_message(&error))
+}
+
+/// #54: 実体なしで索引から外したことを UI に伝えるイベントのペイロード。
+#[derive(Debug, Clone, Serialize)]
+pub struct IndexChanged {
+    pub removed: u64,
+}
+
+/// #54: `open_file` の結果。`removed = true` は実体なしで索引から外した。
+#[derive(Debug, Clone, Serialize)]
+pub struct OpenFileResult {
+    pub opened: bool,
+    pub removed: bool,
+}
+
+/// #54: 起動後、索引と実体を突き合わせる（バックグラウンド）。
+///
+/// UI の読み込みと競合しないよう待たずに走らせ、除去があったときだけ
+/// `index://changed` を流す（一覧・件数・カバーを読み直すきっかけ）。
+pub fn reconcile_on_startup(app: &AppHandle) {
+    let db_path = app.state::<AppState>().db_path.clone();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let Ok(mut conn) = db::open(&db_path) else {
+            return;
+        };
+        let Ok(report) = db::reconcile_missing(&mut conn, false) else {
+            eprintln!("索引と実体の突き合わせに失敗しました");
+            return;
+        };
+        if report.removed > 0 {
+            if let Err(error) = db::record_missing_removed(&conn, &report.roots) {
+                eprintln!("実体なし除去の記録に失敗しました: {error}");
+            }
+            let _ = handle.emit(
+                "index://changed",
+                IndexChanged {
+                    removed: report.removed,
+                },
+            );
+        }
+    });
 }
 
 /// #46: 中間ファイル（`segments/` 配下の素材）も一覧・検索に出すか。
@@ -681,13 +724,54 @@ pub fn file_path(state: State<'_, AppState>, file_id: i64) -> Result<String, Str
 /// 既定のアプリ（外部プレイヤー）でファイルを開く（#26）。
 ///
 /// 解決は [`file_path`] と同じ。`explorer <file>` は関連付けられたアプリへ渡す。
+///
+/// #54: 実体が無ければ開かず、その行を索引から外して `removed = true` を返す。
+/// UI は「ファイルが見つかりません（索引から外しました）」を出す。
 #[tauri::command]
-pub fn open_file(state: State<'_, AppState>, file_id: i64) -> Result<(), String> {
-    let conn = open(&state)?;
+pub fn open_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_id: i64,
+) -> Result<OpenFileResult, String> {
+    let mut conn = open(&state)?;
     let path = db::file_absolute_path(&conn, file_id)
         .map_err(|error| error_message(&error))?
         .ok_or_else(|| format!("ファイル {file_id} が見つかりません"))?;
-    reveal::open(&path)
+    if !path.is_file() {
+        let removed =
+            db::remove_missing_file(&mut conn, file_id).map_err(|error| error_message(&error))?;
+        if removed {
+            let _ = app.emit("index://changed", IndexChanged { removed: 1 });
+        }
+        return Ok(OpenFileResult {
+            opened: false,
+            removed,
+        });
+    }
+    reveal::open(&path)?;
+    Ok(OpenFileResult {
+        opened: true,
+        removed: false,
+    })
+}
+
+/// #54: メディア（ライトボックス）を開けなかったときに呼ぶ。
+///
+/// 実体がある場合（コーデック非対応など）は何もせず `false`。
+/// 実体が無ければ行を索引から外して `true` を返す。
+#[tauri::command]
+pub fn drop_missing_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_id: i64,
+) -> Result<bool, String> {
+    let mut conn = open(&state)?;
+    let removed =
+        db::remove_missing_file(&mut conn, file_id).map_err(|error| error_message(&error))?;
+    if removed {
+        let _ = app.emit("index://changed", IndexChanged { removed: 1 });
+    }
+    Ok(removed)
 }
 
 /// エクスプローラで作品フォルダを開く（#5）。

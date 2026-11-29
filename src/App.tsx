@@ -571,6 +571,13 @@ export default function App() {
         if (!disposed) setProgress(null)
       }),
     )
+    // #54: 起動時 / ファイルを開いたときの突き合わせで行が消えたら読み直す。
+    track(
+      listen<{ removed: number }>('index://changed', (event) => {
+        if (disposed || !(event.payload?.removed > 0)) return
+        void refresh()
+      }),
+    )
     // #15: 大量削除の進捗（done / total）。削除中ダイアログに出す。
     track(
       listen<DeleteProgress>('delete://progress', (event) => {
@@ -582,7 +589,7 @@ export default function App() {
       disposed = true
       for (const unlisten of unlisteners) unlisten()
     }
-  }, [bench])
+  }, [bench, refresh])
 
   const handleScan = useCallback(
     async (rootId: number) => {
@@ -599,9 +606,13 @@ export default function App() {
             `このルートのファイルはすべて他のルート（#${summary.duplicate_of}）と同一実体のため索引しませんでした`,
           )
         } else {
+          const missing =
+            summary.missing_removed > 0
+              ? ` / 実体なしで除去 ${formatCount(summary.missing_removed)}`
+              : ''
           setNotice(
             `走査しました: ${formatCount(summary.files)} ファイル / ${formatCount(summary.works)} 作品` +
-              `（追加 ${formatCount(summary.added)} / 更新 ${formatCount(summary.updated)} / 削除 ${formatCount(summary.removed)}）`,
+              `（追加 ${formatCount(summary.added)} / 更新 ${formatCount(summary.updated)} / 削除 ${formatCount(summary.removed)}${missing}）`,
           )
         }
         await reloadAll()

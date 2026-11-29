@@ -236,6 +236,8 @@ export function Lightbox({
    */
   const [notices, setNotices] = useState<LightboxNotice[]>([])
   const noticeSeq = useRef(0)
+  /** #54: 実体なしの確認はファイルごとに 1 回だけ（fallback 画像の error で重複しない）。 */
+  const missingChecked = useRef(new Set<number>())
 
   /**
    * #10: `<video>` に適用する値の「現在値」。`onLoadedMetadata` は React の
@@ -392,6 +394,28 @@ export function Lightbox({
       pushNotice(message)
     },
     [pushNotice],
+  )
+
+  /**
+   * #54: `<img>` / `<video>` が読めなかったとき、実体の有無を Rust に確認する。
+   * 実体があれば（コーデック非対応など）何もしない。無ければ索引から外し、
+   * 一覧を読み直すイベント（`index://changed`）は Rust が流す。
+   */
+  const reportMissingFile = useCallback(
+    (fileId: number) => {
+      if (bench || missingChecked.current.has(fileId)) return
+      missingChecked.current.add(fileId)
+      const check = api.dropMissingFile
+      if (typeof check !== 'function') return
+      void check(fileId)
+        .then((removed) => {
+          if (removed) pushNotice('ファイルが見つかりません（索引から外しました）', 'error')
+        })
+        .catch(() => {
+          // 索引を開けない等。再生の失敗表示は既存の経路に任せる
+        })
+    },
+    [bench, pushNotice],
   )
 
   // 先頭の通知を一定時間で消す（次があれば続けて表示する）
@@ -1079,7 +1103,18 @@ export function Lightbox({
     }
     void api
       .openFile(file.id)
-      .then(() => showNotice('外部プレイヤーで開きました'))
+      .then((result) => {
+        // #54: 実体が無ければ Rust が索引から外している。
+        if (result?.removed) {
+          pushNotice('ファイルが見つかりません（索引から外しました）', 'error')
+          return
+        }
+        if (result && !result.opened) {
+          pushNotice('ファイルが見つかりません', 'error')
+          return
+        }
+        showNotice('外部プレイヤーで開きました')
+      })
       .catch((cause: unknown) =>
         pushNotice(`外部プレイヤーで開けませんでした: ${describeError(cause)}`, 'error'),
       )
@@ -1705,6 +1740,8 @@ export function Lightbox({
                   transition: panDrag.current ? 'none' : 'transform 120ms ease-out',
                 }}
                 onError={() => {
+                  // #54: 実体が無ければ索引から外してトーストを出す（実体ありは何もしない）
+                  if (file) reportMissingFile(file.id)
                   if (!imageFailed && fallbackImage) setImageFailed(true)
                 }}
               />
@@ -1834,6 +1871,8 @@ export function Lightbox({
             onSeeked={saveSnapshot}
             onError={(event) => {
               const video = event.currentTarget
+              // #54: 実体が無ければ索引から外す（形式非対応は下の既存処理だけ）
+              if (file) reportMissingFile(file.id)
               // #26: 形式非対応など。サイズ・コーデック・エラーコードを残す。
               if (file) {
                 console.warn('[lightbox] 動画を読み込めませんでした', mediaFailureInfo(file, video))
