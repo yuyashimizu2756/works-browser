@@ -27,7 +27,6 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { ToastMessage, pushToast } from '@/components/ToastStack'
 import type { FavoriteFolder, FileKindFilter, FileSortKey, FileSummary, RootInfo } from '../api'
 import { api } from '../api'
@@ -41,8 +40,8 @@ import {
   favoriteScopeKey,
   favoriteScopeLabel,
   favoriteScopeQuery,
+  favoriteSiblings,
   favoriteTreeRows,
-  nextFavoriteFolderName,
 } from '../lib/favorites'
 import type { FavoriteDropPosition, FavoriteScope } from '../lib/favorites'
 import { describeError, formatBytes, formatCount } from '../lib/format'
@@ -51,6 +50,8 @@ import type { SelectModifiers } from '../lib/selection'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
 import type { LibraryViewMode } from '../lib/viewMode'
 import { FileGrid } from './FileGrid'
+import { FolderNameDialog } from './FolderNameDialog'
+import type { FolderNameDialogMode } from './FolderNameDialog'
 import {
   createFavoriteFolder,
   deleteFavoriteFolder,
@@ -102,8 +103,8 @@ type Props = {
   onOpenRoots: () => void
   selectionResetToken?: number
   onCompareSelected?: (files: FileSummary[]) => void
-  /** ★が変わったら作品カードの「★ N」を読み直す（#51）。 */
-  onFileFavoriteChanged?: () => void
+  /** ★が変わったら作品カードの「★ N」だけを更新する（#51 / #61）。 */
+  onFileFavoriteChanged?: (file: FileSummary, next: boolean) => void
   restoreScrollTop?: number
 }
 
@@ -238,8 +239,12 @@ export function FavoritesView({
   const [dir, setDir] = useState<SortDir>('desc')
   const [counts, setCounts] = useState({ all: 0, uncategorized: 0 })
   const [busy, setBusy] = useState(false)
-  const [renamingId, setRenamingId] = useState<number | null>(null)
-  const [renameValue, setRenameValue] = useState('')
+  /** #61: フォルダの新規作成・名前変更はアプリ内ダイアログで行う。 */
+  const [folderDialog, setFolderDialog] = useState<
+    | { mode: Extract<FolderNameDialogMode, 'create'>; parentId: number | null }
+    | { mode: Extract<FolderNameDialogMode, 'rename'>; folder: FavoriteFolder }
+    | null
+  >(null)
   const [menu, setMenu] = useState<FolderMenu | null>(null)
   const [draggingFiles, setDraggingFiles] = useState<FileSummary[]>([])
   const [dropTarget, setDropTarget] = useState<{
@@ -322,7 +327,11 @@ export function FavoritesView({
     [feed.files, selection],
   )
 
-  /** 星を外す / 付ける（この画面ではほぼ「外す」）。一覧と件数を読み直す。 */
+  /**
+   * 星を外す / 付ける（この画面ではほぼ「外す」）。
+   * #61: 一覧はページごと読み直さない。変更した 1 件だけをローカルで差し替え、
+   * お気に入り絞り込みから外れるときだけ一覧から除く。
+   */
   const handleToggleFavorite = useCallback(
     async (file: FileSummary, next: boolean, folderId: number | null) => {
       if (bench) {
@@ -331,11 +340,27 @@ export function FavoritesView({
       }
       try {
         await saveFileFavorite(file.id, next, folderId)
-        feed.updateFile(file.id, {
-          favorite: next,
-          favorite_folder_id: next ? folderId : null,
-        })
-        onFileFavoriteChanged?.()
+        const scopeFolderId = scopeQuery.favoriteFolderId
+        const outOfScope =
+          !next ||
+          (scopeFolderId !== null && folderId !== scopeFolderId) ||
+          (scopeQuery.favoriteUncategorized && folderId !== null)
+        if (outOfScope) {
+          // 絞り込み（この画面は常にお気に入り）から外れた分だけローカル除去。
+          feed.removeFile(file.id)
+          setSelection((current) => {
+            if (!current.has(file.id)) return current
+            const updated = new Map(current)
+            updated.delete(file.id)
+            return updated
+          })
+        } else {
+          feed.updateFile(file.id, {
+            favorite: next,
+            favorite_folder_id: next ? folderId : null,
+          })
+        }
+        onFileFavoriteChanged?.(file, next)
         toast(
           favoriteToastMessage({
             wasFavorite: file.favorite,
@@ -343,14 +368,20 @@ export function FavoritesView({
             folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
           }),
         )
-        if (!next) feed.retry()
         await reloadFoldersAndCounts()
       } catch (cause) {
         toast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
         throw cause
       }
     },
-    [bench, feed, onFileFavoriteChanged, reloadFoldersAndCounts],
+    [
+      bench,
+      feed,
+      onFileFavoriteChanged,
+      reloadFoldersAndCounts,
+      scopeQuery.favoriteFolderId,
+      scopeQuery.favoriteUncategorized,
+    ],
   )
 
   /** 選択したファイルをお気に入りから外す（ファイルは消さない）。 */
@@ -369,7 +400,7 @@ export function FavoritesView({
       await Promise.all(selectedFiles.map((file) => api.setFileFavorite(file.id, false)))
       clearSelection()
       feed.retry()
-      onFileFavoriteChanged?.()
+      for (const file of selectedFiles) onFileFavoriteChanged?.(file, false)
       await reloadFoldersAndCounts()
       toast(`${formatCount(selectedFiles.length)} 件をお気に入りから外しました`)
     } catch (cause) {
@@ -423,16 +454,44 @@ export function FavoritesView({
   // フォルダ操作
   // -------------------------------------------------------------------------
 
-  const createFolder = useCallback(
-    async (parentId: number | null) => {
+  /** #61: 新規作成はダイアログで名前を入力してから作る。 */
+  const openCreateFolder = useCallback(
+    (parentId: number | null) => {
       if (bench) {
         toast('ベンチモードでは保存できません')
         return
       }
       if (busy) return
-      setBusy(true)
-      try {
-        const name = nextFavoriteFolderName(nodes, parentId)
+      setMenu(null)
+      setFolderDialog({ mode: 'create', parentId })
+    },
+    [bench, busy],
+  )
+
+  /** #61: 名前変更もダイアログで行う（行内 input + onBlur は入力が失われやすかった）。 */
+  const openRenameFolder = useCallback(
+    (folder: FavoriteFolder) => {
+      if (bench) {
+        toast('ベンチモードでは保存できません')
+        return
+      }
+      if (busy) return
+      setMenu(null)
+      setFolderDialog({ mode: 'rename', folder })
+    },
+    [bench, busy],
+  )
+
+  /**
+   * ダイアログの確定。成功したら閉じ（`FolderNameDialog` 側）、失敗は理由を
+   * ダイアログに出すため throw する（トーストは出さない）。
+   */
+  const submitFolderName = useCallback(
+    async (name: string) => {
+      const dialog = folderDialog
+      if (!dialog) return
+      if (dialog.mode === 'create') {
+        const parentId = dialog.parentId
         const folder = await createFavoriteFolder(name, parentId)
         if (parentId !== null) {
           setCollapsed((current) => {
@@ -442,36 +501,15 @@ export function FavoritesView({
           })
         }
         setScope(folder.id)
-        setRenamingId(folder.id)
-        setRenameValue(folder.name)
-        setMenu(null)
         await reloadCounts()
-      } catch (cause) {
-        toast(`フォルダを作成できませんでした: ${describeError(cause)}`)
-      } finally {
-        setBusy(false)
-      }
-    },
-    [bench, busy, nodes, reloadCounts],
-  )
-
-  const commitRename = useCallback(
-    async (folder: FavoriteFolder) => {
-      const name = renameValue.trim()
-      setRenamingId(null)
-      if (name === '' || name === folder.name) return
-      if (bench) {
-        toast('ベンチモードでは保存できません')
+        toast(`フォルダ「${folder.name}」を作成しました`)
         return
       }
-      try {
-        await renameFavoriteFolder(folder.id, name)
-        toast(`フォルダ名を「${name}」に変更しました`)
-      } catch (cause) {
-        toast(`名前を変更できませんでした: ${describeError(cause)}`)
-      }
+      await renameFavoriteFolder(dialog.folder.id, name)
+      await reloadCounts()
+      toast(`フォルダ名を「${name}」に変更しました`)
     },
-    [bench, renameValue],
+    [folderDialog, reloadCounts],
   )
 
   const removeFolder = useCallback(
@@ -550,7 +588,6 @@ export function FavoritesView({
         )
         clearSelection()
         feed.retry()
-        onFileFavoriteChanged?.()
         await reloadFoldersAndCounts()
         const label = folderId === null ? '未分類' : (favoriteFolderName(nodes, folderId) ?? 'フォルダ')
         toast(
@@ -564,7 +601,7 @@ export function FavoritesView({
         setBusy(false)
       }
     },
-    [bench, busy, clearSelection, feed, nodes, onFileFavoriteChanged, reloadFoldersAndCounts],
+    [bench, busy, clearSelection, feed, nodes, reloadFoldersAndCounts],
   )
 
   // -------------------------------------------------------------------------
@@ -777,7 +814,6 @@ export function FavoritesView({
 
   const folderRow = (folder: FavoriteFolder) => {
     const active = scope === folder.id
-    const renaming = renamingId === folder.id
     const drop = dropTarget?.id === folder.id ? dropTarget.position : null
     const children = nodes.some((row) => row.parent_id === folder.id)
     return (
@@ -789,7 +825,7 @@ export function FavoritesView({
         aria-expanded={children ? !collapsed.has(folder.id) : undefined}
         data-favorite-folder-row={folder.id}
         data-drop-position={drop ?? undefined}
-        draggable={!renaming && !bench}
+        draggable={!bench}
         onDragStart={(event) => handleFolderDragStart(folder, event)}
         onDragEnd={clearDrag}
         onDragOver={(event) => handleDragOver(event, folder.id)}
@@ -852,31 +888,8 @@ export function FavoritesView({
           <span className="size-4 flex-none" aria-hidden="true" />
         )}
         <Folder className="size-3.5 flex-none" aria-hidden="true" />
-        {renaming ? (
-          <Input
-            autoFocus
-            value={renameValue}
-            maxLength={60}
-            aria-label="フォルダ名"
-            className="h-6 min-w-0 flex-1 text-xs"
-            onClick={(event) => event.stopPropagation()}
-            onChange={(event) => setRenameValue(event.target.value)}
-            onBlur={() => void commitRename(folder)}
-            onKeyDown={(event) => {
-              event.stopPropagation()
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                void commitRename(folder)
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                setRenamingId(null)
-              }
-            }}
-          />
-        ) : (
-          <span className="min-w-0 flex-1 truncate">{folder.name}</span>
-        )}
-        {!renaming && folder.count > 0 && (
+        <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+        {folder.count > 0 && (
           <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
             {folder.count}
           </span>
@@ -903,7 +916,7 @@ export function FavoritesView({
               aria-label="新しいフォルダ"
               title="新しいフォルダ"
               disabled={busy}
-              onClick={() => void createFolder(typeof scope === 'number' ? scope : null)}
+              onClick={() => openCreateFolder(typeof scope === 'number' ? scope : null)}
               className="flex size-7 items-center justify-center rounded-[var(--radius-control)] text-[var(--text-secondary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Plus className="size-4" aria-hidden="true" />
@@ -993,7 +1006,7 @@ export function FavoritesView({
                   size="xs"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => void createFolder(null)}
+                  onClick={() => openCreateFolder(null)}
                 >
                   <FolderPlus aria-hidden="true" />
                   新しいフォルダ
@@ -1153,14 +1166,29 @@ export function FavoritesView({
           x={menu.x}
           y={menu.y}
           busy={busy}
-          onRename={() => {
-            setRenameValue(selectedFolder.name)
-            setRenamingId(selectedFolder.id)
-            setMenu(null)
-          }}
-          onNewFolder={() => void createFolder(selectedFolder.id)}
+          onRename={() => openRenameFolder(selectedFolder)}
+          onNewFolder={() => openCreateFolder(selectedFolder.id)}
           onDelete={() => void removeFolder(selectedFolder)}
           onClose={() => setMenu(null)}
+        />
+      )}
+
+      {folderDialog && (
+        <FolderNameDialog
+          open
+          mode={folderDialog.mode}
+          initialName={folderDialog.mode === 'rename' ? folderDialog.folder.name : ''}
+          siblingNames={
+            folderDialog.mode === 'create'
+              ? favoriteSiblings(nodes, folderDialog.parentId).map((folder) => folder.name)
+              : favoriteSiblings(
+                  nodes,
+                  folderDialog.folder.parent_id,
+                  folderDialog.folder.id,
+                ).map((folder) => folder.name)
+          }
+          onSubmit={submitFolderName}
+          onClose={() => setFolderDialog(null)}
         />
       )}
     </div>

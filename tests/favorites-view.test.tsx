@@ -86,11 +86,13 @@ const source: FilePageSource = async (query: FileQuery): Promise<FilePage> => {
 
 function renderView(overrides: { counts?: { all: number; uncategorized: number } } = {}) {
   const onViewModeChange = vi.fn()
+  const onOpenFile = vi.fn()
+  const sourceSpy = vi.fn(source)
   const view = render(
     <FavoritesView
       roots={[]}
       rootAccents={new Map()}
-      source={source}
+      source={sourceSpy}
       refreshToken={0}
       thumbnailsVisible={false}
       onToggleThumbnails={vi.fn()}
@@ -99,11 +101,11 @@ function renderView(overrides: { counts?: { all: number; uncategorized: number }
       searchRef={{ current: null }}
       viewMode="favorites"
       onViewModeChange={onViewModeChange}
-      onOpenFile={vi.fn()}
+      onOpenFile={onOpenFile}
       onOpenRoots={vi.fn()}
     />,
   )
-  return { view, onViewModeChange }
+  return { view, onViewModeChange, onOpenFile, sourceSpy }
 }
 
 function dataTransfer() {
@@ -283,5 +285,101 @@ describe('#59 削除と移動', () => {
     expect(vi.mocked(window.confirm).mock.calls.at(-1)?.[0]).toContain(
       '中の 2 件は未分類に移動します',
     )
+  })
+})
+
+describe('#61 ★で一覧を作り直さない', () => {
+  it('★を外してもページを再取得せず、その 1 件だけをローカルで除く', async () => {
+    const { onOpenFile, sourceSpy } = renderView()
+    await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(3))
+    const callsAfterFirstPage = sourceSpy.mock.calls.length
+
+    const star = document.querySelector<HTMLElement>('[data-file-id="1"] [data-file-favorite]')!
+    fireEvent.click(star)
+
+    await waitFor(() => expect(api.setFileFavorite).toHaveBeenCalledWith(1, false))
+    // 一覧（source）は読み直さない
+    expect(sourceSpy.mock.calls.length).toBe(callsAfterFirstPage)
+    // お気に入りから外れた 1 件だけが消える
+    await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(2))
+    expect(document.querySelector('[data-file-id="1"]')).toBeNull()
+    // ★の操作でファイルが開かない
+    expect(onOpenFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('#61 フォルダの新規作成・名前変更ダイアログ', () => {
+  async function openCreateDialog(): Promise<HTMLElement> {
+    renderView()
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-favorite-folder-row]').length).toBe(3),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '新しいフォルダ' }))
+    return screen.findByRole('textbox', { name: 'フォルダ名' })
+  }
+
+  it('名前を入力して Enter で新規作成する', async () => {
+    const input = await openCreateDialog()
+
+    fireEvent.change(input, { target: { value: '新規フォルダ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(api.createFavoriteFolder).toHaveBeenCalledWith(null, '新規フォルダ'),
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('空名はエラーになり、作られない', async () => {
+    await openCreateDialog()
+
+    fireEvent.click(screen.getByRole('button', { name: '作成' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('フォルダ名を入力してください')
+    expect(api.createFavoriteFolder).not.toHaveBeenCalled()
+  })
+
+  it('同じ階層の同名はエラーになり、作られない', async () => {
+    const input = await openCreateDialog()
+
+    fireEvent.change(input, { target: { value: '素材' } })
+    fireEvent.click(screen.getByRole('button', { name: '作成' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '「素材」は同じ階層に既にあります',
+    )
+    expect(api.createFavoriteFolder).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('Esc でキャンセルすると作られない', async () => {
+    const input = await openCreateDialog()
+
+    fireEvent.change(input, { target: { value: '作らない' } })
+    fireEvent.keyDown(input, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.createFavoriteFolder).not.toHaveBeenCalled()
+  })
+
+  it('右クリックメニューから名前を変更し、Enter で保存する', async () => {
+    renderView()
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-favorite-folder-row]').length).toBe(3),
+    )
+
+    fireEvent.contextMenu(document.querySelector('[data-favorite-folder-row="1"]') as HTMLElement, {
+      clientX: 20,
+      clientY: 20,
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '名前を変更' }))
+
+    const input = await screen.findByRole('textbox', { name: 'フォルダ名' })
+    expect(input).toHaveValue('参考')
+    fireEvent.change(input, { target: { value: '改名' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(api.renameFavoriteFolder).toHaveBeenCalledWith(1, '改名'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

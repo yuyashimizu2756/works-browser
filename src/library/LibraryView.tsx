@@ -240,8 +240,6 @@ export function LibraryView({
   const [smartFolders, setSmartFolders] = useState<SmartFolder[]>([])
   // #6: タグ・評価を変えたらグリッドを読み直す（件数と並び順に反映する）
   const [marksVersion, setMarksVersion] = useState(0)
-  // #51: ファイルの★変更で作品カードの「★ N」だけを読み直す（ファイル一覧は再取得しない）。
-  const [worksVersion, setWorksVersion] = useState(0)
   const [tagOpen, setTagOpen] = useState(false)
   const [markOpen, setMarkOpen] = useState(false)
   // #57: 作品カードをルートへドラッグ&ドロップして移動する。
@@ -341,7 +339,7 @@ export function LibraryView({
       metaQuery: metaSearch ? search : undefined,
     },
     source,
-    refreshToken: refreshToken + marksVersion + worksVersion,
+    refreshToken: refreshToken + marksVersion,
   })
 
   const rootLabels = useMemo(
@@ -400,6 +398,20 @@ export function LibraryView({
   const showFavoriteFiles = useCallback(() => {
     onViewModeChange('favorites')
   }, [onViewModeChange])
+  /**
+   * #51 / #61: ファイルの★が変わったら、作品カードの「★ N」だけをローカル更新する。
+   * 作品一覧もファイル一覧も再取得しない（サムネイルの再マウントを起こさない）。
+   */
+  const handleFileFavoriteChanged = useCallback(
+    (file: FileSummary, next: boolean) => {
+      if (file.favorite === next) return
+      const delta = next ? 1 : -1
+      feed.updateWork(file.work_id, (work) => ({
+        favorite_files: Math.max(0, (work.favorite_files ?? 0) + delta),
+      }))
+    },
+    [feed.updateWork],
+  )
   const hasFilters =
     search.trim() !== '' ||
     kind !== 'all' ||
@@ -1191,7 +1203,7 @@ export function LibraryView({
             roots={roots}
             rootAccents={rootAccents}
             source={fileSource}
-            refreshToken={refreshToken + marksVersion + worksVersion}
+            refreshToken={refreshToken + marksVersion}
             thumbnailsVisible={timelineThumbnailsVisible}
             onToggleThumbnails={toggleTimelineThumbnails}
             bench={bench}
@@ -1204,7 +1216,7 @@ export function LibraryView({
             onOpenRoots={onOpenRoots}
             selectionResetToken={selectionResetToken}
             onCompareSelected={openCompareForFiles}
-            onFileFavoriteChanged={() => setWorksVersion((value) => value + 1)}
+            onFileFavoriteChanged={handleFileFavoriteChanged}
             restoreScrollTop={scrollTops.current.favorites}
           />
         </Suspense>
@@ -1247,7 +1259,7 @@ export function LibraryView({
             onToggleDir={toggleFileSortDir}
             metaSearch={fileMetaSearch}
             onMetaSearchChange={setFileMetaSearch}
-            onFileFavoriteChanged={() => setWorksVersion((value) => value + 1)}
+            onFileFavoriteChanged={handleFileFavoriteChanged}
             onShowFavorites={showFavoriteFiles}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}

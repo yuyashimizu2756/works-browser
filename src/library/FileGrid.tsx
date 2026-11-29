@@ -2,6 +2,7 @@
 import type {
   CSSProperties,
   DragEvent as ReactDragEvent,
+  MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   ReactNode,
 } from 'react'
@@ -60,6 +61,15 @@ const GRID_PADDING_X = 24
 
 /** これ以上動いたらクリックではなく矩形選択とみなす。 */
 const DRAG_THRESHOLD = 6
+
+/**
+ * #61: タイルを「開く」判定の移動量しきい値（px）。
+ * ★の押し損ない・手ぶれで開いてしまわないよう、4px 以上動いたらクリック扱いにしない。
+ */
+const TILE_CLICK_SLOP = 4
+
+/** #61: ドラッグ直後の click を捨てる時間（WebView によっては dragstart 後に click が来る）。 */
+const DRAG_CLICK_GUARD_MS = 500
 
 type Props = {
   files: FileSummary[]
@@ -190,6 +200,18 @@ function FileTile({
   )
   /** 単クリック → ダブルクリック / Enter の二重遷移ガード（#27）。 */
   const lastOpenRef = useRef(Number.NEGATIVE_INFINITY)
+  /**
+   * #61: タイルのクリック判定。pointerdown の位置から 4px 以上動いたら開かない。
+   * ★などのボタン上で押した場合も、押し損ないでタイルの click になっても開かない。
+   */
+  const pressRef = useRef<{
+    x: number
+    y: number
+    moved: boolean
+    fromControl: boolean
+  } | null>(null)
+  /** #61: ドラッグ開始〜直後の click を捨てる。 */
+  const suppressClickUntilRef = useRef(0)
   const openFile = () => {
     const now = performance.now()
     if (now - lastOpenRef.current < 500) return
@@ -197,6 +219,43 @@ function FileTile({
     // #30: 開いたファイルを勝手に一時表示しない。ここで `reveal` すると、
     // 一覧へ戻ったときにサムネイルが表示されたままになる（手動の目アイコンだけ）。
     onOpen(file)
+  }
+  const handleTilePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) {
+      pressRef.current = null
+      return
+    }
+    const target = event.target as HTMLElement
+    pressRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+      fromControl: Boolean(
+        target.closest('button, a, input, select, textarea, [role="menu"], [role="dialog"]'),
+      ),
+    }
+  }
+  const handleTilePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const press = pressRef.current
+    if (!press || press.moved) return
+    if (Math.hypot(event.clientX - press.x, event.clientY - press.y) >= TILE_CLICK_SLOP) {
+      press.moved = true
+    }
+  }
+  const handleTileClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    // ダブルクリックの 2 回目・右クリック相当は開かない
+    if (event.detail > 1 || event.button !== 0) return
+    const press = pressRef.current
+    pressRef.current = null
+    if (performance.now() < suppressClickUntilRef.current) return
+    if (press && (press.moved || press.fromControl)) return
+    openFile()
+  }
+  const handleTileDragStart = (event: ReactDragEvent<HTMLDivElement>) => {
+    // #61: D&D の後始末で来る click を「開く」にしない
+    suppressClickUntilRef.current = performance.now() + DRAG_CLICK_GUARD_MS
+    pressRef.current = null
+    onFileDragStart?.(file, event)
   }
   const resumeAt = file.kind === 'video' && (file.position_ms ?? 0) > 1_000 ? file.position_ms : null
   /**
@@ -325,18 +384,20 @@ function FileTile({
       onDragStart={
         onFileDragStart
           ? (event) => {
-              onFileDragStart(file, event)
+              handleTileDragStart(event)
             }
           : undefined
       }
       title={`${file.work_title} — ${file.rel_path}`}
       aria-label={`${file.name}（${file.work_title}、${formatBytes(file.bytes)}）`}
-      onClick={(event) => {
-        // 単クリックで開く。ダブルクリックの 2 回目は捨てる
-        if (event.detail > 1) return
-        openFile()
-      }}
+      onPointerDown={handleTilePointerDown}
+      onPointerMove={handleTilePointerMove}
+      onClick={handleTileClick}
       onDoubleClick={openFile}
+      onContextMenu={(event) => {
+        // #61: 右クリックでは開かない（将来のメニュー用に既定動作だけ止める）。
+        event.preventDefault()
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
           event.preventDefault()
@@ -505,7 +566,6 @@ function FileTile({
             aria-label={`${file.name} を${favoriteLabel}`}
             title={`${favoriteLabel}（右クリックでフォルダを選択）`}
             disabled={favoriteBusy}
-            onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation()
               void toggleFavorite()
@@ -530,6 +590,8 @@ function FileTile({
               'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
               // 右から 6px（チェック）+ 24 + 8 = 38（コピー）。★はさらに 32px 左。
               globalHidden ? 'right-[102px]' : 'right-[70px]',
+              // #61: 当たり判定だけ左右上下へ 4px 広げる（★の 1〜2px 外の押し損ない対策）。
+              "after:absolute after:-inset-1 after:content-['']",
               favorite
                 ? 'text-[var(--highlight)] opacity-100'
                 : 'pointer-events-none opacity-0 group-hover/file:pointer-events-auto group-hover/file:opacity-100 group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
