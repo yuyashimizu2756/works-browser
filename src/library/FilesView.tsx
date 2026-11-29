@@ -15,6 +15,7 @@ import type { SortDir } from './sortPrefs'
 import { useThumbnailVisibility } from './thumbnailVisibility'
 import type { ActiveFilterChip } from './Toolbar'
 import {
+  FavoriteToggle,
   FilterChipBar,
   FilterChoice,
   FilterMenu,
@@ -55,6 +56,9 @@ type Props = {
   /** #60: 検索語を生成情報にも当てるか。 */
   metaSearch: boolean
   onMetaSearchChange: (value: boolean) => void
+  /** #49: 所属作品がお気に入りのファイルだけ表示する。 */
+  favorite: boolean
+  onFavoriteChange: (value: boolean) => void
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
@@ -101,6 +105,8 @@ export function FilesView({
   onToggleDir,
   metaSearch,
   onMetaSearchChange,
+  favorite,
+  onFavoriteChange,
   viewMode,
   onViewModeChange,
   onOpenFile,
@@ -119,6 +125,7 @@ export function FilesView({
       rootId,
       sort,
       dir,
+      favorite,
       metaQuery: metaSearch ? search : undefined,
     },
     source,
@@ -135,12 +142,13 @@ export function FilesView({
       : (thumbnailVisibility?.inheritedFrom({ kind: 'root', rootId }) ?? null)
 
   const hasFilters =
-    search.trim() !== '' || kind !== 'all' || rootId !== null || metaSearch
+    search.trim() !== '' || kind !== 'all' || rootId !== null || metaSearch || favorite
   const resetFilters = () => {
     onSearchChange('')
     onKindChange('all')
     onRootIdChange(null)
     onMetaSearchChange(false)
+    onFavoriteChange(false)
   }
 
   // ファイルモードも選択はチェックボックスだけ（#27）。Ctrl / Shift はチェック上でのみ。
@@ -214,7 +222,10 @@ export function FilesView({
 
   const rootLabels = new Map(roots.map(({ root }) => [root.id, root.label]))
   const activeFilterCount =
-    (kind !== 'all' ? 1 : 0) + (rootId !== null ? 1 : 0) + (metaSearch ? 1 : 0)
+    (kind !== 'all' ? 1 : 0) +
+    (rootId !== null ? 1 : 0) +
+    (metaSearch ? 1 : 0) +
+    (favorite ? 1 : 0)
   const activeChips: ActiveFilterChip[] = []
   if (kind !== 'all') {
     activeChips.push({
@@ -235,6 +246,13 @@ export function FilesView({
       key: 'meta',
       label: '生成情報も検索',
       onRemove: () => onMetaSearchChange(false),
+    })
+  }
+  if (favorite) {
+    activeChips.push({
+      key: 'favorite',
+      label: 'お気に入り',
+      onRemove: () => onFavoriteChange(false),
     })
   }
 
@@ -283,7 +301,7 @@ export function FilesView({
     rootLabels,
     rootAccents,
     thumbnailVisible: thumbnailsVisible,
-    resetKey: `${search.trim()}\u0000${kind}\u0000${rootId ?? ''}\u0000${sort}\u0000${dir}\u0000${metaSearch ? 'meta' : ''}`,
+    resetKey: `${search.trim()}\u0000${kind}\u0000${rootId ?? ''}\u0000${sort}\u0000${dir}\u0000${metaSearch ? 'meta' : ''}\u0000${favorite ? 'fav' : ''}`,
     restoreScrollTop,
     bench,
     empty,
@@ -401,6 +419,11 @@ export function FilesView({
         />
 
         <div className="ml-auto flex flex-none items-center gap-3">
+          <FavoriteToggle
+            active={favorite}
+            count={favorite ? feed.total : undefined}
+            onToggle={() => onFavoriteChange(!favorite)}
+          />
           <ToolbarCount total={feed.total} unit="ファイル" />
           <ThumbnailToggle
             visible={thumbnailsVisible}

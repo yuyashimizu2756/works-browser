@@ -16,6 +16,7 @@ export function makeWork(overrides: Partial<WorkSummary> & { id: number }): Work
     cover_thumb_state: 'ready',
     thumb_pending: 0,
     thumb_failed: 0,
+    favorite: false,
     ...overrides,
   }
 }

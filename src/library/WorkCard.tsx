@@ -1,7 +1,7 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { cn } from 'cn'
-import { AlertTriangle, ArrowUpRight, Eye, EyeOff, Film, ImageIcon, ImageOff, Layers, Loader2 } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, Eye, EyeOff, Film, ImageIcon, ImageOff, Layers, Loader2, Star } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { WorkSummary } from '../api'
 import { formatBytes, formatCount, formatShortDate } from '../lib/format'
@@ -48,6 +48,11 @@ type Props = {
   /** 選択のトグル。修飾キーはチェックボックス上でのクリック時だけ渡る（#27）。 */
   onToggle: (work: WorkSummary, modifiers: WorkSelectModifiers) => void
   onOpen: (work: WorkSummary) => void
+  /**
+   * #49: カードの★。楽観更新したあと保存し、失敗したら reject して元に戻す。
+   * 保存・トーストは親（LibraryView）が担当する。
+   */
+  onToggleFavorite?: (work: WorkSummary, next: boolean) => Promise<void>
   /** #57: ルートへドラッグして移動する。 */
   onDragStart?: (work: WorkSummary) => void
   /** #57: ドラッグ終了（成功 / キャンセルとも）。 */
@@ -82,11 +87,20 @@ export const WorkCard = memo(function WorkCard({
   coverHeight,
   onToggle,
   onOpen,
+  onToggleFavorite,
   onDragStart,
   onDragEnd,
 }: Props) {
   const [thumbFailed, setThumbFailed] = useState(false)
   const [mosaicFailed, setMosaicFailed] = useState(false)
+  /** #49: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
+  const [favorite, setFavorite] = useState(work.favorite)
+  const [favoriteBusy, setFavoriteBusy] = useState(false)
+  // 一覧を読み直したら保存済みの値に合わせる（楽観更新は work.favorite が
+  // 変わるまで維持される）。
+  useEffect(() => {
+    setFavorite(work.favorite)
+  }, [work.id, work.favorite])
   // #121: 全体非表示中でも、この作品だけ一時的にサムネイルを表示できる
   const { enabled: globalHidden, revealedWorks, toggleWork } = useRevealedFiles()
   // #41: 実効値は 作品 → ルート → 全体 の順。プロバイダが無い単体テストでは prop を使う。
@@ -102,6 +116,21 @@ export const WorkCard = memo(function WorkCard({
     lastOpenRef.current = now
     onOpen(work)
   }
+  /** #49: ★の楽観更新。親が保存に失敗したら元の値へ戻す。 */
+  const toggleFavorite = async () => {
+    if (!onToggleFavorite || favoriteBusy) return
+    const previous = favorite
+    setFavorite(!previous)
+    setFavoriteBusy(true)
+    try {
+      await onToggleFavorite(work, !previous)
+    } catch {
+      setFavorite(previous)
+    } finally {
+      setFavoriteBusy(false)
+    }
+  }
+  const favoriteLabel = favorite ? 'お気に入りから外す' : 'お気に入りに追加'
   // 非表示モードでは asset protocol の URL すら作らない
   const coverSrc = thumbVisible && !thumbFailed ? thumbSrc(work.cover_thumb) : null
   const preview = useHoverPreview(work, thumbVisible)
@@ -182,8 +211,12 @@ export const WorkCard = memo(function WorkCard({
       )}
       style={{ '--root-accent': accent } as CSSProperties}
       onDragStart={(event) => {
-        // チェックボックスからのドラッグは選択操作なので移動しない
-        if ((event.target as HTMLElement).closest('[data-work-checkbox-wrapper]')) {
+        // チェックボックス・★からのドラッグは操作なので移動しない
+        if (
+          (event.target as HTMLElement).closest(
+            '[data-work-checkbox-wrapper], [data-work-favorite-wrapper]',
+          )
+        ) {
           event.preventDefault()
           return
         }
@@ -325,6 +358,51 @@ export const WorkCard = memo(function WorkCard({
         >
           <KindIcon className={hasPhoto ? 'size-3.5' : 'size-5'} aria-hidden="true" />
         </span>
+
+        {/*
+          #49: お気に入りの★。既存の「個別表示（Eye）」と「選択（Checkbox）」の左に置く。
+          お気に入り済みはホバーしていなくても塗りつぶしで見える。未設定はホバー時のみ。
+          押した瞬間に保存し、カードのクリック・ドラッグ・選択とは競合させない。
+        */}
+        <div
+          data-work-favorite-wrapper
+          className={cn(
+            'absolute top-1.5 z-10 flex size-6 items-center justify-center',
+            globalHidden ? 'right-[70px]' : 'right-[38px]',
+          )}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === ' ' || event.key === 'Enter') event.stopPropagation()
+          }}
+        >
+          <button
+            type="button"
+            data-work-favorite
+            aria-pressed={favorite}
+            aria-label={`${work.title} を${favoriteLabel}`}
+            title={favoriteLabel}
+            disabled={favoriteBusy}
+            onClick={(event) => {
+              event.stopPropagation()
+              void toggleFavorite()
+            }}
+            className={cn(
+              'flex size-5 items-center justify-center rounded-full border border-white/15 backdrop-blur-sm transition-[opacity,background-color,color] duration-[var(--duration-fast)]',
+              favorite
+                ? 'bg-black/60 text-[var(--brand)] opacity-100 hover:bg-black/80'
+                : 'bg-black/55 text-white/75 hover:bg-black/80 hover:text-white',
+              !favorite &&
+                'pointer-events-none opacity-0 group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
+            )}
+          >
+            <Star
+              className={cn('size-3.5', favorite && 'fill-current')}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
 
         {/*
           #121: 全体が非表示のときだけ、この作品のサムネイルを表示するトグル。

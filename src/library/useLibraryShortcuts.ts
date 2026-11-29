@@ -7,6 +7,8 @@ type Options = {
   enabled: boolean
   onViewModeChange: (mode: LibraryViewMode) => void
   onToggleThumbnails: () => void
+  /** #49: `Shift+F` で一覧のお気に入りフィルタを切り替える。 */
+  onToggleFavoriteFilter: () => void
   /** `Ctrl+1..9` は 0 始まりのルート位置、`Ctrl+0` は `null`（すべて）。 */
   onSelectRoot: (index: number | null) => void
 }
@@ -31,10 +33,21 @@ export function useLibraryShortcuts({
   enabled,
   onViewModeChange,
   onToggleThumbnails,
+  onToggleFavoriteFilter,
   onSelectRoot,
 }: Options) {
-  const handlersRef = useRef({ onViewModeChange, onToggleThumbnails, onSelectRoot })
-  handlersRef.current = { onViewModeChange, onToggleThumbnails, onSelectRoot }
+  const handlersRef = useRef({
+    onViewModeChange,
+    onToggleThumbnails,
+    onToggleFavoriteFilter,
+    onSelectRoot,
+  })
+  handlersRef.current = {
+    onViewModeChange,
+    onToggleThumbnails,
+    onToggleFavoriteFilter,
+    onSelectRoot,
+  }
 
   useEffect(() => {
     if (!enabled) return
@@ -57,6 +70,15 @@ export function useLibraryShortcuts({
       if (intent.kind === 'toggle-thumbnails') {
         event.preventDefault()
         current.onToggleThumbnails()
+        return
+      }
+
+      // #49: お気に入りフィルタも入力中・ダイアログ表示中は動かさない。
+      if (intent.kind === 'toggle-favorite-filter') {
+        if (isEditableTarget(event.target)) return
+        if (document.querySelector('[role="dialog"]')) return
+        event.preventDefault()
+        current.onToggleFavoriteFilter()
         return
       }
 

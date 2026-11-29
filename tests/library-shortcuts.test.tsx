@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   matchesShortcut,
   resolveLibraryShortcut,
+  resolveListShortcut,
   SHORTCUT_DEFINITIONS,
 } from '../src/lib/shortcuts'
 import type { KeyInput } from '../src/lib/shortcuts'
@@ -39,11 +40,24 @@ function dispatch(target: EventTarget, init: KeyboardEventInit) {
 function setup({ enabled = true }: { enabled?: boolean } = {}) {
   const onViewModeChange = vi.fn()
   const onToggleThumbnails = vi.fn()
+  const onToggleFavoriteFilter = vi.fn()
   const onSelectRoot = vi.fn()
   const view = renderHook(() =>
-    useLibraryShortcuts({ enabled, onViewModeChange, onToggleThumbnails, onSelectRoot }),
+    useLibraryShortcuts({
+      enabled,
+      onViewModeChange,
+      onToggleThumbnails,
+      onToggleFavoriteFilter,
+      onSelectRoot,
+    }),
   )
-  return { onViewModeChange, onToggleThumbnails, onSelectRoot, ...view }
+  return {
+    onViewModeChange,
+    onToggleThumbnails,
+    onToggleFavoriteFilter,
+    onSelectRoot,
+    ...view,
+  }
 }
 
 describe('resolveLibraryShortcut（1 キー = 1 意図）', () => {
@@ -80,6 +94,15 @@ describe('resolveLibraryShortcut（1 キー = 1 意図）', () => {
       kind: 'select-root',
       index: null,
     })
+  })
+
+  it('Shift+F はお気に入りフィルタ、F は作品の★（一覧）', () => {
+    expect(resolveLibraryShortcut(key({ key: 'F', code: 'KeyF', shiftKey: true }))).toEqual({
+      kind: 'toggle-favorite-filter',
+    })
+    expect(resolveLibraryShortcut(key({ key: 'f', code: 'KeyF' }))).toBeNull()
+    expect(resolveListShortcut(key({ key: 'f', code: 'KeyF' }))).toEqual({ kind: 'favorite' })
+    expect(resolveListShortcut(key({ key: 'F', code: 'KeyF', shiftKey: true }))).toBeNull()
   })
 
   it('修飾なし・Meta 付き・IME 変換中は何もしない', () => {
@@ -136,6 +159,22 @@ describe('useLibraryShortcuts（単一ハンドラ）', () => {
     dispatch(window, { key: '5', code: 'Digit5', ctrlKey: true })
 
     expect(onSelectRoot.mock.calls).toEqual([[null], [4]])
+  })
+
+  it('Shift+F でお気に入りフィルタを 1 回だけ切り替える（入力中は動かさない）', () => {
+    const { onToggleFavoriteFilter, onViewModeChange, onSelectRoot } = setup()
+
+    dispatch(window, { key: 'F', code: 'KeyF', shiftKey: true })
+    expect(onToggleFavoriteFilter).toHaveBeenCalledTimes(1)
+
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    dispatch(input, { key: 'F', code: 'KeyF', shiftKey: true })
+
+    expect(onToggleFavoriteFilter).toHaveBeenCalledTimes(1)
+    expect(onViewModeChange).not.toHaveBeenCalled()
+    expect(onSelectRoot).not.toHaveBeenCalled()
+    input.remove()
   })
 
   it('入力欄ではルートを動かさない（表示モードは従来どおり切り替わる）', () => {
@@ -207,6 +246,7 @@ describe('定義のキー空間（一覧 / 全体）', () => {
       key({ key: 'j' }),
       key({ key: 'k' }),
       key({ key: 'f' }),
+      key({ key: 'F', code: 'KeyF', shiftKey: true }),
       key({ key: '0' }),
       key({ key: '1' }),
       key({ key: '5' }),

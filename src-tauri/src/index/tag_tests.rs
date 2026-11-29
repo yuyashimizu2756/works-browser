@@ -184,6 +184,8 @@ fn works_filter_by_tag_favorite_and_rating() {
     .unwrap();
     assert_eq!(favorites.total, 1);
     assert_eq!(favorites.works[0].id, beta);
+    // #49: カードの★を初期表示できるよう、一覧の行もお気に入りを持つ。
+    assert!(favorites.works[0].favorite);
 
     let unrated = db::find_works(
         &conn,

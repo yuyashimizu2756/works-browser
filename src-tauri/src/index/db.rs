@@ -586,6 +586,8 @@ pub struct WorkSummary {
     pub thumb_pending: i64,
     /// #42: 作品内で生成に失敗した件数。
     pub thumb_failed: i64,
+    /// #49: お気に入りか（カードの★をホバーしていなくても塗りつぶすため）。
+    pub favorite: bool,
 }
 
 /// `find_works` の絞り込み条件。UI のツールバーと 1 対 1 で対応する。
@@ -682,6 +684,8 @@ pub struct FileFilter {
     pub root_id: Option<i64>,
     /// 作品 1 件に絞る（#5 の作品詳細ギャラリー）。
     pub work_id: Option<i64>,
+    /// #49: 所属作品がお気に入りかで絞る（`Some(true)` = お気に入りのみ）。
+    pub favorite: Option<bool>,
     /// #60: 生成メタデータ（プロンプト・モデル等）の検索語。FTS5 + LIKE。
     pub meta_query: Option<String>,
     /// `mtime` | `name` | `size` | `duration`。
@@ -706,6 +710,7 @@ impl Default for FileFilter {
             kind: None,
             root_id: None,
             work_id: None,
+            favorite: None,
             meta_query: None,
             sort: "mtime".to_string(),
             dir: None,
@@ -1183,6 +1188,7 @@ fn map_work(row: &Row<'_>) -> rusqlite::Result<WorkSummary> {
         cover_thumb_state: row.get(11)?,
         thumb_pending: row.get(12)?,
         thumb_failed: row.get(13)?,
+        favorite: row.get(14)?,
     })
 }
 
@@ -1208,7 +1214,8 @@ fn work_select() -> String {
      CASE WHEN cf.id IS NULL THEN 'pending' ELSE {cover_state} END AS cover_thumb_state,
      ({pending}) AS thumb_pending,
      (SELECT COUNT(*) FROM files f3
-       WHERE f3.work_id = w.id AND f3.thumb_error IS NOT NULL) AS thumb_failed",
+       WHERE f3.work_id = w.id AND f3.thumb_error IS NOT NULL) AS thumb_failed,
+     COALESCE(m.favorite, 0) AS favorite",
         WORK_COLUMNS
             .split(", ")
             .map(|column| format!("w.{column}"))
@@ -1662,6 +1669,18 @@ fn file_filter_clause(filter: &FileFilter) -> (String, Vec<Value>) {
         clauses.push("w.id = ?".to_string());
         values.push(Value::Integer(work_id));
     }
+    // #49: ファイル一覧の「お気に入り」は所属作品の marks.favorite で絞る。
+    match filter.favorite {
+        Some(true) => clauses.push(
+            "EXISTS (SELECT 1 FROM marks mk WHERE mk.work_id = w.id AND mk.favorite = 1)"
+                .to_string(),
+        ),
+        Some(false) => clauses.push(
+            "NOT EXISTS (SELECT 1 FROM marks mk WHERE mk.work_id = w.id AND mk.favorite = 1)"
+                .to_string(),
+        ),
+        None => {}
+    }
     // ファイル名検索と生成情報検索はどちらかに当たれば採用（UI の「生成情報も検索」用）
     let search_clause = search_pattern(filter.search.as_deref()).map(|pattern| {
         let clause = "(f.name LIKE ? ESCAPE '\\' OR f.rel_path LIKE ? ESCAPE '\\')".to_string();
@@ -1873,7 +1892,10 @@ pub fn find_files(conn: &Connection, filter: &FileFilter) -> Result<FilePage> {
 /// 作品 1 件のヘッダ情報（ファイル一覧を含まない）。#5 の作品詳細で使う。
 pub fn get_work_info(conn: &Connection, work_id: i64) -> Result<Option<WorkInfo>> {
     let sql = format!(
-        "SELECT {} FROM works w LEFT JOIN files cf ON cf.id = w.cover_file_id WHERE w.id = ?1",
+        "SELECT {} FROM works w
+         LEFT JOIN files cf ON cf.id = w.cover_file_id
+         LEFT JOIN marks m ON m.work_id = w.id
+         WHERE w.id = ?1",
         work_select()
     );
     let mut stmt = conn.prepare(&sql)?;

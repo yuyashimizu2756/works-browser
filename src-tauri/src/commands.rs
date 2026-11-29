@@ -420,12 +420,14 @@ pub fn list_files(
     query: Option<String>,
     dir: Option<String>,
     meta_query: Option<String>,
+    favorite: Option<bool>,
 ) -> Result<FilePage, String> {
     let filter = FileFilter {
         search: query,
         kind: kind.filter(|value| !value.trim().is_empty()),
         root_id,
         work_id: None,
+        favorite,
         meta_query: meta_query.filter(|value| !value.trim().is_empty()),
         sort: sort.unwrap_or_else(|| "mtime".to_string()),
         dir,
@@ -600,6 +602,7 @@ pub fn get_work_files(
         kind: kind.filter(|value| !value.trim().is_empty()),
         root_id: None,
         work_id: Some(work_id),
+        favorite: None,
         meta_query: meta_query.filter(|value| !value.trim().is_empty()),
         sort: sort.unwrap_or_else(|| "name".to_string()),
         dir: None,

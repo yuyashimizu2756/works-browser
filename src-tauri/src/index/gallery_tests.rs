@@ -104,6 +104,36 @@ fn files_are_scoped_to_one_work() {
 }
 
 #[test]
+fn files_filter_by_favorite_work() {
+    let conn = seeded();
+    db::set_work_mark(&conn, 1, true, None, None).unwrap();
+
+    let favorites = db::find_files(
+        &conn,
+        &FileFilter {
+            favorite: Some(true),
+            sort: "name".to_string(),
+            ..FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(favorites.total, 3);
+    assert!(favorites.files.iter().all(|file| file.work_id == 1));
+
+    let others = db::find_files(
+        &conn,
+        &FileFilter {
+            favorite: Some(false),
+            sort: "name".to_string(),
+            ..FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(others.total, 1);
+    assert_eq!(others.files[0].work_id, 2);
+}
+
+#[test]
 fn work_info_is_light_and_work_path_is_resolved() {
     let conn = seeded();
     let info = db::get_work_info(&conn, 1).unwrap().unwrap();

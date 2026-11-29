@@ -772,6 +772,7 @@ export default function App() {
         cover_thumb_state: file.thumb_state,
         thumb_pending: file.thumb_state === 'pending' ? 1 : 0,
         thumb_failed: file.thumb_state === 'failed' ? 1 : 0,
+        favorite: false,
       }
       setSelected({
         work: summary,
