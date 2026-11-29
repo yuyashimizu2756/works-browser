@@ -82,6 +82,7 @@ npm run test:watch  # 変更を監視
 | `src/library/useWorkFeed.ts` | 検索デバウンス | `tests/useDebouncedValue.test.tsx` |
 | `src/library/ChipButton.tsx` | フィルタチップの `aria-pressed` とクリック | `tests/ChipButton.test.tsx` |
 | `src/library/shield/*` | シールドのホットキー・長押し・設定・動画ミュート | `tests/privacy-shield.test.ts` |
+| `src/lib/thumbState.ts` | サムネイル状態のラベル・内訳・ツールチップ（#42） | `tests/thumb-state-ui.test.tsx` |
 
 ライトボックスの回帰（#16）は、純粋関数と実配線の両方を確認します。
 

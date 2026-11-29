@@ -21,7 +21,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use rayon::prelude::*;
-use rusqlite::{params, Connection};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
@@ -109,6 +110,76 @@ impl ThumbError {
             source,
         }
     }
+}
+
+/// #42: 今まさに処理している `file_id`（最大 `parallelism` 件）。
+///
+/// 生成は rayon の並列プールで走るため、`enter` / ガードの drop で
+/// 「処理中の間だけ」を記録する。UI の「生成中」はここに入っている間だけ。
+#[derive(Debug, Default)]
+pub struct InFlight {
+    ids: Mutex<Vec<i64>>,
+}
+
+impl InFlight {
+    /// 現在処理中の `file_id`（コピー）。順序は到着順。
+    pub fn snapshot(&self) -> Vec<i64> {
+        self.ids.lock().map(|ids| ids.clone()).unwrap_or_default()
+    }
+
+    /// 処理を始める。返り値のガードを drop すると処理中から外れる。
+    pub fn enter(&self, file_id: i64) -> InFlightGuard<'_> {
+        if let Ok(mut ids) = self.ids.lock() {
+            ids.push(file_id);
+        }
+        InFlightGuard {
+            tracker: self,
+            file_id,
+        }
+    }
+
+    fn leave(&self, file_id: i64) {
+        if let Ok(mut ids) = self.ids.lock() {
+            if let Some(position) = ids.iter().position(|id| *id == file_id) {
+                ids.remove(position);
+            }
+        }
+    }
+}
+
+/// [`InFlight::enter`] のガード。drop で「処理中」から外す。
+pub struct InFlightGuard<'a> {
+    tracker: &'a InFlight,
+    file_id: i64,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.tracker.leave(self.file_id);
+    }
+}
+
+/// 失敗理由を UI のツールチップに収まる短い 1 行にする（#42）。
+///
+/// 例: `decode: unsupported color type` / `ffmpeg: exit 1`。
+fn short_reason(error: &ThumbError) -> String {
+    let text = match error {
+        ThumbError::FfmpegNotFound => "ffmpeg: not-found".to_string(),
+        ThumbError::Ffmpeg(message) => format!("ffmpeg: {message}"),
+        ThumbError::Image(_) => format!("decode: {error}"),
+        ThumbError::VideoFrame(message) => format!("video: {message}"),
+        ThumbError::Io { .. } | ThumbError::IoRaw(_) => format!("io: {error}"),
+        ThumbError::Sqlite(_) => format!("db: {error}"),
+        ThumbError::Index(_) => format!("index: {error}"),
+        ThumbError::Pool(_) => format!("pool: {error}"),
+        ThumbError::Lock => "lock".to_string(),
+    };
+    let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut reason: String = single_line.chars().take(160).collect();
+    if single_line.chars().count() > 160 {
+        reason.push('…');
+    }
+    reason
 }
 
 /// 生成に使う実効設定。
@@ -297,19 +368,29 @@ fn query_jobs(
     conn: &Connection,
     limit: usize,
     force: bool,
+    file_id: Option<i64>,
 ) -> Result<Vec<PendingThumb>, ThumbError> {
     let filter = if force { "1 = 1" } else { PENDING_FILTER };
+    let id_clause = if file_id.is_some() {
+        " AND f.id = ?2"
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT {JOB_COLUMNS}
      FROM files f
      JOIN works w ON w.id = f.work_id
      JOIN roots r ON r.id = w.root_id
-     WHERE r.enabled = 1 AND ({filter})
+     WHERE r.enabled = 1 AND ({filter}){id_clause}
      ORDER BY w.mtime DESC, f.id
      LIMIT ?1"
     );
+    let mut values = vec![Value::Integer(pending_limit(limit))];
+    if let Some(id) = file_id {
+        values.push(Value::Integer(id));
+    }
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([pending_limit(limit)], |row| {
+    let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
         let (id, kind, rel_path, bytes, mtime, duration_ms, root_real_path) = (
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -383,13 +464,40 @@ pub fn queue_stats(conn: &Connection) -> Result<ThumbQueueStats, ThumbError> {
     })
 }
 
+/// #42: 生成に失敗した（`thumb_error` あり）件数。UI の「失敗 K」用。
+pub fn failed_count(conn: &Connection) -> Result<u64, ThumbError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM files f
+     JOIN works w ON w.id = f.work_id
+     JOIN roots r ON r.id = w.root_id
+     WHERE r.enabled = 1 AND f.thumb_error IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count.max(0) as u64)
+}
+
+/// #42: 失敗の記録だけを消す（再試行の直前に呼ぶ）。
+///
+/// 生成し直す前から「生成中」に見えるよう、`thumb_error` を先に消す。
+/// `thumb_path`（プレースホルダ）はそのまま残す。
+pub fn clear_error(conn: &Connection, file_id: i64) -> Result<(), ThumbError> {
+    conn.execute(
+        "UPDATE files SET thumb_error = NULL WHERE id = ?1",
+        [file_id],
+    )?;
+    Ok(())
+}
+
 /// `generate_thumbs` のオプション。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GenerateOptions {
     /// この回で処理する最大件数。
     pub limit: usize,
     /// キャッシュがあっても作り直す。
     pub force: bool,
+    /// #42: この 1 件だけ処理する（`retry_thumb`）。`force` と併用する。
+    pub file_id: Option<i64>,
 }
 
 /// 1 回の生成結果。
@@ -411,12 +519,15 @@ pub struct ThumbSummary {
 pub struct ThumbProgress {
     pub done: u64,
     pub total: u64,
+    /// #42: 現在処理中の `file_id`（最大 `parallelism` 件）。
+    pub in_flight: Vec<i64>,
 }
 
 /// 未生成のサムネイルを並列に生成する。
 ///
 /// `conn` は DB 更新用に共有する（生成そのものはロックの外で行う）。
-/// `progress` はチャンク（並列数 × 2 件）ごとに呼ばれる。
+/// `progress` は 1 件終わるたびに呼ばれる（`in_flight` はその時点の処理中）。
+/// `in_flight` は現在処理中の `file_id` を UI に伝えるための共有状態（#42）。
 ///
 /// `visible` が false（#21 のサムネ非表示）のときは **1 枚も生成せず**、
 /// キャッシュにも書き込まない。設定の読み直しを待たずに呼ばれても、
@@ -427,6 +538,7 @@ pub fn generate(
     visible: bool,
     cancel: &AtomicBool,
     options: &GenerateOptions,
+    in_flight: &InFlight,
     progress: &mut (dyn FnMut(ThumbProgress) + Send),
 ) -> Result<ThumbSummary, ThumbError> {
     let started = Instant::now();
@@ -435,7 +547,7 @@ pub fn generate(
     }
     let jobs = {
         let guard = conn.lock().map_err(|_| ThumbError::Lock)?;
-        query_jobs(&guard, options.limit, options.force)?
+        query_jobs(&guard, options.limit, options.force, options.file_id)?
     };
 
     let total = jobs.len() as u64;
@@ -457,8 +569,10 @@ pub fn generate(
         total,
         ..ThumbSummary::default()
     };
-    let mut done = 0_u64;
     let chunk_size = (config.parallelism.max(1) * 2).max(1);
+    let done = AtomicU64::new(0);
+    // 進捗は複数の rayon スレッドから届く。`FnMut` を直列化する。
+    let progress = Mutex::new(progress);
 
     for chunk in jobs.chunks(chunk_size) {
         if cancel.load(Ordering::SeqCst) {
@@ -469,7 +583,30 @@ pub fn generate(
         let results: Vec<Processed> = pool.install(|| {
             chunk
                 .par_iter()
-                .map(|job| process_job(job, config, &placeholder))
+                .map(|job| {
+                    // 処理中の間だけ in_flight に載せる（#42）。
+                    let guard = in_flight.enter(job.file_id);
+                    // 開始時点でも 1 回流す（最初の 1 枚から「生成中」に見えるように）。
+                    if let Ok(mut notify) = progress.lock() {
+                        (*notify)(ThumbProgress {
+                            done: done.load(Ordering::SeqCst),
+                            total,
+                            in_flight: in_flight.snapshot(),
+                        });
+                    }
+                    let processed = process_job(job, config, &placeholder);
+                    drop(guard);
+                    let completed = done.fetch_add(1, Ordering::SeqCst) + 1;
+                    let payload = ThumbProgress {
+                        done: completed,
+                        total,
+                        in_flight: in_flight.snapshot(),
+                    };
+                    if let Ok(mut notify) = progress.lock() {
+                        (*notify)(payload);
+                    }
+                    processed
+                })
                 .collect()
         });
 
@@ -480,12 +617,15 @@ pub fn generate(
             }
             if let Some(thumb_path) = processed.thumb_path {
                 let guard = conn.lock().map_err(|_| ThumbError::Lock)?;
-                record(&guard, job, &thumb_path, processed.duration_ms)?;
+                record(
+                    &guard,
+                    job,
+                    &thumb_path,
+                    processed.duration_ms,
+                    processed.error.as_deref(),
+                )?;
             }
         }
-
-        done += chunk.len() as u64;
-        progress(ThumbProgress { done, total });
     }
 
     summary.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -497,6 +637,8 @@ struct Processed {
     outcome: Outcome,
     thumb_path: Option<PathBuf>,
     duration_ms: Option<i64>,
+    /// #42: 失敗理由（成功なら `None`）。`thumb_error` に保存する。
+    error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -513,6 +655,8 @@ fn process_job(job: &PendingThumb, config: &ThumbConfig, placeholder: &[u8]) -> 
             outcome: Outcome::Failed,
             thumb_path: None,
             duration_ms: None,
+            // 元ファイルが無いだけならプレースホルダも書かない（未生成のまま）。
+            error: None,
         };
     }
 
@@ -537,14 +681,19 @@ fn process_job(job: &PendingThumb, config: &ThumbConfig, placeholder: &[u8]) -> 
         other => Err(ThumbError::VideoFrame(format!("未対応の種別です: {other}"))),
     };
 
-    let (bytes, outcome) = match rendered {
-        Ok(bytes) => (bytes, Outcome::Generated),
+    let (bytes, outcome, error) = match rendered {
+        Ok(bytes) => (bytes, Outcome::Generated, None),
         Err(error) => {
             eprintln!(
                 "サムネイル生成に失敗したためプレースホルダを使います ({}): {error}",
                 db::display_path(&job.abs_path)
             );
-            (placeholder.to_vec(), Outcome::Failed)
+            // #42: UI のツールチップ用に短い理由を残す（成功時に NULL へ戻す）。
+            (
+                placeholder.to_vec(),
+                Outcome::Failed,
+                Some(short_reason(&error)),
+            )
         }
     };
 
@@ -553,6 +702,7 @@ fn process_job(job: &PendingThumb, config: &ThumbConfig, placeholder: &[u8]) -> 
             outcome,
             thumb_path: Some(target),
             duration_ms,
+            error,
         },
         Err(error) => {
             eprintln!(
@@ -563,6 +713,7 @@ fn process_job(job: &PendingThumb, config: &ThumbConfig, placeholder: &[u8]) -> 
                 outcome: Outcome::Failed,
                 thumb_path: None,
                 duration_ms,
+                error: Some(short_reason(&error)),
             }
         }
     }
@@ -574,13 +725,21 @@ fn record(
     job: &PendingThumb,
     thumb_path: &Path,
     duration_ms: Option<i64>,
+    error: Option<&str>,
 ) -> Result<(), ThumbError> {
     let thumb_path = db::display_path(thumb_path);
     conn.execute(
         "UPDATE files SET thumb_path = ?2, thumb_mtime = ?3, thumb_bytes = ?4,
-       duration_ms = COALESCE(?5, duration_ms)
+       duration_ms = COALESCE(?5, duration_ms), thumb_error = ?6
      WHERE id = ?1",
-        params![job.file_id, thumb_path, job.mtime, job.bytes, duration_ms],
+        params![
+            job.file_id,
+            thumb_path,
+            job.mtime,
+            job.bytes,
+            duration_ms,
+            error
+        ],
     )?;
     Ok(())
 }
@@ -604,7 +763,8 @@ pub fn reset(conn: &Connection, cache_dir: &Path, delete_files: bool) -> Result<
     }
 
     conn.execute(
-        "UPDATE files SET thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL
+        "UPDATE files SET thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL,
+       thumb_error = NULL
      WHERE thumb_path IS NOT NULL",
         [],
     )?;
@@ -668,7 +828,8 @@ pub fn clear_cache(conn: &Connection, cache_dir: &Path) -> Result<(u64, u64), Th
         }
     }
     conn.execute(
-        "UPDATE files SET thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL
+        "UPDATE files SET thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL,
+       thumb_error = NULL
      WHERE thumb_path IS NOT NULL",
         [],
     )?;
@@ -699,7 +860,8 @@ pub fn prune_cache(
     let mut removed = 0_u64;
     let mut freed = 0_u64;
     let mut clear = conn.prepare(
-        "UPDATE files SET thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL
+        "UPDATE files SET thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL,
+         thumb_error = NULL
      WHERE thumb_path = ?1",
     )?;
     for (path, bytes, _) in entries {

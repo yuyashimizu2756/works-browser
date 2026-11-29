@@ -26,6 +26,9 @@ export type RootInfo = {
 
 export type WorkKind = 'image' | 'video' | 'mixed'
 
+/** #42: サムネイルの表示状態。SQL の `thumb_state` と対応する。 */
+export type ThumbState = 'ready' | 'pending' | 'failed'
+
 /** ライブラリ画面の種類フィルタ。 */
 export type WorkKindFilter = 'all' | 'video' | 'image'
 
@@ -43,6 +46,12 @@ export type WorkSummary = {
   file_count: number
   total_bytes: number
   mtime: number
+  /** #42: カバーのサムネイル状態（`ready` | `pending` | `failed`）。 */
+  cover_thumb_state: ThumbState
+  /** #42: 作品内でまだ生成していない件数。 */
+  thumb_pending: number
+  /** #42: 作品内で生成に失敗した件数。 */
+  thumb_failed: number
 }
 
 export type FileEntry = {
@@ -320,6 +329,10 @@ export type FileSummary = {
   position_ms: number | null
   /** #60: 生成情報がキャッシュされているか（「meta」バッジ用）。 */
   has_meta: boolean
+  /** #42: サムネイルの状態（`ready` | `pending` | `failed`）。 */
+  thumb_state: ThumbState
+  /** #42: 失敗した理由（短い文字列）。成功・未生成なら null。 */
+  thumb_error: string | null
 }
 
 /** `list_files` / `get_work_files` に渡す条件。 */
@@ -616,6 +629,8 @@ export type WorkPage = {
 export type ThumbProgress = {
   done: number
   total: number
+  /** #42: 現在処理中の `file_id`（最大 `parallelism` 件）。 */
+  in_flight: number[]
 }
 
 /** `generate_thumbs` の結果。 */
@@ -647,6 +662,10 @@ export type ThumbStatusInfo = {
   queue: ThumbQueueStats
   settings: ThumbSettings
   generating: boolean
+  /** #42: 現在処理中の `file_id`（最大 `parallelism` 件）。 */
+  in_flight: number[]
+  /** #42: 生成に失敗した件数（`thumb_error` あり）。 */
+  failed: number
 }
 
 export const api = {
@@ -833,6 +852,8 @@ export const api = {
   thumbQueueSize: () => invoke<number>('thumb_queue_size'),
   generateThumbs: (limit = 500, force = false) =>
     invoke<ThumbSummary>('generate_thumbs', { limit, force }),
+  /** #42: 失敗した 1 件だけ作り直す。 */
+  retryThumb: (fileId: number) => invoke<ThumbSummary>('retry_thumb', { fileId }),
   cancelThumbs: () => invoke<boolean>('cancel_thumbs'),
   resetThumbs: (deleteFiles = true) => invoke<number>('reset_thumbs', { deleteFiles }),
   /** #67: 重複・類似の解析（重いので明示実行）。 */

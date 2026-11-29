@@ -1,14 +1,16 @@
 import { memo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { cn } from 'cn'
-import { ArrowUpRight, Eye, EyeOff, Film, ImageIcon, Layers } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, Eye, EyeOff, Film, ImageIcon, ImageOff, Layers, Loader2 } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { WorkSummary } from '../api'
 import { formatBytes, formatCount, formatShortDate } from '../lib/format'
+import { workThumbBadge, workThumbTooltip } from '../lib/thumbState'
 import { CARD_META_HEIGHT } from './gridMetrics'
 import { hueForTitle, initialsForTitle, placeholderFontSize } from './placeholder'
 import { useRevealedFiles } from './revealedFiles'
 import { useThumbnailVisibility } from './thumbnailVisibility'
+import { useThumbInFlight } from './thumbProgress'
 import { thumbSrc } from './thumbSrc'
 import { MAX_PREVIEW_THUMBS, useHoverPreview } from './useHoverPreview'
 import { useHoverVideoPreview } from './useHoverVideoPreview'
@@ -127,6 +129,19 @@ export const WorkCard = memo(function WorkCard({
   const shownSrc = preview.previewSrc ?? (showMosaic ? null : coverSrc)
   /** 写真（カバー / プレビュー / モザイク）が出ているか。バッジの見た目を切り替える。 */
   const hasPhoto = Boolean(shownSrc) || showMosaic
+  // #42: カバーの状態と、作品内の未生成 / 失敗件数（表示中だけ）。
+  const inFlight = useThumbInFlight()
+  const coverState = work.cover_thumb_state ?? 'ready'
+  const coverGenerating =
+    thumbVisible && work.cover_file_id !== null && (inFlight?.has(work.cover_file_id) ?? false)
+  const thumbBadge = thumbVisible
+    ? workThumbBadge({
+        coverState,
+        coverGenerating,
+        pending: work.thumb_pending ?? 0,
+        failed: work.thumb_failed ?? 0,
+      })
+    : null
   /** タイトルから決まる表紙（ハッシュ色相 + 先頭文字）。同じ作品は常に同じ見た目。 */
   const hue = hueForTitle(work.title)
   const initials = initialsForTitle(work.title)
@@ -200,6 +215,7 @@ export const WorkCard = memo(function WorkCard({
     >
       <span
         data-work-cover
+        data-cover-thumb-state={thumbVisible ? coverState : undefined}
         className={cn(
           'relative flex w-full flex-none items-center justify-center overflow-hidden',
           coverHeight === undefined && 'aspect-[4/3]',
@@ -248,6 +264,46 @@ export const WorkCard = memo(function WorkCard({
           data-hover-video={videoPreview.playing ? 'playing' : 'idle'}
           className="pointer-events-none absolute inset-0 overflow-hidden"
         />
+
+        {/* #42: カバー生成中のシマー。 */}
+        {coverGenerating && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 animate-pulse bg-white/[0.06]"
+          />
+        )}
+
+        {/*
+          #42: カバーの状態と作品内の未生成 / 失敗件数。
+          サムネ非表示中は出さない（`convertFileSrc` を呼ばない既存の約束）。
+        */}
+        {thumbBadge && (
+          <span
+            data-work-thumb-badge
+            data-thumb-state={coverGenerating ? 'generating' : coverState}
+            title={workThumbTooltip({
+              coverState,
+              coverGenerating,
+              pending: work.thumb_pending ?? 0,
+              failed: work.thumb_failed ?? 0,
+            })}
+            className={cn(
+              'absolute bottom-1.5 left-1.5 z-10 inline-flex max-w-[calc(100%-12px)] items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium backdrop-blur-sm',
+              (work.thumb_failed ?? 0) > 0
+                ? 'border-[color-mix(in_oklch,var(--warning)_55%,var(--border))] bg-black/75 text-[var(--warning)]'
+                : 'border-white/15 bg-black/70 text-white/85',
+            )}
+          >
+            {coverGenerating ? (
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            ) : (work.thumb_failed ?? 0) > 0 ? (
+              <AlertTriangle className="size-3" aria-hidden="true" />
+            ) : (
+              <ImageOff className="size-3" aria-hidden="true" />
+            )}
+            <span className="truncate">{thumbBadge}</span>
+          </span>
+        )}
 
         {/*
           #108: 写真の上はピルをやめ、14px のアイコンだけを 60% で置く。

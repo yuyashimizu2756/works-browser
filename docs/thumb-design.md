@@ -17,7 +17,8 @@ generate_thumbs(limit, force)
       └ files.thumb_path / thumb_mtime / thumb_bytes / duration_ms を UPDATE
 ```
 
-`thumbs://progress` は `{ done, total }` をチャンクごとに emit する。
+`thumbs://progress` は `{ done, total, in_flight }` を **1 件終わるたびに** emit する（#42）。
+`in_flight` はその時点で処理中の `file_id`（最大 `parallelism` 件）だけ。
 キャンセルは `AtomicBool` をチャンクの先頭で確認する（最大 16 件待つだけ）。
 
 ## 2. スキーマ（v2）
@@ -90,6 +91,19 @@ rename の間に落ちた場合は「キャッシュが無い」状態になる�
 
 `thumb_path` は書けたが保存に失敗した場合だけ `NULL` のまま残す（次回再試行）。
 
+### 失敗理由（#42 / スキーマ v11）
+
+```sql
+ALTER TABLE files ADD COLUMN thumb_error TEXT; -- 失敗したときだけ短い理由
+```
+
+- プレースホルダを書いたときだけ `decode: …` / `ffmpeg: …` のような短い 1 行を入れる
+- 成功したら `NULL` に戻す（既存の生成済み 957 件は `NULL` のまま再生成しない）
+- UI の「失敗」バッジとツールチップ、`retry_thumb(file_id)` が使う
+- 失敗したままのファイルは未生成の条件（`thumb_path IS NULL` ほか）に当たらないので、
+  通常の `generate_thumbs` では再試行ループに入らない。1 件だけ作り直すときは
+  `retry_thumb` が `force` + `file_id` で処理する
+
 ## 7. 設定
 
 `meta` テーブルに保存（設定画面は #4 以降）。範囲外は丸める。
@@ -130,6 +144,7 @@ NULL に戻し、キャッシュ先の WebP も消す（キャッシュ先の外
 - 動画（ffmpeg がある環境のみ）と `duration_ms` の記録
 - カバーが動画優先、動画削除で画像へフォールバック
 - キュー件数、キャッシュキーの安定性
+- `thumb_error` の保存と成功時の消去、`in_flight` が処理中だけになること（#42）
 - v1 の DB を開いたときのマイグレーション（サムネイル列の追加・カバーの動画優先）
 
 `cargo run --release --example thumbs -- <path> [depth] [limit]` で実データ計測。

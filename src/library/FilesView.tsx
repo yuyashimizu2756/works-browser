@@ -287,6 +287,7 @@ export function FilesView({
     restoreScrollTop,
     bench,
     empty,
+    onThumbRetried: feed.retry,
   }
 
   return (

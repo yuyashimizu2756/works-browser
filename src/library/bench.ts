@@ -104,6 +104,10 @@ function buildWorks(count: number, demo: DemoThumbs = null): WorkSummary[] {
       file_count: 1 + (index % 37),
       total_bytes: 1024 * (200 + Math.floor(noise(index) * 8_000_000)),
       mtime: base - (index % 900) * 86_400_000,
+      // #42: デモ以外はカバー未生成（サムネ非表示が既定なのでバッジは出ない）。
+      cover_thumb_state: useDemo ? 'ready' : 'pending',
+      thumb_pending: useDemo ? 0 : 1 + (index % 37),
+      thumb_failed: 0,
     }
   })
 }
@@ -392,6 +396,8 @@ function buildFiles(count: number, demo: DemoThumbs = null): FileSummary[] {
       // スクショで確認できるよう、一部の動画に再開位置を持たせる。
       position_ms: video && index % 18 === 0 ? 42_000 : null,
       has_meta: index % 3 === 0,
+      thumb_state: withThumbs ? 'ready' : 'pending',
+      thumb_error: null,
     }
   })
 }
@@ -463,6 +469,8 @@ function buildWorkFiles(workId: number, count: number, demo: DemoThumbs = null):
       root_id: 1,
       position_ms: video && index % 18 === 0 ? 42_000 : null,
       has_meta: index % 3 === 0,
+      thumb_state: 'ready',
+      thumb_error: null,
     }
   })
 }
@@ -498,6 +506,9 @@ export function benchWorkSummary(
     file_count: files.length,
     total_bytes: files.reduce((sum, file) => sum + file.bytes, 0),
     mtime: files.reduce((latest, file) => Math.max(latest, file.mtime), 0),
+    cover_thumb_state: 'ready',
+    thumb_pending: 0,
+    thumb_failed: 0,
   }
 }
 

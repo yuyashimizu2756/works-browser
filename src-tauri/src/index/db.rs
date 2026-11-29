@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -274,6 +274,15 @@ CREATE TABLE IF NOT EXISTS smart_folders (
 CREATE INDEX IF NOT EXISTS idx_smart_folders_sort ON smart_folders(sort_order, id);
 "#;
 
+/// サムネイルの失敗理由（#42、スキーマ v11）。
+///
+/// `thumb_error` は生成に失敗してプレースホルダを書いたときだけ短い理由が入る。
+/// `NULL` は「失敗していない（未生成 or 生成済み）」。成功時は NULL に戻す。
+/// 既存の `thumb_path` はそのまま残すので、既存のサムネを再生成しない。
+const SCHEMA_V11: &str = r#"
+ALTER TABLE files ADD COLUMN thumb_error TEXT;
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -420,6 +429,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(SCHEMA_V10)?;
     }
 
+    if current < 11 {
+        conn.execute_batch(SCHEMA_V11)?;
+    }
+
     if current < SCHEMA_VERSION {
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('version', ?1)
@@ -514,6 +527,12 @@ pub struct WorkSummary {
     pub file_count: i64,
     pub total_bytes: i64,
     pub mtime: i64,
+    /// #42: カバーのサムネイル状態（`ready` | `pending` | `failed`）。
+    pub cover_thumb_state: String,
+    /// #42: 作品内でまだ生成していない件数。
+    pub thumb_pending: i64,
+    /// #42: 作品内で生成に失敗した件数。
+    pub thumb_failed: i64,
 }
 
 /// `find_works` の絞り込み条件。UI のツールバーと 1 対 1 で対応する。
@@ -594,6 +613,10 @@ pub struct FileRow {
     pub root_id: i64,
     /// #60: 生成情報がキャッシュされているか（「meta」バッジ用）。
     pub has_meta: bool,
+    /// #42: サムネイルの状態（`ready` | `pending` | `failed`）。
+    pub thumb_state: String,
+    /// #42: 失敗した理由（短い文字列）。成功・未生成なら `None`。
+    pub thumb_error: Option<String>,
 }
 
 /// `find_files` の絞り込み条件。UI のファイルモードのツールバーと対応する。
@@ -1057,6 +1080,33 @@ pub fn fail_scan_run(conn: &Connection, run_id: i64) -> Result<()> {
 // works / files
 // ---------------------------------------------------------------------------
 
+/// #42: サムネイルの表示状態（`ready` | `pending` | `failed`）を SQL で算出する。
+///
+/// - `failed` … `thumb_error` あり（プレースホルダを表示中）
+/// - `pending` … パスが無い、または元ファイルの mtime / size と一致しない
+/// - `ready` … それ以外（既存の 957 件はここに入り、再生成されない）
+///
+/// 生成の可否（表示 ON のときだけ）はこの式では変えない。表示のためだけの値。
+pub fn thumb_state_sql(alias: &str) -> String {
+    format!(
+        "CASE
+       WHEN {alias}.thumb_error IS NOT NULL THEN 'failed'
+       WHEN {} THEN 'pending'
+       ELSE 'ready'
+     END",
+        thumb_pending_sql(alias)
+    )
+}
+
+/// #42: 「まだ生成していない（または元ファイルが変わった）」条件。
+pub fn thumb_pending_sql(alias: &str) -> String {
+    format!(
+        "{alias}.thumb_path IS NULL
+       OR {alias}.thumb_mtime IS NULL OR {alias}.thumb_mtime <> {alias}.mtime
+       OR {alias}.thumb_bytes IS NULL OR {alias}.thumb_bytes <> {alias}.bytes"
+    )
+}
+
 fn map_work(row: &Row<'_>) -> rusqlite::Result<WorkSummary> {
     let preview_raw: Option<String> = row.get(10)?;
     Ok(WorkSummary {
@@ -1073,6 +1123,9 @@ fn map_work(row: &Row<'_>) -> rusqlite::Result<WorkSummary> {
         file_count: row.get(6)?,
         total_bytes: row.get(7)?,
         mtime: row.get(8)?,
+        cover_thumb_state: row.get(11)?,
+        thumb_pending: row.get(12)?,
+        thumb_failed: row.get(13)?,
     })
 }
 
@@ -1081,13 +1134,23 @@ const WORK_COLUMNS: &str =
 
 /// 一覧用の SELECT 列（カバーとホバープレビュー用の先頭 4 枚）。
 fn work_select() -> String {
+    let cover_state = thumb_state_sql("cf");
+    let pending = format!(
+        "SELECT COUNT(*) FROM files f3
+       WHERE f3.work_id = w.id AND f3.thumb_error IS NULL AND ({})",
+        thumb_pending_sql("f3")
+    );
     format!(
         "{}, cf.thumb_path AS cover_thumb,
      (SELECT json_group_array(t.thumb_path) FROM (
         SELECT f2.thumb_path FROM files f2
         WHERE f2.work_id = w.id AND f2.thumb_path IS NOT NULL
         ORDER BY f2.name COLLATE NOCASE, f2.id LIMIT 4
-      ) t) AS preview_thumbs",
+      ) t) AS preview_thumbs,
+     CASE WHEN cf.id IS NULL THEN 'pending' ELSE {cover_state} END AS cover_thumb_state,
+     ({pending}) AS thumb_pending,
+     (SELECT COUNT(*) FROM files f3
+       WHERE f3.work_id = w.id AND f3.thumb_error IS NOT NULL) AS thumb_failed",
         WORK_COLUMNS
             .split(", ")
             .map(|column| format!("w.{column}"))
@@ -1511,6 +1574,8 @@ fn map_file(row: &Row<'_>) -> rusqlite::Result<FileRow> {
         root_id: row.get(13)?,
         position_ms: row.get(14)?,
         has_meta: row.get(15)?,
+        thumb_state: row.get(16)?,
+        thumb_error: row.get(17)?,
     })
 }
 
@@ -1650,10 +1715,12 @@ fn file_page_sql(where_sql: &str, order: &str, index: Option<&str>) -> String {
     format!(
         "SELECT f.id, f.work_id, f.rel_path, f.name, f.kind, f.bytes, f.width, f.height,
             f.duration_ms, f.mtime, f.thumb_path, w.title, w.rel_path, w.root_id,
-            fp.position_ms, (f.meta_json IS NOT NULL AND f.meta_json <> '') AS has_meta
+            fp.position_ms, (f.meta_json IS NOT NULL AND f.meta_json <> '') AS has_meta,
+            {} AS thumb_state, f.thumb_error
      FROM files f{hint} JOIN works w ON w.id = f.work_id
      LEFT JOIN file_positions fp ON fp.file_id = f.id
-     WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?"
+     WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?",
+        thumb_state_sql("f")
     )
 }
 

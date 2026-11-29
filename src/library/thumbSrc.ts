@@ -11,7 +11,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
  * （`/demo/...`）が渡ることがあるので、その場合はそのまま返す。
  * 呼び出し側はサムネ非表示中にこの関数を**呼ばない**こと（#21）。
  */
-export function thumbSrc(path: string | null | undefined): string | null {
+export function thumbSrc(path: string | null | undefined, version = 0): string | null {
   if (!path) return null
   if (
     path.startsWith('data:') ||
@@ -23,5 +23,8 @@ export function thumbSrc(path: string | null | undefined): string | null {
   }
   const name = path.split(/[\\/]/).pop()
   if (!name) return null
-  return convertFileSrc(name, 'thumb')
+  const url = convertFileSrc(name, 'thumb')
+  // #42: `thumb` スキームは Cache-Control: immutable なので、再試行で同じ
+  // ファイル名のまま中身が変わったときに URL を変えて読み直させる。
+  return version > 0 ? `${url}?v=${version}` : url
 }

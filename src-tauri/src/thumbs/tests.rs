@@ -100,7 +100,12 @@ impl Fixture {
             &config,
             visible,
             &AtomicBool::new(false),
-            &GenerateOptions { limit, force },
+            &GenerateOptions {
+                limit,
+                force,
+                file_id: None,
+            },
+            &super::InFlight::default(),
             &mut |_progress| {},
         )
         .expect("generate")
@@ -114,6 +119,16 @@ impl Fixture {
             |row| row.get(0),
         )
         .expect("thumb_path")
+    }
+
+    fn thumb_error_of(&self, name: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT thumb_error FROM files WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .expect("thumb_error")
     }
 
     fn pending(&self) -> u64 {
@@ -482,6 +497,112 @@ fn placeholder_is_written_for_unreadable_source_entries() {
     assert_eq!(summary.failed, 1);
     assert_eq!(summary.generated, 0);
     assert_eq!(fixture.pending(), 1, "missing source stays queued");
+}
+
+#[test]
+fn thumb_error_is_saved_on_failure_and_cleared_on_success() {
+    // #42: 失敗したときだけ短い理由を残し、成功したら NULL に戻す。
+    let fixture = Fixture::new();
+    fixture.write_bytes("作品/broken.png", b"this is not a png");
+    fixture.scan();
+
+    let summary = fixture.run(10, false);
+    assert_eq!(summary.failed, 1);
+    let reason = fixture.thumb_error_of("broken.png").expect("失敗理由");
+    assert!(
+        reason.starts_with("decode:"),
+        "理由は短い接頭辞付き: {reason}"
+    );
+    assert!(
+        reason.len() <= 161,
+        "ツールチップ用に短くする: {} 文字",
+        reason.chars().count()
+    );
+    assert_eq!(
+        super::failed_count(&fixture.conn.lock().unwrap()).unwrap(),
+        1
+    );
+
+    // 元ファイルを直して再生成 → 理由が消える
+    fixture.write_image("作品/broken.png", 128, 128);
+    fixture.scan();
+    let summary = fixture.run(10, false);
+    assert_eq!(summary.generated, 1);
+    assert!(fixture.thumb_error_of("broken.png").is_none());
+    assert_eq!(
+        super::failed_count(&fixture.conn.lock().unwrap()).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn in_flight_tracks_only_processing_files() {
+    // #42: enter している間だけ載り、ガードを drop すると外れる。
+    let tracker = super::InFlight::default();
+    assert!(tracker.snapshot().is_empty());
+
+    let first = tracker.enter(10);
+    let second = tracker.enter(22);
+    let mut ids = tracker.snapshot();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![10, 22]);
+
+    drop(first);
+    assert_eq!(tracker.snapshot(), vec![22]);
+
+    drop(second);
+    assert!(tracker.snapshot().is_empty(), "処理が終わったら空になる");
+}
+
+#[test]
+fn progress_in_flight_never_exceeds_parallelism() {
+    let fixture = Fixture::new();
+    for index in 0..6 {
+        fixture.write_image(&format!("作品/{index}.png"), 512, 512);
+    }
+    fixture.scan();
+
+    let tracker = super::InFlight::default();
+    let seen = Mutex::new(Vec::new());
+    let summary = generate(
+        &fixture.conn,
+        &fixture.config(),
+        true,
+        &AtomicBool::new(false),
+        &GenerateOptions {
+            limit: 10,
+            force: false,
+            file_id: None,
+        },
+        &tracker,
+        &mut |progress| {
+            seen.lock().unwrap().push(progress.in_flight.clone());
+        },
+    )
+    .expect("generate");
+
+    assert_eq!(summary.generated, 6);
+    assert!(tracker.snapshot().is_empty(), "生成後は処理中 0 件");
+    let known: std::collections::HashSet<i64> = {
+        let conn = fixture.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id FROM files").unwrap();
+        stmt.query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let snapshots = seen.into_inner().unwrap();
+    assert!(!snapshots.is_empty(), "進捗が 1 回も来ていない");
+    for in_flight in snapshots {
+        assert!(
+            in_flight.len() <= fixture.config().parallelism,
+            "in_flight は並列数以下: {in_flight:?}"
+        );
+        assert!(
+            in_flight.iter().all(|id| known.contains(id)),
+            "処理中は実在する file_id だけ: {in_flight:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

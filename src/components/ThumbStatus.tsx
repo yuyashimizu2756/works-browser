@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { ImageIcon, RefreshCw, X } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { AlertTriangle, ImageIcon, RefreshCw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import type { ThumbProgress, ThumbStatusInfo, ThumbSummary } from '../api'
 import { api } from '../api'
 import { describeError } from '../lib/format'
+import { thumbStatusBreakdown } from '../lib/thumbState'
 
 type Props = {
   /** `useThumbnailVisible` の値。false の間は購読も生成も行わない。 */
@@ -113,13 +113,21 @@ export function ThumbStatus({ visible, onGenerated }: Props) {
   const done = progress?.done ?? status.queue.ready
   const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
   const pending = status.queue.pending
+  // #42: 処理中の数件だけを「生成中」に数える（未生成 361 件を生成中にしない）。
+  const inFlight = progress?.in_flight ?? status.in_flight ?? []
+  const breakdown = thumbStatusBreakdown({
+    ready: status.queue.ready,
+    pending,
+    inFlight: inFlight.length,
+    failed: status.failed ?? 0,
+  })
 
   return (
     <div className="flex min-w-0 items-center gap-1.5" role="status" aria-live="polite">
       <div
-        className="flex items-center gap-1.5 rounded-full border border-border bg-black/25 py-0.5 pr-1 pl-2"
+        className="flex min-w-0 items-center gap-1.5 rounded-full border border-border bg-black/25 py-0.5 pr-1 pl-2"
         title={
-          `サムネイル ${status.queue.ready} / ${status.queue.total} 枚（残り ${pending}）\n` +
+          `サムネイル ${breakdown}\n` +
           `長辺 ${status.settings.max_edge}px / WebP ${status.settings.quality} / 並列 ${status.settings.parallelism}\n` +
           `ffmpeg: ${status.settings.ffmpeg ?? 'なし'}（${
             FFMPEG_SOURCE_LABEL[status.settings.ffmpeg_source] ?? status.settings.ffmpeg_source
@@ -131,27 +139,24 @@ export function ThumbStatus({ visible, onGenerated }: Props) {
             : '')
         }
       >
-        <ImageIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-          {done} / {total}
+        {status.failed > 0 ? (
+          <AlertTriangle
+            className="size-3.5 flex-none text-[var(--warning)]"
+            aria-hidden="true"
+          />
+        ) : (
+          <ImageIcon className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
+        )}
+        <span
+          data-thumb-breakdown
+          aria-label={breakdown}
+          className="truncate text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+        >
+          {breakdown}
         </span>
         {generating ? (
-          <Progress value={percent} aria-label="サムネイル生成の進捗" className="h-1 w-16" />
-        ) : pending > 0 ? (
-          <Badge
-            variant="outline"
-            className="h-4 border-[color-mix(in_oklch,var(--warning)_55%,var(--border))] px-1.5 text-xs text-warning"
-          >
-            残り {pending}
-          </Badge>
-        ) : (
-          <Badge
-            variant="outline"
-            className="h-4 border-[color-mix(in_oklch,var(--success)_55%,var(--border))] px-1.5 text-xs text-success"
-          >
-            完了
-          </Badge>
-        )}
+          <Progress value={percent} aria-label="サムネイル生成の進捗" className="h-1 w-16 flex-none" />
+        ) : null}
         {generating ? (
           <Button
             type="button"
