@@ -828,6 +828,7 @@ export function WorkDetail({
           showWorkTitle={false}
           onMarqueeSelect={handleMarqueeSelect}
           onClearSelection={clearSelection}
+          onThumbRetried={feed.retry}
         />
       )}
 

@@ -145,6 +145,7 @@ fn bench(path: &Path, depth: i64, limit: i64) {
             true,
             &AtomicBool::new(false),
             options,
+            &thumbs::InFlight::default(),
             &mut |progress| {
                 if progress.total >= 200
                     && (progress.done == progress.total
@@ -162,6 +163,7 @@ fn bench(path: &Path, depth: i64, limit: i64) {
     let (first, elapsed) = run(&GenerateOptions {
         limit: limit.max(1) as usize,
         force: false,
+        file_id: None,
     });
     println!(
         "run 1   : total={} generated={} failed={} cancelled={} in {} ms",
@@ -179,6 +181,7 @@ fn bench(path: &Path, depth: i64, limit: i64) {
     let (second, elapsed) = run(&GenerateOptions {
         limit: limit.max(1) as usize,
         force: false,
+        file_id: None,
     });
     println!(
         "run 2   : total={} generated={} failed={} in {} ms（再起動相当・キャッシュヒット）",

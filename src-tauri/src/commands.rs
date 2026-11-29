@@ -64,6 +64,8 @@ pub struct AppState {
     pub watch_pending: Mutex<watch::PendingMap>,
     /// #60: 生成メタデータの索引（`index_meta`）の二重実行防止。
     pub meta_indexing: AtomicBool,
+    /// #42: 現在処理中のサムネイル `file_id`（UI の「生成中」用）。
+    pub thumb_in_flight: Arc<thumbs::InFlight>,
 }
 
 impl AppState {
@@ -84,6 +86,7 @@ impl AppState {
             watcher: Mutex::new(None),
             watch_pending: Mutex::new(watch::PendingMap::new()),
             meta_indexing: AtomicBool::new(false),
+            thumb_in_flight: Arc::new(thumbs::InFlight::default()),
         }
     }
 }
@@ -778,16 +781,26 @@ pub async fn generate_thumbs(
     let db_path = state.db_path.clone();
     let config_path = state.config_path.clone();
     let handle = app.clone();
+    let in_flight = Arc::clone(&state.thumb_in_flight);
     let options = GenerateOptions {
         limit: limit.unwrap_or(500).clamp(1, 5000) as usize,
         force: force.unwrap_or(false),
+        file_id: None,
     };
     // #21 / #22: サムネイル生成の安全弁（UI が非表示の間は生成しない）。
     // 起動時の表示状態の復元には使わない（表示状態は保存しない）。
     let visible = config::load(&state.config_path).thumbnails_visible;
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        run_thumbs(&handle, &db_path, &config_path, &options, visible, &cancel)
+        run_thumbs(
+            &handle,
+            &db_path,
+            &config_path,
+            &options,
+            visible,
+            &cancel,
+            &in_flight,
+        )
     })
     .await;
 
@@ -809,6 +822,7 @@ fn run_thumbs(
     options: &GenerateOptions,
     visible: bool,
     cancel: &AtomicBool,
+    in_flight: &thumbs::InFlight,
 ) -> Result<ThumbSummary, String> {
     let conn = db::open(db_path).map_err(|error| error_message(&error))?;
     // #8: 品質・ffmpeg は config.json を正とする。
@@ -822,6 +836,7 @@ fn run_thumbs(
         visible,
         cancel,
         options,
+        in_flight,
         &mut |progress| {
             let _ = app.emit("thumbs://progress", progress);
         },
@@ -855,12 +870,17 @@ pub struct ThumbStatus {
     pub queue: ThumbQueueStats,
     pub settings: ThumbSettings,
     pub generating: bool,
+    /// #42: 現在処理中の `file_id`（最大 `parallelism` 件）。
+    pub in_flight: Vec<i64>,
+    /// #42: 生成に失敗した件数（`thumb_error` あり）。
+    pub failed: u64,
 }
 
 #[tauri::command]
 pub fn thumb_status(state: State<'_, AppState>) -> Result<ThumbStatus, String> {
     let conn = open(&state)?;
     let queue = thumbs::queue_stats(&conn).map_err(|error| thumb_error(&error))?;
+    let failed = thumbs::failed_count(&conn).map_err(|error| thumb_error(&error))?;
     // #8: 設定画面と同じ実効値（config.json 優先）を返す。
     let app_config = config::load(&state.config_path);
     let settings = settings::effective_thumb_config(&conn, &app_config)?.settings();
@@ -869,7 +889,58 @@ pub fn thumb_status(state: State<'_, AppState>) -> Result<ThumbStatus, String> {
         queue,
         settings,
         generating: state.generating.load(Ordering::SeqCst),
+        in_flight: state.thumb_in_flight.snapshot(),
+        failed,
     })
+}
+
+/// #42: 失敗した 1 件だけサムネイルを作り直す。
+///
+/// `generate_thumbs` は全件（または未生成）が対象なので、失敗したファイルの
+/// 「再試行」には使わない。表示 ON のときだけ動く方針（#22）は変えない。
+#[tauri::command]
+pub async fn retry_thumb(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_id: i64,
+) -> Result<ThumbSummary, String> {
+    let config_path = state.config_path.clone();
+    // #22: サムネイル非表示中は生成しない（再試行も同じ）。
+    if !config::load(&config_path).thumbnails_visible {
+        return Err("サムネイルが非表示のため生成しません".to_string());
+    }
+    // 失敗の記録を先に消し、再試行中は「生成中」に見えるようにする。
+    {
+        let conn = open(&state)?;
+        thumbs::clear_error(&conn, file_id).map_err(|error| thumb_error(&error))?;
+    }
+
+    let db_path = state.db_path.clone();
+    let in_flight = Arc::clone(&state.thumb_in_flight);
+    let handle = app.clone();
+    let options = GenerateOptions {
+        limit: 1,
+        force: true,
+        file_id: Some(file_id),
+    };
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        run_thumbs(
+            &handle,
+            &db_path,
+            &config_path,
+            &options,
+            true,
+            &AtomicBool::new(false),
+            &in_flight,
+        )
+    })
+    .await;
+
+    match result {
+        Ok(inner) => inner,
+        Err(error) => Err(format!("サムネイル再生成タスクが異常終了しました: {error}")),
+    }
 }
 
 /// 実行中のサムネイル生成をキャンセルする。要求を出せたら `true`。

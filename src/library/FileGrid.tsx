@@ -2,7 +2,7 @@
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Eye, EyeOff, Film, ImageIcon, Copy, Play } from 'lucide-react'
+import { AlertTriangle, Eye, EyeOff, Film, ImageIcon, ImageOff, Copy, Loader2, Play } from 'lucide-react'
 import { cn } from 'cn'
 import { ToastMessage, pushToast } from '@/components/ToastStack'
 import { rowsPerScreen, wantsNextPage } from '../lib/prefetch'
@@ -10,13 +10,17 @@ import { copyFilePath } from '../lib/pathCopy'
 import { useDelayedVisible } from '../lib/useDelayedVisible'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { FileSummary } from '../api'
-import { formatBytes, formatDuration, formatShortDate } from '../lib/format'
+import { api } from '../api'
+import { describeError, formatBytes, formatDuration, formatShortDate } from '../lib/format'
+import { thumbStateLabel, thumbStateTooltip } from '../lib/thumbState'
 import { installBenchHarness } from './bench'
 import { rootAccentFor } from './accents'
 import { SkeletonCards } from './SkeletonCards'
 import { useRevealedFiles } from './revealedFiles'
 import { useThumbnailVisibility } from './thumbnailVisibility'
+import { useThumbInFlight } from './thumbProgress'
 import { thumbSrc } from './thumbSrc'
+import { bumpThumbVersion, useThumbVersion } from './thumbVersions'
 import { useScrollRestore } from './useScrollRestore'
 import type { WorkSelectModifiers } from './WorkCard'
 import { useHoverVideoPreview } from './useHoverVideoPreview'
@@ -76,6 +80,8 @@ type Props = {
   onMarqueeSelect?: (files: FileSummary[], additive: boolean) => void
   /** 空き領域のクリックで選択解除（矩形選択とセットで使う）。 */
   onClearSelection?: () => void
+  /** #42: 失敗したサムネイルの再試行が終わったら一覧を読み直す。 */
+  onThumbRetried?: () => void
 }
 
 const KIND_TINT: Record<FileSummary['kind'], string> = {
@@ -110,6 +116,7 @@ function FileTile({
   showWorkTitle,
   onToggle,
   onOpen,
+  onThumbRetried,
 }: {
   file: FileSummary
   rootLabel: string
@@ -122,8 +129,12 @@ function FileTile({
   showWorkTitle: boolean
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
   onOpen: (file: FileSummary) => void
+  onThumbRetried?: () => void
 }) {
-  const [failed, setFailed] = useState(false)
+  const [imageFailed, setImageFailed] = useState(false)
+  /** #42: 再試行の間はスピナーを出し、成功したら URL を変えて読み直す。 */
+  const [retrying, setRetrying] = useState(false)
+  const thumbVersion = useThumbVersion(file.id)
   /** #24: コピー中の連打を防ぐ（結果はトーストで知らせる）。 */
   const copyBusy = useRef(false)
   // #52 / #30: 全体非表示中でも、このファイルだけ一時的に表示できる。
@@ -136,8 +147,15 @@ function FileTile({
     : thumbnailVisible
   const individuallyRevealed = globalHidden && revealed.has(file.id)
   const thumbVisible = scopedVisible || individuallyRevealed
+  // #42: 生成中は進捗イベントの `in_flight` に入っている間だけ。
+  const inFlight = useThumbInFlight()
+  const thumbState = file.thumb_state ?? 'ready'
+  const generating =
+    thumbVisible && thumbState === 'pending' && (retrying || (inFlight?.has(file.id) ?? false))
+  const failed = thumbVisible && thumbState === 'failed'
+  const pending = thumbVisible && thumbState === 'pending' && !generating
   // 非表示中は convertFileSrc を呼ばない
-  const thumb = thumbVisible && !failed ? thumbSrc(file.thumb_path) : null
+  const thumb = thumbVisible && !imageFailed ? thumbSrc(file.thumb_path, thumbVersion) : null
   /** ホバー動画プレビュー（#46）。動画タイルだけ 5 秒無音再生する。 */
   const videoPreview = useHoverVideoPreview(
     file.kind === 'video' ? file.id : null,
@@ -174,6 +192,30 @@ function FileTile({
       })
     } finally {
       copyBusy.current = false
+    }
+  }
+  /**
+   * #42: 失敗したサムネイルだけを作り直す。成功したら一覧を読み直し、
+   * `thumb` スキームの immutable キャッシュを避けるため URL も変える。
+   */
+  const retryThumb = async () => {
+    if (retrying) return
+    setRetrying(true)
+    try {
+      await api.retryThumb(file.id)
+      setImageFailed(false)
+      bumpThumbVersion(file.id)
+      onThumbRetried?.()
+    } catch (cause) {
+      pushToast({
+        key: 'thumb-retry',
+        content: (
+          <ToastMessage message={`サムネイルを再試行できませんでした: ${describeError(cause)}`} />
+        ),
+        duration: 3200,
+      })
+    } finally {
+      setRetrying(false)
     }
   }
   /** メタ 2 行目: 作品詳細では種類 / 寸法 / 長さ、ファイルモードではルート名（#98）。 */
@@ -245,12 +287,79 @@ function FileTile({
             loading="lazy"
             decoding="async"
             draggable={false}
-            onError={() => setFailed(true)}
+            onError={() => setImageFailed(true)}
           />
+        ) : failed ? (
+          // #42: 失敗は灰色の画像アイコンにせず、警告アイコンで区別する。
+          <AlertTriangle className="size-8 text-[var(--warning)]/70" aria-hidden="true" />
         ) : file.kind === 'video' ? (
           <Film className="size-8 text-white/25" aria-hidden="true" />
         ) : (
           <ImageIcon className="size-8 text-white/25" aria-hidden="true" />
+        )}
+
+        {/* #42: 生成中のシマー（処理中の数件だけ）。 */}
+        {generating && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 animate-pulse bg-white/[0.06]"
+          />
+        )}
+
+        {/*
+          #42: 未生成 / 生成中 / 失敗を文字でも示す（色だけに頼らない）。
+          失敗の理由は `title`（ツールチップ）で読み、その場で再試行できる。
+          サムネ非表示中（`thumbVisible = false`）はバッジも出さない。
+        */}
+        {thumbVisible && (generating || failed || pending) && (
+          <span
+            data-thumb-state={generating ? 'generating' : thumbState}
+            data-thumb-status-badge
+            title={
+              generating
+                ? 'サムネイルを生成しています'
+                : thumbStateTooltip(thumbState, file.thumb_error)
+            }
+            className={cn(
+              // 作品詳細の meta（左上）・動画の長さ（右下）・再生位置（左下）と重ねない。
+              'absolute bottom-8 left-1.5 z-10 inline-flex max-w-[calc(100%-12px)] items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium backdrop-blur-sm',
+              failed
+                ? 'border-[color-mix(in_oklch,var(--warning)_55%,var(--border))] bg-black/75 text-[var(--warning)]'
+                : 'border-white/15 bg-black/70 text-white/85',
+            )}
+          >
+            {generating ? (
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            ) : failed ? (
+              <AlertTriangle className="size-3" aria-hidden="true" />
+            ) : (
+              <ImageOff className="size-3" aria-hidden="true" />
+            )}
+            <span className="truncate">
+              {generating ? '生成中' : thumbStateLabel(thumbState)}
+            </span>
+            {failed && !bench && (
+              <button
+                type="button"
+                data-thumb-retry
+                disabled={retrying}
+                aria-label={`${file.name} のサムネイルを再試行`}
+                title="このファイルのサムネイルだけを作り直す"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  void retryThumb()
+                }}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
+                }}
+                className="ml-0.5 rounded px-1 underline decoration-dotted underline-offset-2 hover:text-white focus-visible:outline focus-visible:outline-[var(--brand)] disabled:opacity-60"
+              >
+                {retrying ? '再試行中' : '再試行'}
+              </button>
+            )}
+          </span>
         )}
 
         {/* ホバー動画プレビュー（#46）。再生中だけ共有 <video> が差し込まれる */}
@@ -471,6 +580,7 @@ export function FileGrid({
   showWorkTitle = true,
   onMarqueeSelect,
   onClearSelection,
+  onThumbRetried,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
@@ -716,6 +826,7 @@ export function FileGrid({
                       showWorkTitle={showWorkTitle}
                       onToggle={onToggle}
                       onOpen={onOpen}
+                      onThumbRetried={onThumbRetried}
                     />
                   ))}
                   {Array.from({ length: columns - rowFiles.length }, (_, index) => (

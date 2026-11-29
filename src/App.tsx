@@ -58,6 +58,7 @@ import {
 } from './library/revealedFiles'
 import { useThumbnailVisible } from './library/useThumbnailVisible'
 import { ThumbnailVisibilityContext } from './library/thumbnailVisibility'
+import { ThumbProgressProvider } from './library/thumbProgress'
 import type { ThumbnailScopeTarget } from './lib/thumbnailScope'
 import {
   hasAnyVisibleThumbnail,
@@ -768,6 +769,9 @@ export default function App() {
         file_count: 0,
         total_bytes: file.bytes,
         mtime: file.mtime,
+        cover_thumb_state: file.thumb_state,
+        thumb_pending: file.thumb_state === 'pending' ? 1 : 0,
+        thumb_failed: file.thumb_state === 'failed' ? 1 : 0,
       }
       setSelected({
         work: summary,
@@ -1099,6 +1103,9 @@ export default function App() {
   return (
     <RevealedFilesContext.Provider value={revealedFilesValue}>
     <ThumbnailVisibilityContext.Provider value={thumbnailVisibilityValue}>
+    <ThumbProgressProvider
+      enabled={!bench && !shielded && hasAnyVisibleThumbnail(thumbnailScopeState)}
+    >
     <TooltipProvider>
       <div className="flex h-dvh flex-col overflow-hidden">
         <header className="flex h-14 flex-none items-center gap-6 border-b border-[var(--line)] bg-[var(--bg)] px-6">
@@ -1149,7 +1156,7 @@ export default function App() {
           <div className="ml-auto flex flex-none items-center gap-1">
             {!bench && (
               // 幅を固定して、生成中/非表示の切り替えで隣のボタンが動かないようにする
-              <span className="hidden w-[168px] justify-end overflow-hidden xl:flex">
+              <span className="hidden w-[340px] justify-end overflow-hidden xl:flex">
                 <ThumbStatus
                   visible={
                     hasAnyVisibleThumbnail(thumbnailScopeState) &&
@@ -1478,6 +1485,7 @@ export default function App() {
         <ToastStack />
       </div>
     </TooltipProvider>
+    </ThumbProgressProvider>
     </ThumbnailVisibilityContext.Provider>
     </RevealedFilesContext.Provider>
   )

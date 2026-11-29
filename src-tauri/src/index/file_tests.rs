@@ -77,6 +77,121 @@ fn names(conn: &Connection, filter: &FileFilter) -> Vec<String> {
         .collect()
 }
 
+/// #42: `thumb_state` は `thumb_path` / `thumb_error` / 元ファイルの変更から SQL で決まる。
+#[test]
+fn thumb_state_is_computed_from_path_error_and_source_change() {
+    let conn = seeded();
+    // a.mp4 … 生成済み / b.png … 失敗（プレースホルダ） / c.png … 未生成
+    conn.execute(
+        "UPDATE files SET thumb_path = 'C:/thumbs/a.webp',
+            thumb_mtime = mtime, thumb_bytes = bytes
+         WHERE name = 'a.mp4'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE files SET thumb_path = 'C:/thumbs/b.webp',
+            thumb_mtime = mtime, thumb_bytes = bytes, thumb_error = 'decode: broken'
+         WHERE name = 'b.png'",
+        [],
+    )
+    .unwrap();
+
+    let page = db::find_files(&conn, &filter("name")).unwrap();
+    let states: Vec<(&str, &str)> = page
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.thumb_state.as_str()))
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            ("a.mp4", "ready"),
+            ("b.png", "failed"),
+            ("c.png", "pending")
+        ]
+    );
+    assert_eq!(page.files[1].thumb_error.as_deref(), Some("decode: broken"));
+    assert!(page.files[0].thumb_error.is_none());
+
+    // 元ファイルが変わった（サイズがずれた）ら pending に戻る
+    conn.execute(
+        "UPDATE files SET bytes = bytes + 1 WHERE name = 'a.mp4'",
+        [],
+    )
+    .unwrap();
+    let page = db::find_files(&conn, &filter("name")).unwrap();
+    let a = page.files.iter().find(|file| file.name == "a.mp4").unwrap();
+    assert_eq!(a.thumb_state, "pending");
+
+    // 失敗理由が消えれば（成功時）ready に戻る
+    conn.execute(
+        "UPDATE files SET thumb_error = NULL WHERE name = 'b.png'",
+        [],
+    )
+    .unwrap();
+    let page = db::find_files(&conn, &filter("name")).unwrap();
+    let b = page.files.iter().find(|file| file.name == "b.png").unwrap();
+    assert_eq!(b.thumb_state, "ready");
+}
+
+/// #42: 作品一覧にカバーの状態と、作品内の未生成 / 失敗件数が載る。
+#[test]
+fn work_summary_reports_thumb_counts() {
+    let conn = seeded();
+    conn.execute(
+        "UPDATE files SET thumb_path = 'C:/thumbs/c.webp',
+            thumb_mtime = mtime, thumb_bytes = bytes
+         WHERE name = 'c.png'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE files SET thumb_error = 'ffmpeg: exit 1' WHERE name = 'a.mp4'",
+        [],
+    )
+    .unwrap();
+    // 作品A のカバーを b.png にする（未生成のまま）
+    conn.execute(
+        "UPDATE works SET cover_file_id = (SELECT id FROM files WHERE name = 'b.png')
+         WHERE title = '作品A'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE works SET cover_file_id = (SELECT id FROM files WHERE name = 'c.png')
+         WHERE title = '作品B'",
+        [],
+    )
+    .unwrap();
+
+    let page = db::find_works(
+        &conn,
+        &db::WorkFilter {
+            sort: "title".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let a = page
+        .works
+        .iter()
+        .find(|work| work.title == "作品A")
+        .unwrap();
+    assert_eq!(a.cover_thumb_state, "pending");
+    assert_eq!(a.thumb_pending, 1, "b.png が未生成");
+    assert_eq!(a.thumb_failed, 1, "a.mp4 が失敗");
+
+    let b = page
+        .works
+        .iter()
+        .find(|work| work.title == "作品B")
+        .unwrap();
+    assert_eq!(b.cover_thumb_state, "ready");
+    assert_eq!(b.thumb_pending, 0);
+    assert_eq!(b.thumb_failed, 0);
+}
+
 #[test]
 fn find_files_joins_work_and_pages() {
     let conn = seeded();

@@ -13,6 +13,9 @@ export function makeWork(overrides: Partial<WorkSummary> & { id: number }): Work
     file_count: 1,
     total_bytes: 1_000,
     mtime: 1_700_000_000_000,
+    cover_thumb_state: 'ready',
+    thumb_pending: 0,
+    thumb_failed: 0,
     ...overrides,
   }
 }
@@ -57,6 +60,8 @@ export function makeFile(overrides: Partial<FileSummary> & { id: number }): File
     work_rel_path: 'work-1',
     root_id: 1,
     position_ms: null,
+    thumb_state: 'ready',
+    thumb_error: null,
     ...overrides,
   }
 }

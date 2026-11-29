@@ -579,7 +579,12 @@ fn run_thumbs(options: &Options) -> BenchResult<Value> {
         &config,
         true,
         &cancel,
-        &GenerateOptions { limit, force },
+        &GenerateOptions {
+            limit,
+            force,
+            file_id: None,
+        },
+        &thumbs::InFlight::default(),
         &mut |progress| {
             memory.sample();
             if !options.quiet() && last_report.elapsed() >= Duration::from_secs(1) {

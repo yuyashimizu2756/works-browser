@@ -129,6 +129,7 @@ pub fn run() {
             comfy::comfy_queue_prompt,
             commands::thumb_queue_size,
             commands::thumb_status,
+            commands::retry_thumb,
             commands::cancel_thumbs,
             commands::update_thumb_settings,
             commands::reset_thumbs,

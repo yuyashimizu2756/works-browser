@@ -209,6 +209,15 @@ CREATE INDEX idx_smart_folders_sort ON smart_folders(sort_order, id);
 - 同名（大文字小文字を無視）の保存は条件だけを更新し、並び順と作成日時は保つ
 - 件数は保存しない。表示するときは既存の `find_works` / `find_files` の `total` を使う
 
+### サムネイルの失敗理由（#42 / スキーマ v11）
+
+```sql
+ALTER TABLE files ADD COLUMN thumb_error TEXT; -- 失敗したときだけ短い理由
+```
+
+生成に失敗してプレースホルダを書いたときだけ理由が入り、成功時に `NULL` へ戻る。
+詳細は `docs/thumb-design.md` の「失敗理由」を参照。
+
 ## 5. 書き込み手順
 
 1. `roots` を upsert
