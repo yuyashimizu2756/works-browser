@@ -756,6 +756,13 @@ export default function App() {
     [displayRoots, push, readLibrarySnapshot, rootAccents, route.kind],
   )
 
+  // #64: ブックマーク / ファイル一覧が自前のライトボックスを出しているか。
+  // 開いている間は、削除の確認ダイアログをライトボックスより前面に出す。
+  const [listLightboxOpen, setListLightboxOpen] = useState(false)
+  // #73: 一覧のライトボックスは `NavRoute` に載らないため、App からの「戻る」で
+  // 閉じられるようトークンを 1 増やす（`FavoritesView` / `FilesView` が監視する）。
+  const [listLightboxCloseToken, setListLightboxCloseToken] = useState(0)
+
   /** ダイアログが開いていれば、履歴より先にそれを閉じる（#33 の「戻る優先」）。 */
   const closeTopLayer = useCallback((): boolean => {
     if (dupesOpen) {
@@ -777,13 +784,21 @@ export default function App() {
   const handleNavBack = useCallback(() => {
     // シールド中は履歴を動かさない（解除は専用の操作で行う）
     if (shielded) return
-    back(closeTopLayer)
-  }, [back, closeTopLayer, shielded])
+    // #73: 一番手前の層から閉じる。①ダイアログ ②一覧のライトボックス ③履歴。
+    if (closeTopLayer()) return
+    if (listLightboxOpen) {
+      setListLightboxCloseToken((value) => value + 1)
+      return
+    }
+    back()
+  }, [back, closeTopLayer, listLightboxOpen, shielded])
 
   const handleNavForward = useCallback(() => {
     if (shielded) return
+    // #73: 一覧のライトボックスを開いたまま進むと別の履歴へ飛ぶため、何もしない。
+    if (listLightboxOpen) return
     forward(route.kind === 'library' ? readLibrarySnapshot() : undefined)
-  }, [forward, readLibrarySnapshot, route.kind, shielded])
+  }, [forward, listLightboxOpen, readLibrarySnapshot, route.kind, shielded])
 
   /** ライトボックスの開閉・index 変更を履歴に反映する（詳細は積み直さない）。 */
   const handleLightboxIndexChange = useCallback(
@@ -821,10 +836,6 @@ export default function App() {
   const handleCompareBookmarks = useCallback((files: FileSummary[]) => {
     setBookmarkCompare(compareItemsFromFiles(files))
   }, [])
-
-  // #64: ブックマーク / ファイル一覧が自前のライトボックスを出しているか。
-  // 開いている間は、削除の確認ダイアログをライトボックスより前面に出す。
-  const [listLightboxOpen, setListLightboxOpen] = useState(false)
 
   // -------------------------------------------------------------------------
   // #69: ブックマークタブでもライブラリと同じ共通ショートカットを効かせる。
@@ -1461,6 +1472,7 @@ export default function App() {
                 initialSearch={initialSearch ?? undefined}
                 shielded={shielded}
                 onLightboxOpenChange={setListLightboxOpen}
+                lightboxCloseToken={listLightboxCloseToken}
                 onDeleteFile={handleDeleteSingleFile}
                 onOpenRoots={() => {
                   setRootsLoaded(true)
@@ -1478,6 +1490,7 @@ export default function App() {
               rootAccents={rootAccents}
               onOpenWork={handleOpenWork}
               onLightboxOpenChange={setListLightboxOpen}
+              lightboxCloseToken={listLightboxCloseToken}
               onOpenRoots={() => {
                 setRootsLoaded(true)
                 setRootsOpen(true)

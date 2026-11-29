@@ -1250,6 +1250,11 @@ export function Lightbox({
         return
       }
 
+      // #73: `Alt+←` / `Alt+→` はアプリの履歴（戻る / 進む）に任せる。
+      // ライトボックスの移動・シークでは奪わない（一覧のライトボックスを開いたまま
+      // 「進む」が何もしない、という要件を守る）。
+      if (event.altKey) return
+
       // #8: ライトボックスからの操作。修飾キー付きの既存操作（Alt+← など）は
       // ここで奪わない（`matchesShortcut` が Ctrl / Alt / Meta を見る）。
       if (!event.ctrlKey && !event.altKey && !event.metaKey) {
