@@ -143,7 +143,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     id: 'favorite-filter',
     group: 'list',
     keys: 'Shift+F',
-    description: 'お気に入りの管理画面を開く',
+    description: 'ブックマークタブを開く',
     match: { key: ['f', 'F'], shift: true },
   },
   {
@@ -224,10 +224,10 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     ],
   },
   {
-    id: 'view-favorites',
+    id: 'open-bookmarks',
     group: 'list',
     keys: 'Alt+4',
-    description: 'お気に入りの管理画面に切り替え（フォルダツリー＋一覧）',
+    description: 'ブックマークタブを開く（フォルダツリー＋一覧）',
     match: { alt: true, code: ['Digit4', 'Numpad4'] },
   },
 
@@ -583,8 +583,9 @@ export function resolveListShortcut(
  */
 export type LibraryShortcutIntent =
   | { kind: 'view-mode'; mode: LibraryViewMode }
+  /** #62: 最上位のブックマークタブへ（`Alt+4` / `Shift+F`）。 */
+  | { kind: 'open-bookmarks' }
   | { kind: 'toggle-thumbnails' }
-  | { kind: 'toggle-favorite-filter' }
   | { kind: 'select-root'; index: number | null }
 
 export function resolveLibraryShortcut(event: KeyInput): LibraryShortcutIntent | null {
@@ -594,10 +595,10 @@ export function resolveLibraryShortcut(event: KeyInput): LibraryShortcutIntent |
   if (matchesShortcut('view-works', event)) return { kind: 'view-mode', mode: 'works' }
   if (matchesShortcut('view-files', event)) return { kind: 'view-mode', mode: 'files' }
   if (matchesShortcut('view-timeline', event)) return { kind: 'view-mode', mode: 'timeline' }
-  if (matchesShortcut('view-favorites', event)) return { kind: 'view-mode', mode: 'favorites' }
+  if (matchesShortcut('open-bookmarks', event)) return { kind: 'open-bookmarks' }
   if (matchesShortcut('thumbnails', event)) return { kind: 'toggle-thumbnails' }
-  // #49: Shift+F は一覧系のお気に入りフィルタだけ（F は従来どおり作品の★）。
-  if (matchesShortcut('favorite-filter', event)) return { kind: 'toggle-favorite-filter' }
+  // #49 / #62: Shift+F も ★と同じ「ブックマークタブを開く」。
+  if (matchesShortcut('favorite-filter', event)) return { kind: 'open-bookmarks' }
 
   if (matchesShortcut('roots', event)) {
     if (event.key === '0') return { kind: 'select-root', index: null }

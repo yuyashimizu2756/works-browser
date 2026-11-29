@@ -40,21 +40,21 @@ function dispatch(target: EventTarget, init: KeyboardEventInit) {
 function setup({ enabled = true }: { enabled?: boolean } = {}) {
   const onViewModeChange = vi.fn()
   const onToggleThumbnails = vi.fn()
-  const onToggleFavoriteFilter = vi.fn()
+  const onOpenBookmarks = vi.fn()
   const onSelectRoot = vi.fn()
   const view = renderHook(() =>
     useLibraryShortcuts({
       enabled,
       onViewModeChange,
       onToggleThumbnails,
-      onToggleFavoriteFilter,
+      onOpenBookmarks,
       onSelectRoot,
     }),
   )
   return {
     onViewModeChange,
     onToggleThumbnails,
-    onToggleFavoriteFilter,
+    onOpenBookmarks,
     onSelectRoot,
     ...view,
   }
@@ -72,7 +72,7 @@ describe('resolveLibraryShortcut（1 キー = 1 意図）', () => {
     })
   })
 
-  it('Alt+2 / Alt+3 / Alt+4 / Ctrl+Shift+T は表示モード', () => {
+  it('Alt+2 / Alt+3 / Ctrl+Shift+T は表示モード、Alt+4 はブックマーク', () => {
     expect(resolveLibraryShortcut(key({ key: '2', code: 'Digit2', altKey: true }))).toEqual({
       kind: 'view-mode',
       mode: 'files',
@@ -81,9 +81,9 @@ describe('resolveLibraryShortcut（1 キー = 1 意図）', () => {
       kind: 'view-mode',
       mode: 'timeline',
     })
+    // #62: 旧 favorites モードは最上位のブックマークタブへ
     expect(resolveLibraryShortcut(key({ key: '4', code: 'Digit4', altKey: true }))).toEqual({
-      kind: 'view-mode',
-      mode: 'favorites',
+      kind: 'open-bookmarks',
     })
     expect(
       resolveLibraryShortcut(key({ key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true })),
@@ -100,9 +100,9 @@ describe('resolveLibraryShortcut（1 キー = 1 意図）', () => {
     })
   })
 
-  it('Shift+F はお気に入りフィルタ、F は作品の★（一覧）', () => {
+  it('Shift+F もブックマークタブを開く（F は作品の★・一覧）', () => {
     expect(resolveLibraryShortcut(key({ key: 'F', code: 'KeyF', shiftKey: true }))).toEqual({
-      kind: 'toggle-favorite-filter',
+      kind: 'open-bookmarks',
     })
     expect(resolveLibraryShortcut(key({ key: 'f', code: 'KeyF' }))).toBeNull()
     expect(resolveListShortcut(key({ key: 'f', code: 'KeyF' }))).toEqual({ kind: 'favorite' })
@@ -165,17 +165,18 @@ describe('useLibraryShortcuts（単一ハンドラ）', () => {
     expect(onSelectRoot.mock.calls).toEqual([[null], [4]])
   })
 
-  it('Shift+F でお気に入りフィルタを 1 回だけ切り替える（入力中は動かさない）', () => {
-    const { onToggleFavoriteFilter, onViewModeChange, onSelectRoot } = setup()
+  it('Alt+4 / Shift+F でブックマークタブを 1 回だけ開く（入力中は動かさない）', () => {
+    const { onOpenBookmarks, onViewModeChange, onSelectRoot } = setup()
 
+    dispatch(window, { key: '4', code: 'Digit4', altKey: true })
     dispatch(window, { key: 'F', code: 'KeyF', shiftKey: true })
-    expect(onToggleFavoriteFilter).toHaveBeenCalledTimes(1)
+    expect(onOpenBookmarks).toHaveBeenCalledTimes(2)
 
     const input = document.createElement('input')
     document.body.appendChild(input)
     dispatch(input, { key: 'F', code: 'KeyF', shiftKey: true })
 
-    expect(onToggleFavoriteFilter).toHaveBeenCalledTimes(1)
+    expect(onOpenBookmarks).toHaveBeenCalledTimes(2)
     expect(onViewModeChange).not.toHaveBeenCalled()
     expect(onSelectRoot).not.toHaveBeenCalled()
     input.remove()

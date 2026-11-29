@@ -1,8 +1,8 @@
 /**
- * #51 / #59: お気に入りの入口。
+ * #51 / #59 / #62: お気に入りの入口。
  *
- * #59 でツールバーの★と `Shift+F` は「ファイルモード＋絞り込み」ではなく、
- * お気に入りの管理画面（`favorites`）を開くようになった。
+ * #59 でツールバーの★と `Shift+F` は「ファイルモード＋絞り込み」ではなく管理画面を
+ * 開くようになり、#62 でその画面はヘッダーの「ブックマーク」タブへ昇格した。
  * 作品カードには押せない「★ N」バッジだけが出る（#51 のまま）。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -58,6 +58,7 @@ afterEach(() => {
 
 function setup() {
   const onViewModeChange = vi.fn()
+  const onOpenBookmarks = vi.fn()
   const view = render(
     <LibraryView
       roots={[]}
@@ -74,30 +75,33 @@ function setup() {
       benchCount={0}
       viewMode="works"
       onViewModeChange={onViewModeChange}
+      onOpenBookmarks={onOpenBookmarks}
       onToggleThumbnails={vi.fn()}
       thumbnailsVisible={false}
     />,
   )
-  return { view, onViewModeChange }
+  return { view, onViewModeChange, onOpenBookmarks }
 }
 
 describe('#59 お気に入りの入口', () => {
-  it('ツールバーの★でお気に入りの管理画面を開く', async () => {
-    const { onViewModeChange } = setup()
+  it('ツールバーの★でブックマークタブを開く', async () => {
+    const { onOpenBookmarks, onViewModeChange } = setup()
     await waitFor(() => expect(document.querySelectorAll('[data-work-id]').length).toBe(1))
 
-    fireEvent.click(screen.getByRole('button', { name: 'お気に入りファイルの一覧を表示' }))
+    fireEvent.click(screen.getByRole('button', { name: 'ブックマークタブを開く' }))
 
-    expect(onViewModeChange).toHaveBeenCalledWith('favorites')
+    expect(onOpenBookmarks).toHaveBeenCalledTimes(1)
+    expect(onViewModeChange).not.toHaveBeenCalled()
   })
 
-  it('Shift+F でも同じ画面を開く', async () => {
-    const { onViewModeChange } = setup()
+  it('Shift+F でも同じタブを開く', async () => {
+    const { onOpenBookmarks, onViewModeChange } = setup()
     await waitFor(() => expect(document.querySelectorAll('[data-work-id]').length).toBe(1))
 
     fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
 
-    expect(onViewModeChange).toHaveBeenCalledWith('favorites')
+    expect(onOpenBookmarks).toHaveBeenCalledTimes(1)
+    expect(onViewModeChange).not.toHaveBeenCalled()
   })
 
   it('作品カードには押せない「★ N」バッジだけが出る', async () => {
@@ -149,6 +153,7 @@ describe('#61 ★で一覧を作り直さない', () => {
         benchCount={0}
         viewMode={mode}
         onViewModeChange={vi.fn()}
+        onOpenBookmarks={vi.fn()}
         onToggleThumbnails={vi.fn()}
         thumbnailsVisible
       />

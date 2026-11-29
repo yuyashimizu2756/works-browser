@@ -1,6 +1,9 @@
 /**
  * #59: お気に入りの管理画面（フォルダツリー＋一覧）。
  *
+ * #62: ライブラリ内の 1 モードから、ヘッダーの「ブックマーク」タブの中身へ昇格した。
+ * `App` が直接描画し、タブの切り替えは履歴（`NavRoute`）に載る。
+ *
  * ブラウザのブックマークマネージャー相当。左に「すべて」「未分類」とフォルダの
  * ツリー、右に既存の `FileGrid` を置く。フォルダの作成・名前変更・削除、
  * ファイル / フォルダのドラッグ&ドロップ、検索・種類・並び順に対応する。
@@ -48,7 +51,6 @@ import { describeError, formatBytes, formatCount } from '../lib/format'
 import { selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
-import type { LibraryViewMode } from '../lib/viewMode'
 import { FileGrid } from './FileGrid'
 import { FolderNameDialog } from './FolderNameDialog'
 import type { FolderNameDialogMode } from './FolderNameDialog'
@@ -76,7 +78,6 @@ import {
   ToolbarCount,
   ToolbarSearch,
   ToolbarShell,
-  ViewModeSegment,
 } from './Toolbar'
 import type { FilePageSource } from './useFileFeed'
 import { useFileFeed } from './useFileFeed'
@@ -97,10 +98,10 @@ type Props = {
   benchCount: number
   searchRef: RefObject<HTMLInputElement | null>
   initialSearch?: string
-  viewMode: LibraryViewMode
-  onViewModeChange: (mode: LibraryViewMode) => void
   onOpenFile: (file: FileSummary) => void
   onOpenRoots: () => void
+  /** #62: 空状態からライブラリのファイル一覧へ移る（タブを跨ぐ）。 */
+  onOpenFiles: () => void
   selectionResetToken?: number
   onCompareSelected?: (files: FileSummary[]) => void
   /** ★が変わったら作品カードの「★ N」だけを更新する（#51 / #61）。 */
@@ -213,10 +214,9 @@ export function FavoritesView({
   benchCount,
   searchRef,
   initialSearch,
-  viewMode,
-  onViewModeChange,
   onOpenFile,
   onOpenRoots,
+  onOpenFiles,
   selectionResetToken = 0,
   onCompareSelected,
   onFileFavoriteChanged,
@@ -745,7 +745,7 @@ export function FavoritesView({
       <p className="m-0 text-xs text-muted-foreground">
         ファイル一覧や作品詳細の★を押すと、ここに集まります。
       </p>
-      <Button variant="outline" size="sm" onClick={() => onViewModeChange('files')}>
+      <Button variant="outline" size="sm" onClick={onOpenFiles}>
         ファイル一覧を見る
       </Button>
     </div>
@@ -1124,7 +1124,6 @@ export function FavoritesView({
               scope="global"
               inheritedFrom={thumbnailInheritedFrom}
             />
-            <ViewModeSegment value={viewMode} onChange={onViewModeChange} />
           </div>
         </ToolbarShell>
 

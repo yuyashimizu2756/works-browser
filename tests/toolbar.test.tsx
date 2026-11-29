@@ -144,18 +144,15 @@ describe('#96 ツールバー', () => {
     expect(onClear).toHaveBeenCalledTimes(1)
   })
 
-  it('お気に入りトグルは常設で、オンにすると塗りつぶしと件数を出す', () => {
+  it('お気に入りトグルは常設で、押すとブックマークタブを開く', () => {
     const onToggle = vi.fn()
     const { rerender } = render(
       <FavoriteToggle active={false} onToggle={onToggle} count={12} />,
     )
-    const toggle = screen.getByRole('button', { name: 'お気に入りファイルの一覧を表示' })
+    const toggle = screen.getByRole('button', { name: 'ブックマークタブを開く' })
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     expect(toggle).toHaveAttribute('data-favorite-toggle', 'off')
-    expect(toggle).toHaveAttribute(
-      'title',
-      'お気に入りファイルの一覧を表示（Shift+F）',
-    )
+    expect(toggle).toHaveAttribute('title', 'ブックマークタブを開く（Shift+F）')
     expect(toggle.querySelector('svg')).not.toHaveClass('fill-current')
     expect(toggle).not.toHaveTextContent('12')
 
@@ -163,9 +160,7 @@ describe('#96 ツールバー', () => {
     expect(onToggle).toHaveBeenCalledTimes(1)
 
     rerender(<FavoriteToggle active onToggle={onToggle} count={12} />)
-    const active = screen.getByRole('button', {
-      name: 'お気に入りファイルの一覧を解除',
-    })
+    const active = screen.getByRole('button', { name: 'ブックマークタブを開く' })
     expect(active).toHaveAttribute('aria-pressed', 'true')
     expect(active).toHaveAttribute('data-favorite-toggle', 'on')
     expect(active.querySelector('svg')).toHaveClass('fill-current')

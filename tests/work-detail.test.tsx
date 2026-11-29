@@ -148,10 +148,10 @@ afterEach(() => {
 })
 
 describe('#99 作品詳細', () => {
-  it('ツールバーの★と Shift+F でお気に入りファイルの一覧を開く（#51）', () => {
+  it('ツールバーの★と Shift+F でブックマークタブを開く（#51 / #62）', () => {
     const { onShowFavoriteFiles } = renderDetail({ bench: true })
 
-    fireEvent.click(screen.getByRole('button', { name: 'お気に入りファイルの一覧を表示' }))
+    fireEvent.click(screen.getByRole('button', { name: 'ブックマークタブを開く' }))
     expect(onShowFavoriteFiles).toHaveBeenCalledTimes(1)
 
     fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
