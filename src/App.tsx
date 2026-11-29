@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { CopyCheck, FolderPlus, FolderSearch, RotateCw, Shield, X } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
+import { ThumbBackgroundStatus } from '@/components/ThumbBackgroundStatus'
 import { ThumbStatus } from '@/components/ThumbStatus'
 import { ToastStack, pushToast, removeToast, updateToast } from '@/components/ToastStack'
 import { Button } from '@/components/ui/button'
@@ -1179,6 +1180,11 @@ export default function App() {
           </dl>
 
           <div className="ml-auto flex flex-none items-center gap-1">
+            {/* #53: サムネ非表示のまま裏で生成している間だけ出す小さな進捗（画像なし） */}
+            <ThumbBackgroundStatus
+              enabled={!bench && !shielded && !hasAnyVisibleThumbnail(thumbnailScopeState)}
+            />
+
             {!bench && (
               // 幅を固定して、生成中/非表示の切り替えで隣のボタンが動かないようにする
               <span className="hidden w-[340px] justify-end overflow-hidden xl:flex">

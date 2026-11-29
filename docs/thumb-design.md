@@ -169,3 +169,52 @@ NULL に戻し、キャッシュ先の WebP も消す（キャッシュ先の外
 - 設定 `thumbs.background`（`config.json` の `thumb_background`、既定 ON）で止められる。
   OFF にすると実行中のバックグラウンド生成もキャンセルする。アプリ終了時も既存の
   `thumb_cancel` 経路で止める。
+
+## 12. 進捗表示の方針（#53）
+
+#45 のバックグラウンド生成は、サムネ非表示のまま裏で動く。従来の `ThumbStatus` は
+`visible` のときだけ描画されるため、動いているか分からなかった。#53 で
+**非表示中でも生成中だけ**小さなインジケータをヘッダーに出す。
+
+### 表示するもの
+
+- `⟳ サムネ 45 / 361`（処理済み / その回の対象）。アイコンは `RefreshCw`、文字は
+  `src/lib/thumbActivity.ts` の `thumbActivityLabel`。
+- ツールチップに `未生成 316 / 生成中 2 / 失敗 3` と `並列 8` を出す
+  （`thumbActivityTooltip`）。
+- **画像・サムネイルは一切出さない**（#22 維持）。`<img>` も `convertFileSrc` も使わない。
+  文字とアイコンだけ。
+- 生成が終わったとき・対象 0 件のときはコンポーネントが `null` を返し、DOM に
+  何も残さない（レイアウトシフトなし）。
+- クリックでは何もしない。誤操作で生成を止めないため、キャンセルボタンは置かない
+  （止めたいときは設定のバックグラウンド生成 OFF、または表示 ON にして既存の
+  `ThumbStatus` から止める）。
+
+### データの取り方
+
+新しいコマンドは足さない。既存の 2 つだけを使う。
+
+| 出どころ | 使う値 | 用途 |
+|---|---|---|
+| `thumb_status` | `generating` / `queue.pending` / `in_flight` / `failed` / `settings.parallelism` | 開始・終了の検知、開始直後の件数、ツールチップ |
+| `thumbs://progress` | `done` / `total` / `in_flight` | 生成中のリアルタイムな進捗 |
+
+バックグラウンド生成は走査完了後に始まるため、開始時には `thumbs://progress` が
+来ない。イベント購読だけでは開始を拾えないので、**5 秒間隔の `thumb_status`
+ポーリング**を併用する（`THUMB_POLL_INTERVAL_MS`）。終了も同じポーリングで
+`generating: false` を見て消す（最大 5 秒遅れる）。
+
+- ウィンドウが非アクティブ（`document.visibilityState === 'hidden'`）の間は
+  **30 秒間隔**に延ばす（`THUMB_POLL_HIDDEN_INTERVAL_MS`）。停止はしない。
+- サムネ表示 ON・シールド中・ベンチ中はコンポーネントを `enabled=false` にし、
+  購読もポーリングも行わない。
+- 表示 ON のときは既存 `ThumbStatus` が同じ情報を出すので、#53 のインジケータは
+  描画しない（二重表示しない）。
+
+### テスト
+
+- `tests/thumb-activity.test.ts`: ラベル・内訳・開始直後の件数・ポーリング間隔
+- `tests/thumb-background-status.test.tsx`: イベントで進捗が出る / 完了で消える /
+  対象 0 件で出ない / 無効時は購読もポーリングもしない / 5 秒・非アクティブ 30 秒
+- `tests/thumb-activity-app.test.tsx`: 非表示のままヘッダーに出る / 表示 ON で
+  `ThumbStatus` と二重表示しない
