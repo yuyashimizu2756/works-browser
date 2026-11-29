@@ -122,6 +122,8 @@ function renderDetail(overrides: {
 
 beforeEach(() => {
   setTagData(memoryTagData())
+  // #39: 並び順の記憶（localStorage）をテスト間で持ち越さない
+  window.localStorage.clear()
   // jsdom は幅 0 なので、グリッドが 5 列になる幅を持たせる。
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
     configurable: true,
@@ -227,14 +229,15 @@ describe('#99 作品詳細', () => {
       1,
     )
 
-    // 並びはメニュー、昇降はアイコントグル 1 つ
-    fireEvent.click(within(toolbar).getByRole('button', { name: '並び替え（現在: 名前）' }))
-    fireEvent.click(screen.getByRole('menuitemradio', { name: '更新日' }))
+    // 並びはメニュー、昇降はアイコントグル 1 つ（#39: 既定は更新日の新しい順）
+    fireEvent.click(within(toolbar).getByRole('button', { name: '並び替え（現在: 更新日）' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '名前' }))
     expect(
-      within(toolbar).getByRole('button', { name: '並び替え（現在: 更新日）' }),
+      within(toolbar).getByRole('button', { name: '並び替え（現在: 名前）' }),
     ).toBeInTheDocument()
+    // 名前の既定の向きは昇順（キーを変えるとキーごとの既定へ戻る）
     expect(
-      within(toolbar).getByRole('button', { name: '降順（クリックで昇順）' }),
+      within(toolbar).getByRole('button', { name: '昇順（クリックで降順）' }),
     ).toBeInTheDocument()
 
     await waitFor(() => expect(within(toolbar).getByText('2 ファイル')).toBeInTheDocument())

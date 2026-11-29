@@ -36,7 +36,11 @@ import type { FileTileSize } from './FileGrid'
 import { FileGrid } from './FileGrid'
 import { WorkMarksBar } from './WorkMarksBar'
 import type { SortDir } from './sortPrefs'
-import { defaultFileDirFor } from './sortPrefs'
+import {
+  defaultFileDirFor,
+  readWorkSortPreference,
+  writeWorkSortPreference,
+} from './sortPrefs'
 import { SortMenu, ThumbnailToggle } from './Toolbar'
 import type { FilePageSource } from './useFileFeed'
 import { dbWorkFileSource, useFileFeed, WORK_FILE_PAGE_SIZE } from './useFileFeed'
@@ -137,8 +141,17 @@ export function WorkDetail({
   /** #8: 「パスをコピー」用（ルートの実パス）。ベンチ / 取得失敗では null。 */
   const [rootRealPath, setRootRealPath] = useState<string | null>(null)
   const [kind, setKind] = useState<FileKindFilter>('all')
-  const [sort, setSort] = useState<FileSortKey>('name')
-  const [dir, setDir] = useState<SortDir>(() => defaultFileDirFor('name'))
+  // #39: 作品ごとに並び順を覚える（未保存の作品は更新日の新しい順）
+  const [sort, setSort] = useState<FileSortKey>(() => readWorkSortPreference(work.id).sort)
+  const [dir, setDir] = useState<SortDir>(() => readWorkSortPreference(work.id).dir)
+  const sortWorkId = useRef(work.id)
+  if (sortWorkId.current !== work.id) {
+    // 別の作品へ切り替わったら、その作品の保存値から始める（書き込み前に反映する）
+    sortWorkId.current = work.id
+    const pref = readWorkSortPreference(work.id)
+    setSort(pref.sort)
+    setDir(pref.dir)
+  }
   const [tileSize, setTileSize] = useState<FileTileSize>('medium')
   const [selection, setSelection] = useState<Map<number, FileSummary>>(() => new Map())
   const [localLightboxIndex, setLocalLightboxIndex] = useState<number | null>(null)
@@ -511,6 +524,11 @@ export function WorkDetail({
     setSort(next)
     setDir(defaultFileDirFor(next))
   }, [])
+
+  // #39: 作品ごとの並び順を保存する（作品 A は名前順、作品 B は更新日、が共存してよい）
+  useEffect(() => {
+    writeWorkSortPreference(work.id, sort, dir)
+  }, [work.id, sort, dir])
 
   const resetKey = `${work.id}\u0000${kind}\u0000${sort}\u0000${dir}\u0000${tileSize}`
 
