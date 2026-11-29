@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -283,6 +283,53 @@ const SCHEMA_V11: &str = r#"
 ALTER TABLE files ADD COLUMN thumb_error TEXT;
 "#;
 
+/// 中間ファイル（#46、スキーマ v12）。
+///
+/// `segments/` 配下は連結前の素材（`seg00_00002_.mp4` など）で、完成品
+/// （`final_long.mp4`）と同じ作品に並ぶとライトボックスで同じ映像が 2 回出る。
+/// 索引は残したまま `is_intermediate = 1` を立て、既定の一覧から外す
+/// （設定「中間ファイルも表示する」で従来どおり見える）。
+///
+/// 既存 DB は再走査せずにここでバックフィルする。走査を待たずに作品カードの
+/// 本数・サイズが正しくなるよう、`works` の集計も同じトランザクションで直す。
+/// カバーは `migrate` が [`refresh_covers`] で選び直す（`final_long` 優先）。
+const SCHEMA_V12: &str = r#"
+ALTER TABLE files ADD COLUMN is_intermediate INTEGER NOT NULL DEFAULT 0;
+
+-- Windows（`\`）と Linux / macOS（`/`）の両方の区切りで拾う。
+-- `segments` はパスの途中の階層なので、前後の区切りも含めて一致させる。
+UPDATE files SET is_intermediate = 1
+ WHERE lower(rel_path) LIKE '%\segments\%' OR lower(rel_path) LIKE '%/segments/%';
+
+-- 中間ファイルを除いて数え直す。可視ファイルが 0 件の作品（segments しか無い）は
+-- 全件に戻して、作品そのものを消さない（`works.file_count > 0` で一覧から消えるため）。
+UPDATE works SET
+  file_count = COALESCE(
+    NULLIF((SELECT COUNT(*) FROM files
+             WHERE files.work_id = works.id AND files.is_intermediate = 0), 0),
+    (SELECT COUNT(*) FROM files WHERE files.work_id = works.id)),
+  total_bytes = COALESCE(
+    NULLIF((SELECT SUM(bytes) FROM files
+             WHERE files.work_id = works.id AND files.is_intermediate = 0), 0),
+    (SELECT COALESCE(SUM(bytes), 0) FROM files WHERE files.work_id = works.id)),
+  kind = CASE
+    WHEN EXISTS (SELECT 1 FROM files
+                  WHERE files.work_id = works.id AND files.is_intermediate = 0
+                    AND files.kind = 'image')
+     AND EXISTS (SELECT 1 FROM files
+                  WHERE files.work_id = works.id AND files.is_intermediate = 0
+                    AND files.kind = 'video') THEN 'mixed'
+    WHEN EXISTS (SELECT 1 FROM files
+                  WHERE files.work_id = works.id AND files.is_intermediate = 0
+                    AND files.kind = 'video') THEN 'video'
+    WHEN EXISTS (SELECT 1 FROM files
+                  WHERE files.work_id = works.id AND files.is_intermediate = 0) THEN 'image'
+    WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id AND files.kind = 'video')
+      THEN 'video'
+    ELSE 'image'
+  END;
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -431,6 +478,12 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 
     if current < 11 {
         conn.execute_batch(SCHEMA_V11)?;
+    }
+
+    if current < 12 {
+        conn.execute_batch(SCHEMA_V12)?;
+        // #46: 中間ファイルを除いた顔になるようカバーを選び直す（`final_long` 優先）。
+        refresh_covers(conn)?;
     }
 
     if current < SCHEMA_VERSION {
@@ -641,6 +694,9 @@ pub struct FileFilter {
     /// #50: キーセット・ページングのカーソル。このファイルの次から読む。
     /// `None` なら従来どおり `offset` を使う。
     pub after_id: Option<i64>,
+    /// #46: `segments/` 配下の中間ファイルも含めるか（既定 `false` = 表示しない）。
+    /// 設定「中間ファイルも表示する」が ON のときだけ `true` になる。
+    pub include_intermediate: bool,
 }
 
 impl Default for FileFilter {
@@ -656,6 +712,7 @@ impl Default for FileFilter {
             limit: 600,
             offset: 0,
             after_id: None,
+            include_intermediate: false,
         }
     }
 }
@@ -1145,6 +1202,7 @@ fn work_select() -> String {
      (SELECT json_group_array(t.thumb_path) FROM (
         SELECT f2.thumb_path FROM files f2
         WHERE f2.work_id = w.id AND f2.thumb_path IS NOT NULL
+          AND f2.is_intermediate = 0
         ORDER BY f2.name COLLATE NOCASE, f2.id LIMIT 4
       ) t) AS preview_thumbs,
      CASE WHEN cf.id IS NULL THEN 'pending' ELSE {cover_state} END AS cover_thumb_state,
@@ -1586,6 +1644,11 @@ fn file_filter_clause(filter: &FileFilter) -> (String, Vec<Value>) {
         vec!["w.root_id IN (SELECT id FROM roots WHERE enabled = 1)".to_string()];
     let mut values: Vec<Value> = Vec::new();
 
+    // #46: `segments/` 配下（中間ファイル）は既定で出さない。
+    if !filter.include_intermediate {
+        clauses.push("f.is_intermediate = 0".to_string());
+    }
+
     match filter.kind.as_deref() {
         Some("video") => clauses.push("f.kind = 'video'".to_string()),
         Some("image") => clauses.push("f.kind = 'image'".to_string()),
@@ -1833,17 +1896,35 @@ pub fn get_work_info(conn: &Connection, work_id: i64) -> Result<Option<WorkInfo>
 }
 
 /// 作品 1 件とファイル一覧。
+///
+/// #46: 既定では中間ファイル（`segments/`）を含めない。設定「中間ファイルも
+/// 表示する」が ON のときは [`get_work_with`] を使う。
 pub fn get_work(conn: &Connection, work_id: i64) -> Result<Option<WorkDetail>> {
+    get_work_with(conn, work_id, false)
+}
+
+/// 作品 1 件とファイル一覧（`include_intermediate` で中間ファイルの扱いを選ぶ）。
+pub fn get_work_with(
+    conn: &Connection,
+    work_id: i64,
+    include_intermediate: bool,
+) -> Result<Option<WorkDetail>> {
     let Some(info) = get_work_info(conn, work_id)? else {
         return Ok(None);
     };
 
-    let mut file_stmt = conn.prepare(
+    let intermediate = if include_intermediate {
+        ""
+    } else {
+        " AND f.is_intermediate = 0"
+    };
+    let sql = format!(
         "SELECT f.id, f.work_id, f.rel_path, f.name, f.kind, f.bytes, f.width, f.height,
             f.duration_ms, f.mtime, f.thumb_path, fp.position_ms
      FROM files f LEFT JOIN file_positions fp ON fp.file_id = f.id
-     WHERE f.work_id = ?1 ORDER BY f.name COLLATE NOCASE",
-    )?;
+     WHERE f.work_id = ?1{intermediate} ORDER BY f.name COLLATE NOCASE"
+    );
+    let mut file_stmt = conn.prepare(&sql)?;
     let files = file_stmt
         .query_map([work_id], |row| {
             Ok(FileEntry {
@@ -1946,6 +2027,8 @@ pub struct FileSnapshot {
     pub volume_serial: Option<i64>,
     pub file_index: Option<i64>,
     pub thumb_path: Option<String>,
+    /// #46: `segments/` 配下の中間ファイルか（Undo で同じ状態に戻す）。
+    pub is_intermediate: bool,
 }
 
 /// `remove_file_rows` の結果。
@@ -1976,7 +2059,7 @@ pub fn file_snapshots(conn: &Connection, ids: &[i64]) -> Result<Vec<FileSnapshot
     let sql = format!(
         "SELECT f.id, f.work_id, w.root_id, r.real_path, w.rel_path, w.title, w.kind,
             f.rel_path, f.name, f.kind, f.bytes, f.width, f.height, f.duration_ms,
-            f.mtime, f.volume_serial, f.file_index, f.thumb_path
+            f.mtime, f.volume_serial, f.file_index, f.thumb_path, f.is_intermediate
      FROM files f
      JOIN works w ON w.id = f.work_id
      JOIN roots r ON r.id = w.root_id
@@ -2004,6 +2087,7 @@ pub fn file_snapshots(conn: &Connection, ids: &[i64]) -> Result<Vec<FileSnapshot
             volume_serial: row.get(15)?,
             file_index: row.get(16)?,
             thumb_path: row.get(17)?,
+            is_intermediate: row.get::<_, i64>(18)? != 0,
         })
     })?;
     let by_id: std::collections::HashMap<i64, FileSnapshot> = rows
@@ -2015,12 +2099,29 @@ pub fn file_snapshots(conn: &Connection, ids: &[i64]) -> Result<Vec<FileSnapshot
 }
 
 /// 作品 1 件に属する全ファイル id（UI は作品 id だけを渡す）。
+///
+/// #46: 既定では中間ファイルを含めない（見えていない素材をまとめて消さない）。
 pub fn work_file_ids(conn: &Connection, work_ids: &[i64]) -> Result<Vec<i64>> {
+    work_file_ids_with(conn, work_ids, false)
+}
+
+/// 作品 1 件に属するファイル id（`include_intermediate` で中間ファイルを選ぶ）。
+pub fn work_file_ids_with(
+    conn: &Connection,
+    work_ids: &[i64],
+    include_intermediate: bool,
+) -> Result<Vec<i64>> {
     if work_ids.is_empty() {
         return Ok(Vec::new());
     }
+    let intermediate = if include_intermediate {
+        ""
+    } else {
+        " AND is_intermediate = 0"
+    };
     let sql = format!(
-        "SELECT id FROM files WHERE work_id IN ({}) ORDER BY work_id, name COLLATE NOCASE, id",
+        "SELECT id FROM files WHERE work_id IN ({}){intermediate}
+         ORDER BY work_id, name COLLATE NOCASE, id",
         placeholders(work_ids.len())
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -2134,13 +2235,26 @@ fn recompute_works(conn: &Connection, work_ids: &[i64]) -> Result<()> {
     conn.execute(
         &format!(
             "UPDATE works SET
-           file_count = (SELECT COUNT(*) FROM files WHERE files.work_id = works.id),
-           total_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM files WHERE files.work_id = works.id),
+           file_count = COALESCE(
+             NULLIF((SELECT COUNT(*) FROM files
+                      WHERE files.work_id = works.id AND files.is_intermediate = 0), 0),
+             (SELECT COUNT(*) FROM files WHERE files.work_id = works.id)),
+           total_bytes = COALESCE(
+             NULLIF((SELECT SUM(bytes) FROM files
+                      WHERE files.work_id = works.id AND files.is_intermediate = 0), 0),
+             (SELECT COALESCE(SUM(bytes), 0) FROM files WHERE files.work_id = works.id)),
            mtime = (SELECT COALESCE(MAX(mtime), works.mtime) FROM files WHERE files.work_id = works.id),
            kind = CASE
-             WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id AND kind = 'image')
-              AND EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id AND kind = 'video') THEN 'mixed'
-             WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id AND kind = 'video') THEN 'video'
+             WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                           AND files.is_intermediate = 0 AND files.kind = 'image')
+              AND EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                           AND files.is_intermediate = 0 AND files.kind = 'video') THEN 'mixed'
+             WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                           AND files.is_intermediate = 0 AND files.kind = 'video') THEN 'video'
+             WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                           AND files.is_intermediate = 0) THEN 'image'
+             WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                           AND files.kind = 'video') THEN 'video'
              ELSE 'image'
            END,
            updated_at = ?1
@@ -2230,8 +2344,8 @@ pub fn restore_file_snapshots(conn: &mut Connection, snapshots: &[FileSnapshot])
 
         inserted += transaction.execute(
             "INSERT INTO files(work_id, rel_path, name, kind, bytes, width, height, duration_ms,
-                mtime, volume_serial, file_index, thumb_path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                mtime, volume_serial, file_index, thumb_path, is_intermediate)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(work_id, rel_path) DO NOTHING",
             params![
                 work_id,
@@ -2247,6 +2361,7 @@ pub fn restore_file_snapshots(conn: &mut Connection, snapshots: &[FileSnapshot])
                 snapshot.file_index,
                 // Undo 時はキャッシュを消しているので、次の生成で作り直す。
                 Option::<String>::None,
+                snapshot.is_intermediate as i64,
             ],
         )? as u64;
     }
@@ -2347,8 +2462,25 @@ pub fn library_stats(conn: &Connection) -> Result<LibraryStats> {
 }
 
 /// 作品をまたいだファイル名検索（FTS5）。#4 以降の検索画面で使う。
+///
+/// #46: 既定では中間ファイル（`segments/`）を検索結果に出さない。
 pub fn search_files(conn: &Connection, query: &str, limit: i64) -> Result<Vec<FileEntry>> {
-    let mut stmt = conn.prepare(
+    search_files_with(conn, query, limit, false)
+}
+
+/// 作品をまたいだファイル名検索（中間ファイルの扱いを選べる版・#46）。
+pub fn search_files_with(
+    conn: &Connection,
+    query: &str,
+    limit: i64,
+    include_intermediate: bool,
+) -> Result<Vec<FileEntry>> {
+    let intermediate = if include_intermediate {
+        ""
+    } else {
+        " AND f.is_intermediate = 0"
+    };
+    let sql = format!(
         "SELECT f.id, f.work_id, f.rel_path, f.name, f.kind, f.bytes,
             f.width, f.height, f.duration_ms, f.mtime, f.thumb_path, fp.position_ms
      FROM files_fts
@@ -2356,9 +2488,10 @@ pub fn search_files(conn: &Connection, query: &str, limit: i64) -> Result<Vec<Fi
      JOIN works w ON w.id = f.work_id
      JOIN roots r ON r.id = w.root_id
      LEFT JOIN file_positions fp ON fp.file_id = f.id
-     WHERE files_fts MATCH ?1 AND r.enabled = 1
-     ORDER BY rank LIMIT ?2",
-    )?;
+     WHERE files_fts MATCH ?1 AND r.enabled = 1{intermediate}
+     ORDER BY rank LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![query, limit.max(0)], |row| {
         Ok(FileEntry {
             id: row.get(0)?,
@@ -2486,25 +2619,43 @@ fn map_meta_hit(row: &Row<'_>) -> rusqlite::Result<FileMetaHit> {
 /// FTS5 を先に引き、ヒットが無ければ生 JSON への `LIKE` に落とす。
 /// どちらも無効化ルートは除外する。壊れた JSON は `LIKE` の対象になるだけで、
 /// JSON としてパースしないため落ちない。
+///
+/// #46: 既定では中間ファイル（`segments/`）を検索結果に出さない。
 pub fn search_meta(conn: &Connection, query: &str, limit: i64) -> Result<Vec<FileMetaHit>> {
+    search_meta_with(conn, query, limit, false)
+}
+
+/// 生成メタデータの検索（中間ファイルの扱いを選べる版・#46）。
+pub fn search_meta_with(
+    conn: &Connection,
+    query: &str,
+    limit: i64,
+    include_intermediate: bool,
+) -> Result<Vec<FileMetaHit>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
     let limit = limit.clamp(0, 1000);
+    let intermediate = if include_intermediate {
+        ""
+    } else {
+        " AND f.is_intermediate = 0"
+    };
 
     if let Some(match_query) = fts_match_query(trimmed) {
-        let mut stmt = conn.prepare(
+        let sql = format!(
             "SELECT f.id, f.work_id, w.title, f.name, f.rel_path, f.kind,
                 snippet(files_meta_fts, -1, '[', ']', '…', 16) AS snip
            FROM files_meta_fts
            JOIN files f ON f.id = files_meta_fts.file_id
            JOIN works w ON w.id = f.work_id
            JOIN roots r ON r.id = w.root_id
-          WHERE files_meta_fts MATCH ?1 AND r.enabled = 1
+          WHERE files_meta_fts MATCH ?1 AND r.enabled = 1{intermediate}
           ORDER BY rank, f.id
-          LIMIT ?2",
-        )?;
+          LIMIT ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![match_query, limit], map_meta_hit)?;
         let hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         if !hits.is_empty() {
@@ -2515,18 +2666,19 @@ pub fn search_meta(conn: &Connection, query: &str, limit: i64) -> Result<Vec<Fil
     let Some(pattern) = search_pattern(Some(trimmed)) else {
         return Ok(Vec::new());
     };
-    let mut stmt = conn.prepare(
+    let sql = format!(
         "SELECT f.id, f.work_id, w.title, f.name, f.rel_path, f.kind,
             substr(f.meta_json, 1, 160) AS snip
        FROM files f
        JOIN works w ON w.id = f.work_id
        JOIN roots r ON r.id = w.root_id
-      WHERE r.enabled = 1
+      WHERE r.enabled = 1{intermediate}
         AND f.meta_json IS NOT NULL AND f.meta_json <> ''
         AND f.meta_json LIKE ?1 ESCAPE '\\'
       ORDER BY f.mtime DESC, f.id DESC
-      LIMIT ?2",
-    )?;
+      LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![pattern, limit], map_meta_hit)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -2573,18 +2725,35 @@ pub fn meta_report(conn: &Connection) -> Result<MetaReport> {
     })
 }
 
-/// 作品カバーを「最初の動画 → 最初の画像 → 先頭ファイル」の順で選び直す。///
-/// 走査後（`scan.rs`）とマイグレーションで使う。動画があればその 1 フレームが
-/// グリッドの見た目として一番わかりやすい、という判断（Issue #3）。
+/// 作品カバーを「完成品（`final_long` など）→ 最初の動画 → 最初の画像 →
+/// 先頭ファイル」の順で選び直す。走査後（`scan.rs`）とマイグレーションで使う。
+///
+/// #46: 中間ファイル（`segments/`）は既定で一覧に出ないので、カバーにも使わない。
+/// 1 セグメントのシーンでは `seg00` と `final_long` がほぼ同じ映像になるため、
+/// 名前が `final` で始まる完成品を最優先にする。
 pub fn refresh_covers(conn: &Connection) -> Result<u64> {
     conn.execute(
         "UPDATE works SET cover_file_id = COALESCE(
-       (SELECT id FROM files WHERE files.work_id = works.id AND kind = 'video'
-        ORDER BY name COLLATE NOCASE LIMIT 1),
-       (SELECT id FROM files WHERE files.work_id = works.id AND kind = 'image'
-        ORDER BY name COLLATE NOCASE LIMIT 1),
+       (SELECT id FROM files
+         WHERE files.work_id = works.id AND files.is_intermediate = 0
+           AND name LIKE 'final_long%'
+         ORDER BY name COLLATE NOCASE LIMIT 1),
+       (SELECT id FROM files
+         WHERE files.work_id = works.id AND files.is_intermediate = 0
+           AND name LIKE 'final%'
+         ORDER BY name COLLATE NOCASE LIMIT 1),
+       (SELECT id FROM files
+         WHERE files.work_id = works.id AND files.is_intermediate = 0 AND kind = 'video'
+         ORDER BY name COLLATE NOCASE LIMIT 1),
+       (SELECT id FROM files
+         WHERE files.work_id = works.id AND files.is_intermediate = 0 AND kind = 'image'
+         ORDER BY name COLLATE NOCASE LIMIT 1),
+       (SELECT id FROM files
+         WHERE files.work_id = works.id AND files.is_intermediate = 0
+         ORDER BY name COLLATE NOCASE LIMIT 1),
+       -- 中間ファイルしか無い作品でもカバーは付ける（空のカードにしない）
        (SELECT id FROM files WHERE files.work_id = works.id
-        ORDER BY name COLLATE NOCASE LIMIT 1)
+         ORDER BY name COLLATE NOCASE LIMIT 1)
      )
      WHERE EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id)",
         [],
@@ -3089,5 +3258,68 @@ mod migration_tests {
             )
             .unwrap();
         assert_eq!(smart, 1, "smart_folders が作られていません");
+    }
+
+    /// #46: v11 の DB を再走査なしで v12 に上げると、`segments/` 配下が中間ファイルに
+    /// なり、作品カードの本数・サイズ・カバーが完成品だけを見るようになる。
+    #[test]
+    fn v11_database_backfills_intermediate_files() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '11')", [])
+            .unwrap();
+
+        conn.execute_batch(
+            "INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+       VALUES ('r', 'r', 'r', 1, 1, 0);
+       INSERT INTO works(root_id, rel_path, title, kind, cover_file_id, file_count, total_bytes, mtime, created_at, updated_at)
+       VALUES (1, '03_generated', '03_generated', 'video', NULL, 3, 300, 0, 0, 0);
+       -- 1 セグメントのシーン: seg00 が先に並び、final_long が完成品
+       INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime)
+       VALUES (1, '03_generated\\segments\\seg00_00002_.mp4', 'seg00_00002_.mp4', 'video', 100, 0);
+       INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime)
+       VALUES (1, '03_generated\\final_long.mp4', 'final_long.mp4', 'video', 100, 0);
+       INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime)
+       VALUES (1, '03_generated\\all15s\\01_bed\\segments\\seg01.mp4', 'seg01.mp4', 'video', 100, 0);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let flags: Vec<(String, i64)> = conn
+            .prepare("SELECT name, is_intermediate FROM files ORDER BY name")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            flags,
+            vec![
+                ("final_long.mp4".to_string(), 0),
+                ("seg00_00002_.mp4".to_string(), 1),
+                ("seg01.mp4".to_string(), 1),
+            ],
+            "`segments/` 配下だけが中間ファイルになる"
+        );
+
+        let (count, bytes, cover): (i64, i64, String) = conn
+            .query_row(
+                "SELECT w.file_count, w.total_bytes, f.name
+                   FROM works w JOIN files f ON f.id = w.cover_file_id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "中間ファイルを除いた本数");
+        assert_eq!(bytes, 100, "中間ファイルを除いたサイズ");
+        assert_eq!(cover, "final_long.mp4", "カバーは完成品を優先する");
     }
 }

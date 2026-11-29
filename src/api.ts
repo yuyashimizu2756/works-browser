@@ -502,6 +502,8 @@ export type AppConfig = {
   watch_network_drives?: boolean
   /** #39: `.ts` を MPEG-TS として索引するか（既定 `false`）。 */
   index_mpeg_ts?: boolean
+  /** #46: 中間ファイル（`segments/` の素材）も一覧に出すか（既定 `false`）。 */
+  show_intermediate_files: boolean
   /** #73: ComfyUI の URL（例 `http://127.0.0.1:8188`）。 */
   comfy_url: string
   /** #73: ComfyUI の workflows フォルダ。空なら未設定。 */
@@ -553,6 +555,8 @@ export type SettingsPatch = {
   /** #73: ComfyUI の URL / workflows フォルダ。 */
   comfy_url?: string
   comfy_workflows_dir?: string
+  /** #46: 中間ファイル（`segments/`）も一覧に出すか。 */
+  show_intermediate_files?: boolean
 }
 
 /** `clear_thumb_cache` の結果（#8）。 */

@@ -266,6 +266,23 @@ fn find_files_filters_by_kind_root_and_query() {
     assert!(names(&conn, &search).is_empty());
 }
 
+/// #46: 中間ファイルは既定で返さず、`include_intermediate` で含める。
+#[test]
+fn find_files_hides_intermediate_unless_enabled() {
+    let conn = seeded();
+    conn.execute(
+        "UPDATE files SET is_intermediate = 1 WHERE name = 'a.mp4'",
+        [],
+    )
+    .unwrap();
+
+    let mut sort = filter("name");
+    assert_eq!(names(&conn, &sort), vec!["b.png", "c.png"]);
+
+    sort.include_intermediate = true;
+    assert_eq!(names(&conn, &sort), vec!["a.mp4", "b.png", "c.png"]);
+}
+
 #[test]
 fn find_files_rejects_unknown_sort_and_kind() {
     let conn = seeded();

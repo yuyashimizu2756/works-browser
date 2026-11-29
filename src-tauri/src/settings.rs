@@ -73,6 +73,8 @@ pub struct SettingsPatch {
     pub comfy_url: Option<String>,
     /// #73: ComfyUI の workflows フォルダ（空 = 未設定）。
     pub comfy_workflows_dir: Option<String>,
+    /// #46: 中間ファイル（`segments/`）も一覧に出すか（既定 OFF）。
+    pub show_intermediate_files: Option<bool>,
 }
 
 /// 設定を集約して返す。
@@ -146,6 +148,9 @@ pub fn update(
     }
     if let Some(value) = &patch.comfy_workflows_dir {
         app.comfy_workflows_dir = value.clone();
+    }
+    if let Some(value) = patch.show_intermediate_files {
+        app.show_intermediate_files = value;
     }
 
     // サムネイルの既存設定（#3 の `meta`）にも同じ値を書く。空の ffmpeg は
@@ -318,6 +323,7 @@ mod tests {
                 shield_start_hidden: Some(true),
                 comfy_url: Some("http://127.0.0.1:9000/".to_string()),
                 comfy_workflows_dir: Some(r"D:\ComfyUI\user\default\workflows".to_string()),
+                show_intermediate_files: Some(true),
                 ..SettingsPatch::default()
             },
         )
@@ -338,6 +344,10 @@ mod tests {
         assert_eq!(
             settings.config.comfy_workflows_dir,
             r"D:\ComfyUI\user\default\workflows"
+        );
+        assert!(
+            settings.config.show_intermediate_files,
+            "#46: 中間ファイルの表示設定も保存する"
         );
         assert_eq!(settings.thumbs.quality, 83.0);
         assert_eq!(settings.cache.limit_bytes, 128 * 1024 * 1024);

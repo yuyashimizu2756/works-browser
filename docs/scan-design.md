@@ -218,6 +218,41 @@ ALTER TABLE files ADD COLUMN thumb_error TEXT; -- 失敗したときだけ短い
 生成に失敗してプレースホルダを書いたときだけ理由が入り、成功時に `NULL` へ戻る。
 詳細は `docs/thumb-design.md` の「失敗理由」を参照。
 
+### 中間ファイル（`segments/`、#46 / スキーマ v12）
+
+```sql
+ALTER TABLE files ADD COLUMN is_intermediate INTEGER NOT NULL DEFAULT 0; -- 1 = 中間ファイル
+```
+
+Blender / 動画生成の出力は 1 つの作品フォルダに完成品と素材が同居する。
+
+```
+03_generated/                      ← depth=1 では 1 作品
+├─ all15s/01_bed/segments/seg00_00002_.mp4   ← 素材（中間ファイル）
+├─ all15s/01_bed/final_long.mp4              ← 連結済みの完成品
+└─ ...
+```
+
+1 セグメントのシーンでは `final_long.mp4` と `seg00` が実質同じ映像になるため、
+そのまま並べるとライトボックスで同じ映像が 2 回続き、次へ進むのに 2 回送る必要がある
+（DB の重複ではなく「完成品と素材を同じ一覧に混ぜている」ことが原因）。
+
+- **索引は消さない**。走査時、ルートからの相対パスの途中の階層に `segments` がある
+  ファイルを `is_intermediate = 1` にする（`scan::is_intermediate_rel`。
+  ファイル名に `segments` を含むだけのものは対象外）。監視（#7）の差分適用も同じ判定
+- 既存 DB は**再走査なし**でバックフィルする（`rel_path` の `\segments\` / `/segments/`）。
+  同じマイグレーションで `works` の `file_count` / `total_bytes` / `kind` も
+  数え直し、カバーは `refresh_covers` が選び直す
+- 既定では作品のファイル一覧・ライトボックス・ファイルモード・検索
+  （ファイル名 / 生成情報）から外す（`FileFilter::include_intermediate = false`）。
+  設定「中間ファイルも表示する」（`config.json` の `show_intermediate_files`、
+  既定 `false`）が ON のときだけ含める
+- `works.file_count` / `total_bytes` は中間ファイルを除いて数える。中間しか無い作品は
+  全件に戻して、作品そのものが一覧から消えないようにする
+- カバーは `final_long*` → `final*` → 最初の動画 → 最初の画像 → 先頭ファイルの順。
+  `seg00` がカバーにならないようにするため（#3 の「動画優先」より完成品を優先）
+- プレビュー用サムネ（ホバーのモザイク）も中間ファイルを除いた先頭 4 枚
+
 ## 5. 書き込み手順
 
 1. `roots` を upsert
@@ -279,6 +314,8 @@ UI は `scan://progress` を購読して進捗バーを出す（#4 で実装）�
 - バージョン 2（#3）で `files` に `thumb_mtime` / `thumb_bytes` を追加し、作品カバーを
   「最初の動画 → 最初の画像」の順に選び直した。サムネイル側の詳細は
   [thumb-design.md](./thumb-design.md) を参照。
+- バージョン 12（#46）で `files.is_intermediate` を追加した。走査時に `segments/` 配下を
+  中間ファイルとして印付けし、既存 DB は再走査なしでバックフィルする（4 章）。
 
 ### 10.2 作品キーの扱い
 

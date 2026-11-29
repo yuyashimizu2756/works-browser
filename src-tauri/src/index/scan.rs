@@ -108,6 +108,8 @@ struct PendingFile {
     work_rel: String,
     name: String,
     kind: &'static str,
+    /// #46: `segments/` 配下なら中間ファイル。
+    is_intermediate: bool,
 }
 
 struct FileRecord {
@@ -119,6 +121,7 @@ struct FileRecord {
     mtime: i64,
     volume_serial: Option<u32>,
     file_index: Option<u64>,
+    is_intermediate: bool,
 }
 
 #[derive(Default)]
@@ -273,6 +276,7 @@ fn scan_inner(
                 work_rel,
                 name: name.to_string(),
                 kind,
+                is_intermediate: is_intermediate_rel(rel),
             });
 
             if pending.len() >= chunk_size {
@@ -389,6 +393,20 @@ pub(crate) fn is_excluded_name(name: &str) -> bool {
         || name.eq_ignore_ascii_case("__pycache__")
 }
 
+/// `segments/` 配下か（#46 の中間ファイル判定）。
+///
+/// 走査と監視（#7）で同じ判定を使う。相対パスの**途中の階層**に `segments` が
+/// あるものだけを中間とし、ファイル名に `segments` を含むだけのものは含めない
+/// （`my_segments.mp4` は完成品として扱う）。
+pub fn is_intermediate_rel(rel: &Path) -> bool {
+    rel.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("segments")
+    })
+}
+
 /// OS の区切り文字のまま保存する（Windows なら `\`）。
 fn native_string(path: &Path) -> String {
     path.to_string_lossy().to_string()
@@ -437,6 +455,7 @@ fn build_records(root_path: &Path, pending: &[PendingFile]) -> Vec<FileRecord> {
                 mtime: db::modified_ms(&meta),
                 volume_serial: identity.map(|(volume, _)| volume),
                 file_index: identity.map(|(_, index)| index),
+                is_intermediate: pending.is_intermediate,
             })
         })
         .collect()
@@ -497,12 +516,15 @@ fn write_chunk_inner(
     let mut find_file = transaction
         .prepare("SELECT id, bytes, mtime FROM files WHERE work_id = ?1 AND rel_path = ?2")?;
     let mut insert_file = transaction.prepare(
-        "INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, volume_serial, file_index)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, volume_serial, file_index,
+            is_intermediate)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     let mut update_file = transaction.prepare(
-    "UPDATE files SET bytes = ?2, mtime = ?3, volume_serial = ?4, file_index = ?5 WHERE id = ?1",
-  )?;
+        "UPDATE files SET bytes = ?2, mtime = ?3, volume_serial = ?4, file_index = ?5,
+            is_intermediate = ?6
+       WHERE id = ?1",
+    )?;
     let mut mark_seen =
         transaction.prepare("INSERT OR IGNORE INTO scan_seen(file_id) VALUES (?1)")?;
 
@@ -559,7 +581,8 @@ fn write_chunk_inner(
                         record.bytes,
                         record.mtime,
                         record.volume_serial,
-                        record.file_index.map(|index| index as i64)
+                        record.file_index.map(|index| index as i64),
+                        record.is_intermediate as i64
                     ])?;
                     state.updated += 1;
                 } else {
@@ -575,7 +598,8 @@ fn write_chunk_inner(
                     record.bytes,
                     record.mtime,
                     record.volume_serial,
-                    record.file_index.map(|index| index as i64)
+                    record.file_index.map(|index| index as i64),
+                    record.is_intermediate as i64
                 ])?;
                 mark_seen.execute([transaction.last_insert_rowid()])?;
                 state.added += 1;
@@ -613,26 +637,42 @@ fn delete_missing(conn: &mut Connection, root_id: i64) -> Result<u64> {
 ///
 /// 削除・UPSERT・集計を 1 トランザクションにまとめたい監視（#7）でも使えるよう
 /// `&Connection` を受ける（`Transaction` は `Deref` でそのまま渡せる）。
+///
+/// #46: 件数・サイズは中間ファイル（`segments/`）を除いて数える。中間しか無い
+/// 作品は全件に戻して、作品そのものが一覧から消えないようにする。
 pub(crate) fn aggregate_works(conn: &Connection, root_id: i64) -> Result<()> {
     let now = db::now_ms();
     conn.execute(
-    "UPDATE works SET
-       file_count = (SELECT COUNT(*) FROM files WHERE files.work_id = works.id),
-       total_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM files WHERE files.work_id = works.id),
+        "UPDATE works SET
+       file_count = COALESCE(
+         NULLIF((SELECT COUNT(*) FROM files
+                  WHERE files.work_id = works.id AND files.is_intermediate = 0), 0),
+         (SELECT COUNT(*) FROM files WHERE files.work_id = works.id)),
+       total_bytes = COALESCE(
+         NULLIF((SELECT SUM(bytes) FROM files
+                  WHERE files.work_id = works.id AND files.is_intermediate = 0), 0),
+         (SELECT COALESCE(SUM(bytes), 0) FROM files WHERE files.work_id = works.id)),
        mtime = (SELECT COALESCE(MAX(mtime), works.mtime) FROM files WHERE files.work_id = works.id),
        kind = CASE
-         WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id AND kind = 'image')
-          AND EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id AND kind = 'video') THEN 'mixed'
-         WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id AND kind = 'video') THEN 'video'
+         WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                       AND files.is_intermediate = 0 AND files.kind = 'image')
+          AND EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                       AND files.is_intermediate = 0 AND files.kind = 'video') THEN 'mixed'
+         WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                       AND files.is_intermediate = 0 AND files.kind = 'video') THEN 'video'
+         WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                       AND files.is_intermediate = 0) THEN 'image'
+         WHEN EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id
+                       AND files.kind = 'video') THEN 'video'
          ELSE 'image'
        END,
        updated_at = ?2
      WHERE root_id = ?1
        AND EXISTS (SELECT 1 FROM files WHERE files.work_id = works.id)",
-    params![root_id, now],
-  )?;
+        params![root_id, now],
+    )?;
 
-    // カバーは「最初の動画 → 最初の画像 → 先頭ファイル」（#3）
+    // カバーは「完成品（final_long）→ 最初の動画 → 最初の画像 → 先頭ファイル」（#3 / #46）
     db::refresh_covers(conn)?;
     Ok(())
 }

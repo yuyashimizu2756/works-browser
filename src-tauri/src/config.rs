@@ -91,6 +91,12 @@ pub struct AppConfig {
     /// #39: `.ts` を MPEG-TS として索引するか。既定は `false`
     /// （TypeScript のソースを動画として拾わないため）。
     pub index_mpeg_ts: bool,
+    /// #46: 中間ファイル（`segments/` 配下の素材）も一覧に出すか。
+    ///
+    /// 既定は `false`。完成品（`final_long.mp4`）と素材が同じ映像になるため、
+    /// 作品のファイル一覧・ライトボックス・ファイルモード・検索からは外す。
+    /// ON にすると作業中の確認用に従来どおり全部見える。
+    pub show_intermediate_files: bool,
     /// #73: ComfyUI の URL（`GET /system_stats` / `POST /prompt` の接続先）。
     pub comfy_url: String,
     /// #73: ComfyUI の workflows フォルダ（`ComfyUI/user/default/workflows`）。
@@ -121,6 +127,7 @@ impl Default for AppConfig {
             watch_exclude: Vec::new(),
             watch_network_drives: false,
             index_mpeg_ts: false,
+            show_intermediate_files: false,
             comfy_url: DEFAULT_COMFY_URL.to_string(),
             comfy_workflows_dir: String::new(),
         }
@@ -310,6 +317,10 @@ mod tests {
         assert_eq!(config.thumb_cache_limit_mb, 512);
         assert!(config.thumb_background, "バックグラウンド生成は既定 ON");
         assert!(!config.remember_volume);
+        assert!(
+            !config.show_intermediate_files,
+            "中間ファイルは既定で非表示（#46）"
+        );
         assert_eq!(config.comfy_url, DEFAULT_COMFY_URL);
         assert_eq!(config.comfy_workflows_dir, "");
     }
@@ -335,6 +346,7 @@ mod tests {
             watch_exclude: vec!["*.tmp".to_string(), "cache/**".to_string()],
             watch_network_drives: true,
             index_mpeg_ts: true,
+            show_intermediate_files: true,
             comfy_url: "http://127.0.0.1:9000".to_string(),
             comfy_workflows_dir: r"D:\ComfyUI\user\default\workflows".to_string(),
         };
@@ -534,6 +546,27 @@ mod tests {
 
         fs::write(&path, br#"{"index_mpeg_ts":true}"#).unwrap();
         assert!(load(&path).index_mpeg_ts);
+    }
+
+    /// #46: 中間ファイルの表示は既定 OFF。古い設定（項目なし）も OFF に丸める。
+    #[test]
+    fn show_intermediate_files_defaults_off_and_persists_on() {
+        assert!(!AppConfig::default().show_intermediate_files);
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"view_mode":"files"}"#).unwrap();
+        assert!(!load(&path).show_intermediate_files);
+
+        save(
+            &path,
+            &AppConfig {
+                show_intermediate_files: true,
+                ..AppConfig::default()
+            },
+        )
+        .unwrap();
+        assert!(load(&path).show_intermediate_files);
     }
 
     #[test]

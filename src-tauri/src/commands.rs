@@ -106,6 +106,15 @@ fn open(state: &State<'_, AppState>) -> Result<Connection, String> {
     db::open(&state.db_path).map_err(|error| error_message(&error))
 }
 
+/// #46: 中間ファイル（`segments/` 配下の素材）も一覧・検索に出すか。
+///
+/// 正は `config.json` の `show_intermediate_files`（既定 OFF）。一覧系の
+/// コマンドは毎回ここを読むので、設定を保存した直後から挙動が変わる
+/// （UI は再読み込みすればよい）。
+pub(crate) fn include_intermediate(state: &State<'_, AppState>) -> bool {
+    config::load(&state.config_path).show_intermediate_files
+}
+
 /// 走査ルートを追加する（同じパスなら深さを更新）。
 ///
 /// 追加に成功したら「最近追加したフォルダ」（最大 10 件）も更新する。
@@ -423,6 +432,7 @@ pub fn list_files(
         limit: limit.unwrap_or(600).clamp(1, 1000),
         offset: offset.unwrap_or(0).max(0),
         after_id,
+        include_intermediate: include_intermediate(&state),
     };
     let conn = open(&state)?;
     db::find_files(&conn, &filter).map_err(|error| error_message(&error))
@@ -552,8 +562,9 @@ pub fn clear_watch_pending(state: State<'_, AppState>, root_id: i64) -> Result<(
 /// 作品 1 件とファイル一覧。
 #[tauri::command]
 pub fn get_work(state: State<'_, AppState>, work_id: i64) -> Result<WorkDetail, String> {
+    let include = include_intermediate(&state);
     let conn = open(&state)?;
-    db::get_work(&conn, work_id)
+    db::get_work_with(&conn, work_id, include)
         .map_err(|error| error_message(&error))?
         .ok_or_else(|| format!("作品 {work_id} が見つかりません"))
 }
@@ -595,6 +606,7 @@ pub fn get_work_files(
         limit: limit.unwrap_or(300).clamp(1, 1000),
         offset: offset.unwrap_or(0).max(0),
         after_id: None,
+        include_intermediate: include_intermediate(&state),
     };
     let conn = open(&state)?;
     db::find_files(&conn, &filter).map_err(|error| error_message(&error))
@@ -746,6 +758,8 @@ pub fn library_stats(state: State<'_, AppState>) -> Result<LibraryStats, String>
 }
 
 /// ファイル名検索（FTS5）。UI の検索欄から使う。
+///
+/// #46: 中間ファイル（`segments/`）は既定で結果に出さない。
 #[tauri::command]
 pub fn search_files(
     state: State<'_, AppState>,
@@ -756,8 +770,10 @@ pub fn search_files(
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
+    let include = include_intermediate(&state);
     let conn = open(&state)?;
-    db::search_files(&conn, trimmed, limit.unwrap_or(100)).map_err(|error| error_message(&error))
+    db::search_files_with(&conn, trimmed, limit.unwrap_or(100), include)
+        .map_err(|error| error_message(&error))
 }
 
 // ---------------------------------------------------------------------------
@@ -1102,10 +1118,13 @@ pub fn reset_thumbs(state: State<'_, AppState>, delete_files: Option<bool>) -> R
 /// 作品 id から削除対象のファイル id を引く（UI は作品 id だけを渡す）。
 ///
 /// 返るのは索引済みの `files.id` だけで、パスは受け取らない。
+/// #46: 「中間ファイルも表示する」が OFF のときは、見えていない素材を
+/// 巻き込まないよう中間ファイルを外す。
 #[tauri::command]
 pub fn work_file_ids(state: State<'_, AppState>, work_ids: Vec<i64>) -> Result<Vec<i64>, String> {
+    let include = include_intermediate(&state);
     let conn = open(&state)?;
-    db::work_file_ids(&conn, &work_ids).map_err(|error| error_message(&error))
+    db::work_file_ids_with(&conn, &work_ids, include).map_err(|error| error_message(&error))
 }
 
 /// 選択したファイルを削除する。
