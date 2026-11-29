@@ -106,13 +106,14 @@ describe('#120 ライブラリのサムネトグル', () => {
     const detailToggle = document.querySelector<HTMLElement>('[data-work-thumb-toggle]')!
     expect(detailToggle).toHaveAttribute('aria-pressed', 'true')
 
-    // 詳細で消して戻ると、ライブラリのトグルも消えている
+    // #41: 詳細で消したのは「この作品」だけ。全体トグルは ON のままなので、
+    // ライブラリへ戻っても他の作品は表示されている。
     fireEvent.click(detailToggle)
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(document.querySelector('[data-work-detail]')).toBeNull(), {
       timeout: 5000,
     })
-    expect(toolbarToggle()).toHaveAttribute('aria-pressed', 'false')
+    expect(toolbarToggle()).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('ファイル / タイムラインのツールバーにも同じトグルが出る', async () => {

@@ -15,6 +15,7 @@ import { installBenchHarness } from './bench'
 import { rootAccentFor } from './accents'
 import { SkeletonCards } from './SkeletonCards'
 import { useRevealedFiles } from './revealedFiles'
+import { useThumbnailVisibility } from './thumbnailVisibility'
 import { thumbSrc } from './thumbSrc'
 import { useScrollRestore } from './useScrollRestore'
 import type { WorkSelectModifiers } from './WorkCard'
@@ -128,8 +129,13 @@ function FileTile({
   // #52 / #30: 全体非表示中でも、このファイルだけ一時的に表示できる。
   // 開くことによる自動表示はしない（一覧へ戻ったときに残らないようにする）。
   const { enabled: globalHidden, revealed, toggle: toggleReveal } = useRevealedFiles()
+  // #41: 実効値は 作品 → ルート → 全体 の順。プロバイダが無い単体テストでは prop を使う。
+  const visibility = useThumbnailVisibility()
+  const scopedVisible = visibility
+    ? visibility.resolve(file.work_id, file.root_id)
+    : thumbnailVisible
   const individuallyRevealed = globalHidden && revealed.has(file.id)
-  const thumbVisible = thumbnailVisible || individuallyRevealed
+  const thumbVisible = scopedVisible || individuallyRevealed
   // 非表示中は convertFileSrc を呼ばない
   const thumb = thumbVisible && !failed ? thumbSrc(file.thumb_path) : null
   /** ホバー動画プレビュー（#46）。動画タイルだけ 5 秒無音再生する。 */

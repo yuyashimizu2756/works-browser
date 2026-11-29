@@ -237,7 +237,11 @@ export function TimelineView({
           )}
         </p>
         <div className="ml-auto flex flex-none items-center gap-3">
-          <ThumbnailToggle visible={thumbnailsVisible} onToggle={onToggleThumbnails} />
+          <ThumbnailToggle
+            visible={thumbnailsVisible}
+            onToggle={onToggleThumbnails}
+            scope="global"
+          />
           <ViewModeSegment value={viewMode} onChange={onViewModeChange} />
         </div>
       </ToolbarShell>

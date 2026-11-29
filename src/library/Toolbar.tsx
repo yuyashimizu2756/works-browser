@@ -28,6 +28,7 @@ import {
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import type { ThumbnailScopeParent } from '../lib/thumbnailScope'
 import type { LibraryViewMode } from '../lib/viewMode'
 import {
   THUMBNAIL_SHORTCUT,
@@ -518,6 +519,12 @@ type ThumbnailToggleProps = Omit<
   visible: boolean
   onToggle: () => void
   variant?: 'compact' | 'labeled'
+  /** #41: トグルが効くスコープ。未指定は従来どおりの文言。 */
+  scope?: 'global' | 'root' | 'work'
+  /** ルート名など、ツールチップに添える名前。 */
+  scopeName?: string
+  /** 直接の設定を持たず上位から継承しているときの継承元。 */
+  inheritedFrom?: ThumbnailScopeParent | null
   /** 読み取り用の追加属性（詳細画面の `data-work-thumb-toggle` など）。 */
   dataAttr?: Record<string, string | true>
 }
@@ -538,21 +545,48 @@ export function ThumbnailToggle({
   visible,
   onToggle,
   variant = 'labeled',
+  scope,
+  scopeName,
+  inheritedFrom,
   dataAttr,
   className,
   ...rest
 }: ThumbnailToggleProps) {
   const iconClass = variant === 'compact' ? 'size-4' : 'size-3.5'
+  // #41: スコープを明示されたときだけ、ラベルとツールチップに「どこを切り替えるか」を出す。
+  // 未指定（単体テスト / 従来の呼び出し）は従来どおりの文言を保つ。
+  const scopeLabel =
+    scope === 'work' ? 'この作品' : scope === 'root' ? 'このルート' : 'すべて'
+  const ariaLabel =
+    scope === undefined || scope === 'global'
+      ? visible
+        ? 'サムネイルを非表示にする'
+        : 'サムネイルを表示する'
+      : `${scopeLabel}のサムネイルを${visible ? '非表示' : '表示'}にする`
+  const inheritNote =
+    inheritedFrom === 'root'
+      ? '上位のルート設定に従っています'
+      : inheritedFrom === 'global'
+        ? '上位の全体設定に従っています'
+        : null
+  const title =
+    scope === undefined
+      ? `サムネイルの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`
+      : `${scopeLabel}${scopeName ? `（${scopeName}）` : ''}のサムネイルの表示 / 非表示（${THUMBNAIL_SHORTCUT}）` +
+        (inheritNote ? `\n${inheritNote}` : '')
   return (
     <button
       {...rest}
       {...dataAttr}
       type="button"
       aria-pressed={visible}
-      aria-label={visible ? 'サムネイルを非表示にする' : 'サムネイルを表示する'}
-      title={`サムネイルの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
+      aria-label={ariaLabel}
+      aria-description={inheritNote ?? undefined}
+      title={title}
       onClick={onToggle}
       data-thumb-toggle={variant}
+      data-thumb-scope={scope}
+      data-thumb-inherited={inheritNote ? (inheritedFrom ?? undefined) : undefined}
       className={cn(THUMB_TOGGLE_BASE, THUMB_TOGGLE_VARIANT[variant], className)}
     >
       {visible ? (

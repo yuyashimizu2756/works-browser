@@ -78,6 +78,11 @@ type Props = {
   rootRealPath?: string | null
   /** #8: 「ゴミ箱へ」。確認と Undo は App の既存フローに任せる。 */
   onDeleteFile?: (file: FileSummary) => void
+  /**
+   * #41: 開いている作品のサムネイル実効値。false のときは、フル画像が
+   * 読めなかった場合の `thumb_path` フォールバックと先読みを使わない。
+   */
+  thumbnailVisible?: boolean
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2]
@@ -162,6 +167,7 @@ export function Lightbox({
   shielded = false,
   workId,
   onDeleteFile,
+  thumbnailVisible = true,
 }: Props) {
   const file: FileSummary | undefined = files[index]
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -1245,13 +1251,14 @@ export function Lightbox({
       if (offset === 0) continue
       const neighbor = files[index + offset]
       if (neighbor?.kind !== 'image') continue
-      const src = imageSrc(neighbor.id, neighbor.thumb_path)
+      // #41: サムネイル非表示中は thumb_path を URL 化しない（実メディアのみ先読み）
+      const src = imageSrc(neighbor.id, thumbnailVisible ? neighbor.thumb_path : null)
       if (!src) continue
       const image = new Image()
       image.decoding = 'async'
       image.src = src
     }
-  }, [bench, files, index])
+  }, [bench, files, index, thumbnailVisible])
 
   // 末尾に近づいたら次のページを読む（ライトボックスで送り続けても止まらない）
   const requestedFor = useRef(0)
@@ -1275,7 +1282,7 @@ export function Lightbox({
   }
 
   const image = fileKind === 'image'
-  const fallbackImage = file.thumb_path
+  const fallbackImage = thumbnailVisible ? file.thumb_path : null
   const imageUrl = image ? (imageFailed ? fallbackImage : (direct ?? fallbackImage)) : null
   const total = files.length
   // #37: 別作品の mark を表示・保存に使わない（作品切替の取り違え保険）

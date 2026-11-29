@@ -43,12 +43,14 @@ import {
 import { marqueeSelect, selectAllWorks, selectedBytes as sumSelectedBytes, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import type { LibraryViewMode } from '../lib/viewMode'
+import type { ThumbnailScopeTarget } from '../lib/thumbnailScope'
 import { compareItemsFromFiles, compareItemsFromWorks } from './compareItems'
 import type { CompareItem } from './compareItems'
 import { focusAdjacentItem, focusedWorkId } from './listFocus'
 import { tagData } from './tagData'
 import { useLibraryShortcuts } from './useLibraryShortcuts'
 import { useListShortcuts } from './useListShortcuts'
+import { useThumbnailVisibility } from './thumbnailVisibility'
 import { RootsSidebar } from './RootsSidebar'
 import { EmptyState } from './EmptyState'
 import type { DeleteIntent } from './DeleteFlow'
@@ -151,9 +153,9 @@ type Props = {
   viewMode: LibraryViewMode
   /** #88: `Alt+1` / `Alt+2` / `Alt+3` の切り替え先を親（App）へ返す。 */
   onViewModeChange: (mode: LibraryViewMode) => void
-  /** #21: `Ctrl+Shift+H` のサムネ表示トグル。 */
-  onToggleThumbnails: () => void
-  /** `useThumbnailVisible` の値。false ならサムネを一切読まず、コンパクトリストにする。 */
+  /** #21: `Ctrl+Shift+H` のサムネ表示トグル。対象スコープ（全体 / ルート）を渡す。 */
+  onToggleThumbnails: (target?: ThumbnailScopeTarget) => void
+  /** 全体スコープの値。ルート絞り込み中は各ビューが実効値へ読み替える。 */
   thumbnailsVisible: boolean
   /** #22: シールド中は比較ビューの画像・動画も描画しない。 */
   shielded?: boolean
@@ -341,6 +343,50 @@ export function LibraryView({
     [roots],
   )
   const rootName = rootId === null ? null : (rootLabels.get(rootId) ?? null)
+  // #41: サムネ表示の実効値（ルート絞り込み中はそのルート、なければ全体）。
+  // カード / タイル自体は作品ごとの実効値をコンテキストから読む。
+  const thumbnailVisibility = useThumbnailVisibility()
+  const worksThumbnailsVisible = thumbnailVisibility?.resolveRoot(rootId) ?? thumbnailsVisible
+  const filesThumbnailsVisible =
+    thumbnailVisibility?.resolveRoot(fileRootId) ?? thumbnailsVisible
+  const timelineThumbnailsVisible = thumbnailVisibility?.resolveRoot(null) ?? thumbnailsVisible
+  const worksThumbnailInheritedFrom =
+    rootId === null
+      ? null
+      : (thumbnailVisibility?.inheritedFrom({ kind: 'root', rootId }) ?? null)
+  const toggleRootThumbnails = useCallback(
+    (targetRootId: number | null) => {
+      onToggleThumbnails(
+        targetRootId === null
+          ? { kind: 'global' }
+          : { kind: 'root', rootId: targetRootId },
+      )
+    },
+    [onToggleThumbnails],
+  )
+  const toggleWorksThumbnails = useCallback(
+    () => toggleRootThumbnails(rootId),
+    [rootId, toggleRootThumbnails],
+  )
+  const toggleFilesThumbnails = useCallback(
+    () => toggleRootThumbnails(fileRootId),
+    [fileRootId, toggleRootThumbnails],
+  )
+  const toggleTimelineThumbnails = useCallback(
+    () => onToggleThumbnails({ kind: 'global' }),
+    [onToggleThumbnails],
+  )
+  /** `Ctrl+Shift+H` は「いま見ている画面」のスコープを切り替える（#41）。 */
+  const toggleCurrentThumbnails = useCallback(() => {
+    if (viewMode === 'files') toggleFilesThumbnails()
+    else if (viewMode === 'timeline') toggleTimelineThumbnails()
+    else toggleWorksThumbnails()
+  }, [
+    toggleFilesThumbnails,
+    toggleTimelineThumbnails,
+    toggleWorksThumbnails,
+    viewMode,
+  ])
   const hasFilters =
     search.trim() !== '' ||
     kind !== 'all' ||
@@ -693,7 +739,7 @@ export function LibraryView({
   useLibraryShortcuts({
     enabled: true,
     onViewModeChange,
-    onToggleThumbnails,
+    onToggleThumbnails: toggleCurrentThumbnails,
     onSelectRoot: (index) => {
       if (index === null) {
         selectRoot(null)
@@ -1110,7 +1156,7 @@ export function LibraryView({
    * （＝未生成）ときだけ、説明と次の行動を 1 つ出す。生成が進めば消える。
    */
   const thumbnailsPending =
-    thumbnailsVisible &&
+    worksThumbnailsVisible &&
     feed.status === 'ready' &&
     feed.works.length > 0 &&
     feed.works.every((work) => work.cover_thumb === null)
@@ -1140,8 +1186,8 @@ export function LibraryView({
             rootAccents={rootAccents}
             source={source}
             refreshToken={refreshToken}
-            thumbnailsVisible={thumbnailsVisible}
-            onToggleThumbnails={onToggleThumbnails}
+            thumbnailsVisible={timelineThumbnailsVisible}
+            onToggleThumbnails={toggleTimelineThumbnails}
             bench={bench}
             selectedIds={selectedIds}
             onOpenWork={onOpenWork}
@@ -1164,8 +1210,8 @@ export function LibraryView({
             rootAccents={rootAccents}
             source={fileSource}
             refreshToken={refreshToken}
-            thumbnailsVisible={thumbnailsVisible}
-            onToggleThumbnails={onToggleThumbnails}
+            thumbnailsVisible={filesThumbnailsVisible}
+            onToggleThumbnails={toggleFilesThumbnails}
             bench={bench}
             searchRef={fileSearchRef}
             search={fileSearch}
@@ -1380,7 +1426,13 @@ export function LibraryView({
 
         <div className="ml-auto flex flex-none items-center gap-3">
           <ToolbarCount total={feed.total} unit="作品" />
-          <ThumbnailToggle visible={thumbnailsVisible} onToggle={onToggleThumbnails} />
+          <ThumbnailToggle
+            visible={worksThumbnailsVisible}
+            onToggle={toggleWorksThumbnails}
+            scope={rootId === null ? 'global' : 'root'}
+            scopeName={rootName ?? undefined}
+            inheritedFrom={worksThumbnailInheritedFrom}
+          />
           <ViewModeSegment value={viewMode} onChange={onViewModeChange} />
         </div>
       </ToolbarShell>
@@ -1429,7 +1481,7 @@ export function LibraryView({
             onClearSelection={clearSelection}
             rootLabels={rootLabels}
             rootAccents={rootAccents}
-            thumbnailVisible={thumbnailsVisible}
+            thumbnailVisible={worksThumbnailsVisible}
             resetKey={resetKey}
             restoreScrollTop={scrollTops.current.works}
             bench={bench}
