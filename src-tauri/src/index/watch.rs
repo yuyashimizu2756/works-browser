@@ -681,6 +681,8 @@ struct PreparedFile {
     mtime: i64,
     volume: Option<u32>,
     index: Option<i64>,
+    /// #46: `segments/` 配下なら中間ファイル（走査と同じ判定）。
+    is_intermediate: bool,
 }
 
 /// 追加候補を stat して書き込み用のレコードにする。
@@ -726,6 +728,7 @@ fn prepare_files(
             mtime: db::modified_ms(&meta),
             volume: identity.map(|(volume, _)| volume),
             index: identity.map(|(_, index)| index as i64),
+            is_intermediate: scan::is_intermediate_rel(&rel),
         });
     }
     prepared
@@ -898,13 +901,14 @@ pub fn apply_batch_with_cache(
         let mut find_file = transaction
             .prepare("SELECT id, bytes, mtime FROM files WHERE work_id = ?1 AND rel_path = ?2")?;
         let mut insert_file = transaction.prepare(
-            "INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, volume_serial, file_index)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, volume_serial, file_index,
+                is_intermediate)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         let mut update_file = transaction.prepare(
             "UPDATE files
              SET name = ?2, kind = ?3, bytes = ?4, mtime = ?5,
-                 volume_serial = ?6, file_index = ?7,
+                 volume_serial = ?6, file_index = ?7, is_intermediate = ?8,
                  thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL
              WHERE id = ?1",
         )?;
@@ -917,6 +921,7 @@ pub fn apply_batch_with_cache(
             "UPDATE files
              SET work_id = ?2, rel_path = ?3, name = ?4, kind = ?5,
                  bytes = ?6, mtime = ?7, volume_serial = ?8, file_index = ?9,
+                 is_intermediate = ?10,
                  thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL
              WHERE id = ?1",
         )?;
@@ -956,7 +961,8 @@ pub fn apply_batch_with_cache(
                         file.bytes,
                         file.mtime,
                         file.volume,
-                        file.index
+                        file.index,
+                        file.is_intermediate as i64
                     ])?;
                     applied.updated += 1;
                 }
@@ -974,8 +980,16 @@ pub fn apply_batch_with_cache(
                         if let Some((old_id, old_rel)) = same {
                             if !target.real_path.join(&old_rel).exists() {
                                 move_file.execute(params![
-                                    old_id, work_id, file.rel, file.name, file.kind, file.bytes,
-                                    file.mtime, volume, index
+                                    old_id,
+                                    work_id,
+                                    file.rel,
+                                    file.name,
+                                    file.kind,
+                                    file.bytes,
+                                    file.mtime,
+                                    volume,
+                                    index,
+                                    file.is_intermediate as i64
                                 ])?;
                                 applied.added += 1;
                                 applied.removed += 1;
@@ -1002,7 +1016,8 @@ pub fn apply_batch_with_cache(
                         file.bytes,
                         file.mtime,
                         file.volume,
-                        file.index
+                        file.index,
+                        file.is_intermediate as i64
                     ])?;
                     applied.added += 1;
                 }

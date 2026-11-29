@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event'
 import {
   CheckCircle2,
   Copy,
+  Eye,
   Film,
   FolderPlus,
   HardDrive,
@@ -75,6 +76,7 @@ const FALLBACK_SETTINGS: AppSettings = {
     thumb_cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
     thumb_background: true,
     remember_volume: false,
+    show_intermediate_files: false,
     comfy_url: 'http://127.0.0.1:8188',
     comfy_workflows_dir: '',
   },
@@ -155,6 +157,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [backgroundThumbs, setBackgroundThumbs] = useState(true)
   const [startHidden, setStartHidden] = useState(false)
   const [rememberVolume, setRememberVolume] = useState(false)
+  // #46: 中間ファイル（`segments/` の素材）も表示するか（既定 OFF）
+  const [showIntermediate, setShowIntermediate] = useState(false)
   // #73: ComfyUI 連携
   const [comfyUrl, setComfyUrl] = useState('http://127.0.0.1:8188')
   const [comfyWorkflowsDir, setComfyWorkflowsDir] = useState('')
@@ -171,11 +175,13 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [confirmClearCache, setConfirmClearCache] = useState(false)
   // ルートを変えたら、閉じたときにライブラリを読み直す（App.tsx に依存しない）
   const [rootsDirty, setRootsDirty] = useState(false)
+  // #46: 中間ファイルの表示を変えたときも、閉じたときに読み直す
+  const [reloadOnClose, setReloadOnClose] = useState(false)
 
   const close = useCallback(() => {
     setOpen(false)
-    if (rootsDirty) window.location.reload()
-  }, [rootsDirty])
+    if (rootsDirty || reloadOnClose) window.location.reload()
+  }, [rootsDirty, reloadOnClose])
 
   const applySettings = useCallback((next: AppSettings) => {
     setSettings(next)
@@ -187,6 +193,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setBackgroundThumbs(next.config.thumb_background)
     setStartHidden(next.config.shield_start_hidden)
     setRememberVolume(next.config.remember_volume)
+    setShowIntermediate(next.config.show_intermediate_files)
     setComfyUrl(next.config.comfy_url)
     setComfyWorkflowsDir(next.config.comfy_workflows_dir)
     // 保存済みの音量設定を次回の再生に効かせる
@@ -232,6 +239,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       backgroundThumbs !== config.thumb_background ||
       startHidden !== config.shield_start_hidden ||
       rememberVolume !== config.remember_volume ||
+      showIntermediate !== config.show_intermediate_files ||
       comfyUrl.trim() !== config.comfy_url ||
       comfyWorkflowsDir.trim() !== config.comfy_workflows_dir
     )
@@ -244,6 +252,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     quality,
     rememberVolume,
     settings,
+    showIntermediate,
     startHidden,
     backgroundThumbs,
   ])
@@ -263,6 +272,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         thumb_background: backgroundThumbs,
         shield_start_hidden: startHidden,
         remember_volume: rememberVolume,
+        show_intermediate_files: showIntermediate,
         ...comfySettingsPatch(comfyUrl, comfyWorkflowsDir),
       }
       const next = await api.updateSettings(patch)
@@ -270,10 +280,18 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       const rescan =
         excludePatternsToText(nextPatterns) !==
         excludePatternsToText(settings.config.exclude_patterns)
+      const intermediateChanged =
+        showIntermediate !== settings.config.show_intermediate_files
+      if (intermediateChanged) {
+        // 一覧の絞り込みは Rust 側（config.json）が正なので、閉じたときに読み直す。
+        setReloadOnClose(true)
+      }
       setNotice(
         rescan
           ? '保存しました。除外パターンは次回の走査から反映されます'
-          : '保存しました',
+          : intermediateChanged
+            ? '保存しました。閉じると一覧に反映されます'
+            : '保存しました',
       )
     } catch (cause) {
       setError(describeError(cause))
@@ -291,6 +309,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     quality,
     rememberVolume,
     settings.config.exclude_patterns,
+    settings.config.show_intermediate_files,
+    showIntermediate,
     startHidden,
   ])
 
@@ -1010,6 +1030,28 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 {comfyStatus.message}
               </p>
             )}
+          </section>
+
+          <Separator />
+
+          {/* 表示（#46） */}
+          <section className="flex flex-col gap-2" aria-label="表示">
+            <SectionTitle icon={<Eye className="size-3.5" />} title="表示" />
+            <label className="flex items-start gap-2 text-xs">
+              <Checkbox
+                checked={showIntermediate}
+                aria-label="中間ファイルも表示する"
+                onCheckedChange={(value) => setShowIntermediate(value === true)}
+              />
+              <span>
+                中間ファイルも表示する（#46）
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  <code>segments/</code>{' '}
+                  配下の素材（レンダリング途中のファイル）も一覧・ライトボックス・検索に出します。
+                  既定はオフ（完成品の <code>final_long.mp4</code> などだけを表示）。
+                </span>
+              </span>
+            </label>
           </section>
 
           <Separator />

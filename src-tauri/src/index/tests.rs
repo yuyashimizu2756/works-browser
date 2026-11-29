@@ -273,6 +273,77 @@ fn works_expose_counts_bytes_and_cover() {
     assert_eq!(hits.len(), 1);
 }
 
+/// #46: `segments/` 配下は索引するが、既定の一覧・検索からは外す。
+/// 作品カードの本数・サイズ・カバーも完成品だけで計算する。
+#[test]
+fn intermediate_files_are_indexed_but_hidden_by_default() {
+    let temp = TempDir::new().unwrap();
+    let root_dir = temp.path();
+    // 1 セグメントのシーン（seg00 と final_long が実質同じ映像になる形）
+    write_file(root_dir, "work_a/segments/seg00_00002_.mp4");
+    write_file(root_dir, "work_a/segments/seg01_00002_.mp4");
+    write_file(root_dir, "work_a/final_long.mp4");
+    write_file(root_dir, "work_b/001.png");
+
+    let mut conn = db::open_in_memory().unwrap();
+    let root = db::add_root(&conn, root_dir.to_str().unwrap(), 1).unwrap();
+    let summary = scan(&mut conn, &root);
+
+    // 索引は消さない（ファイルモードで ON にしたとき見えるように残す）
+    assert_eq!(summary.files, 4);
+
+    let works = db::list_works(&conn, 10, 0, "title").unwrap();
+    let work_a = works.iter().find(|work| work.title == "work_a").unwrap();
+    assert_eq!(work_a.file_count, 1, "中間ファイルは本数に入れない");
+    assert_eq!(work_a.total_bytes, 5, "中間ファイルはサイズに入れない");
+
+    let detail = db::get_work(&conn, work_a.id).unwrap().unwrap();
+    let names: Vec<&str> = detail.files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, vec!["final_long.mp4"]);
+
+    let cover: String = conn
+        .query_row(
+            "SELECT f.name FROM works w JOIN files f ON f.id = w.cover_file_id WHERE w.id = ?1",
+            [work_a.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cover, "final_long.mp4", "カバーは seg00 ではなく完成品");
+
+    let hidden = db::find_files(
+        &conn,
+        &db::FileFilter {
+            work_id: Some(work_a.id),
+            sort: "name".to_string(),
+            ..db::FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(hidden.total, 1);
+
+    // 設定「中間ファイルも表示する」ON 相当
+    let shown = db::find_files(
+        &conn,
+        &db::FileFilter {
+            work_id: Some(work_a.id),
+            sort: "name".to_string(),
+            include_intermediate: true,
+            ..db::FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(shown.total, 3, "ON なら従来どおり全部見える");
+
+    // 検索も既定では中間ファイルを返さない
+    assert!(db::search_files(&conn, "seg00", 10).unwrap().is_empty());
+    assert_eq!(
+        db::search_files_with(&conn, "seg00", 10, true)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 /// #50: `after_id`（キーセット）でページを送っても `offset` と同じ順序になること。
 #[test]
 fn find_works_keyset_paging_matches_offset_for_every_sort() {

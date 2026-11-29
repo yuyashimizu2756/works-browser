@@ -69,14 +69,18 @@ pub fn get_generation_meta(
 }
 
 /// 生成メタデータを検索する。FTS5 が空なら `LIKE` に落ちる。
+///
+/// #46: 中間ファイル（`segments/`）は既定で結果に出さない。
 #[tauri::command]
 pub fn search_meta(
     state: State<'_, AppState>,
     query: String,
     limit: Option<i64>,
 ) -> Result<Vec<FileMetaHit>, String> {
+    let include = super::include_intermediate(&state);
     let conn = open(&state)?;
-    db::search_meta(&conn, &query, limit.unwrap_or(100)).map_err(|error| error.to_string())
+    db::search_meta_with(&conn, &query, limit.unwrap_or(100), include)
+        .map_err(|error| error.to_string())
 }
 
 /// 生成メタデータの付与率（全体 + ルート別）。
