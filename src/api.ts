@@ -364,6 +364,10 @@ export type FileQuery = {
   workId?: number | null
   /** #51: このファイルがお気に入りかで絞る（作品単位ではない）。 */
   favorite?: boolean
+  /** #59: お気に入りフォルダ 1 件に絞る（管理画面のツリー選択）。 */
+  favoriteFolderId?: number | null
+  /** #59: 未分類（フォルダ未指定）のお気に入りだけに絞る。 */
+  favoriteUncategorized?: boolean
   /** #60: 生成情報（プロンプト・モデル等）の検索語。 */
   metaQuery?: string
 }
@@ -484,7 +488,7 @@ export type WatchPending = {
 /** 表示設定（Rust 側 `config::AppConfig` と対応）。 */
 export type AppConfig = {
   /** #81: `timeline` は更新日のローカル日付ごとにまとめるタイムライン。 */
-  view_mode: 'works' | 'files' | 'timeline'
+  view_mode: 'works' | 'files' | 'timeline' | 'favorites'
   /**
    * #22: 互換のため残す旧キー。起動時のサムネイル表示には使わない
    * （表示状態は保存せず、起動ごとに必ず非表示）。
@@ -605,6 +609,12 @@ export type FavoriteFolder = {
   created_at: number
   /** このフォルダ直下のお気に入りファイル数（子フォルダは含めない）。 */
   count: number
+}
+
+/** #59: 管理画面の「すべて」「未分類」の件数。 */
+export type FavoriteCounts = {
+  all: number
+  uncategorized: number
 }
 
 /** `find_works` に渡すページング条件。 */
@@ -773,6 +783,8 @@ export const api = {
       dir: query.dir ?? null,
       metaQuery: query.metaQuery ?? null,
       favorite: query.favorite ?? null,
+      favoriteFolderId: query.favoriteFolderId ?? null,
+      favoriteUncategorized: query.favoriteUncategorized ?? null,
     }),
   /** 表示設定（`config.json`）の読み書き（#21 / #22）。 */
   loadConfig: () => invoke<AppConfig>('load_config'),
@@ -876,12 +888,21 @@ export const api = {
   deleteSmartFolder: (id: number) => invoke<void>('delete_smart_folder', { id }),
   /** #57: お気に入りフォルダの一覧（ツリー順: 親 → 子、兄弟は並び順）。 */
   listFavoriteFolders: () => invoke<FavoriteFolder[]>('list_favorite_folders'),
+  /** #59: 「すべて」「未分類」の件数。 */
+  favoriteFileCounts: () => invoke<FavoriteCounts>('favorite_file_counts'),
   /** #57: フォルダを作る（同じ親に同名があると reject）。 */
   createFavoriteFolder: (parentId: number | null, name: string) =>
     invoke<FavoriteFolder>('create_favorite_folder', { parentId, name }),
   /** #57: フォルダ名を変える（同じ親に同名があると reject）。 */
   renameFavoriteFolder: (id: number, name: string) =>
     invoke<FavoriteFolder>('rename_favorite_folder', { id, name }),
+  /** #59: フォルダを別の親へ移す / 兄弟の中で並び替える。 */
+  moveFavoriteFolder: (id: number, parentId: number | null, index?: number | null) =>
+    invoke<FavoriteFolder>('move_favorite_folder', {
+      id,
+      parentId,
+      index: index ?? null,
+    }),
   /** #57: フォルダを消す。中身は未分類へ移り、ファイルは消えない。 */
   deleteFavoriteFolder: (id: number) => invoke<void>('delete_favorite_folder', { id }),
   /** エクスプローラでファイルを選択 / 作品フォルダを開く（#5）。 */

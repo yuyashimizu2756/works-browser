@@ -247,3 +247,126 @@ fn existing_favorites_are_uncategorized_after_new_schema() {
     db::create_favorite_folder(&conn, None, "空").unwrap();
     assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 0);
 }
+
+/// #59: フォルダを別の親へ移す / 兄弟の中で並び替える。
+#[test]
+fn move_favorite_folder_reparents_and_reorders_siblings() {
+    let conn = seeded();
+    let a = db::create_favorite_folder(&conn, None, "A").unwrap();
+    let b = db::create_favorite_folder(&conn, None, "B").unwrap();
+    let _c = db::create_favorite_folder(&conn, None, "C").unwrap();
+    let child = db::create_favorite_folder(&conn, Some(a.id), "Child").unwrap();
+
+    // B を A の子（末尾）へ移す
+    let moved = db::move_favorite_folder(&conn, b.id, Some(a.id), None).unwrap();
+    assert_eq!(moved.parent_id, Some(a.id));
+    assert_eq!(
+        db::list_favorite_folders(&conn)
+            .unwrap()
+            .iter()
+            .filter(|folder| folder.parent_id == Some(a.id))
+            .map(|folder| folder.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Child", "B"]
+    );
+
+    // 兄弟の先頭へ並び替える（親は変えない）
+    db::move_favorite_folder(&conn, b.id, Some(a.id), Some(0)).unwrap();
+    assert_eq!(
+        db::list_favorite_folders(&conn)
+            .unwrap()
+            .iter()
+            .filter(|folder| folder.parent_id == Some(a.id))
+            .map(|folder| folder.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["B", "Child"]
+    );
+
+    // 最上位へ戻す（C の次 = 末尾）
+    let moved = db::move_favorite_folder(&conn, b.id, None, None).unwrap();
+    assert_eq!(moved.parent_id, None);
+    assert_eq!(
+        db::list_favorite_folders(&conn)
+            .unwrap()
+            .iter()
+            .filter(|folder| folder.parent_id.is_none())
+            .map(|folder| folder.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["A", "C", "B"]
+    );
+
+    // 自分自身・自分の子孫へは移せない
+    let error = db::move_favorite_folder(&conn, a.id, Some(a.id), None).unwrap_err();
+    assert!(matches!(error, IndexError::InvalidFavoriteFolder(_)));
+    let error = db::move_favorite_folder(&conn, a.id, Some(child.id), None).unwrap_err();
+    assert!(matches!(error, IndexError::InvalidFavoriteFolder(_)));
+    assert_eq!(child.parent_id, Some(a.id), "失敗しても親は変わらない");
+
+    // 移動先に同名があると拒否する（大文字小文字を無視）
+    let other = db::create_favorite_folder(&conn, None, "Other").unwrap();
+    db::create_favorite_folder(&conn, Some(other.id), "b").unwrap();
+    let error = db::move_favorite_folder(&conn, b.id, Some(other.id), None).unwrap_err();
+    assert!(matches!(error, IndexError::InvalidFavoriteFolder(_)));
+}
+
+/// #59: 一覧をフォルダ / 未分類で絞れる（管理画面の右ペイン）。
+#[test]
+fn find_files_filters_by_favorite_folder_and_uncategorized() {
+    let conn = seeded();
+    let folder = db::create_favorite_folder(&conn, None, "Folder").unwrap();
+    db::set_file_favorite(&conn, 1, true, Some(folder.id)).unwrap();
+    db::set_file_favorite(&conn, 2, true, None).unwrap();
+    // お気に入りでないファイルは、フォルダ条件でも未分類条件でも出ない
+    db::set_file_favorite(&conn, 3, false, None).unwrap();
+
+    let in_folder = db::find_files(
+        &conn,
+        &db::FileFilter {
+            sort: "name".to_string(),
+            favorite: Some(true),
+            favorite_folder_id: Some(folder.id),
+            ..db::FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(in_folder.total, 1);
+    assert_eq!(in_folder.files[0].name, "a.png");
+
+    let uncategorized = db::find_files(
+        &conn,
+        &db::FileFilter {
+            sort: "name".to_string(),
+            favorite_uncategorized: true,
+            ..db::FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(uncategorized.total, 1);
+    assert_eq!(uncategorized.files[0].name, "b.png");
+
+    let counts = db::favorite_file_counts(&conn).unwrap();
+    assert_eq!(counts.all, 2);
+    assert_eq!(counts.uncategorized, 1);
+}
+
+/// #59: 検索語はフォルダ内のお気に入りにも効く。
+#[test]
+fn find_files_searches_inside_a_favorite_folder() {
+    let conn = seeded();
+    let folder = db::create_favorite_folder(&conn, None, "Folder").unwrap();
+    db::set_file_favorite(&conn, 1, true, Some(folder.id)).unwrap();
+    db::set_file_favorite(&conn, 2, true, Some(folder.id)).unwrap();
+
+    let found = db::find_files(
+        &conn,
+        &db::FileFilter {
+            search: Some("b.png".to_string()),
+            sort: "name".to_string(),
+            favorite_folder_id: Some(folder.id),
+            ..db::FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(found.total, 1);
+    assert_eq!(found.files[0].name, "b.png");
+}

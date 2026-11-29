@@ -22,6 +22,8 @@ pub const VIEW_MODE_WORKS: &str = "works";
 pub const VIEW_MODE_FILES: &str = "files";
 /// #81: 更新日のローカル日付ごとにまとめるタイムライン。
 pub const VIEW_MODE_TIMELINE: &str = "timeline";
+/// #59: お気に入りの管理画面（フォルダツリー＋一覧）。
+pub const VIEW_MODE_FAVORITES: &str = "favorites";
 
 /// #22: シールド解除の長押し時間（ミリ秒）。
 pub const SHIELD_HOLD_MS: [u32; 3] = [500, 1_000, 2_000];
@@ -143,7 +145,10 @@ impl Default for AppConfig {
 impl AppConfig {
     /// 未知の値を既定値に寄せる（古い設定を読んだとき用）。
     pub fn normalized(mut self) -> Self {
-        if self.view_mode != VIEW_MODE_FILES && self.view_mode != VIEW_MODE_TIMELINE {
+        if self.view_mode != VIEW_MODE_FILES
+            && self.view_mode != VIEW_MODE_TIMELINE
+            && self.view_mode != VIEW_MODE_FAVORITES
+        {
             self.view_mode = VIEW_MODE_WORKS.to_string();
         }
         self.shield_hotkey = self.shield_hotkey.trim().to_string();
@@ -410,6 +415,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&path).view_mode, VIEW_MODE_TIMELINE);
+    }
+
+    #[test]
+    fn favorites_view_mode_is_kept() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"view_mode":"favorites"}"#).unwrap();
+        assert_eq!(load(&path).view_mode, VIEW_MODE_FAVORITES);
+
+        save(
+            &path,
+            &AppConfig {
+                view_mode: VIEW_MODE_FAVORITES.to_string(),
+                ..AppConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(load(&path).view_mode, VIEW_MODE_FAVORITES);
     }
 
     #[test]

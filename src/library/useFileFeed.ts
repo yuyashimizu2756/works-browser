@@ -25,6 +25,10 @@ export type FileFeedQuery = {
   workId?: number | null
   /** #49: 所属作品がお気に入りのファイルだけ。 */
   favorite?: boolean
+  /** #59: お気に入りフォルダ 1 件に絞る（管理画面）。 */
+  favoriteFolderId?: number | null
+  /** #59: 未分類（フォルダ未指定）のお気に入りだけ。 */
+  favoriteUncategorized?: boolean
   /** #60: 生成情報（プロンプト・モデル等）の検索語。 */
   metaQuery?: string
 }
@@ -80,6 +84,8 @@ export function useFileFeed(options: {
     dir: query.dir,
     workId: query.workId,
     favorite: query.favorite ?? false,
+    favoriteFolderId: query.favoriteFolderId ?? null,
+    favoriteUncategorized: query.favoriteUncategorized ?? false,
     metaQuery: query.metaQuery ?? '',
   })
   filtersRef.current = {
@@ -90,6 +96,8 @@ export function useFileFeed(options: {
     dir: query.dir,
     workId: query.workId,
     favorite: query.favorite ?? false,
+    favoriteFolderId: query.favoriteFolderId ?? null,
+    favoriteUncategorized: query.favoriteUncategorized ?? false,
     metaQuery: query.metaQuery ?? '',
   }
 
@@ -119,6 +127,8 @@ export function useFileFeed(options: {
             rootId: filters.rootId ?? undefined,
             workId: filters.workId ?? undefined,
             favorite: filters.favorite || undefined,
+            favoriteFolderId: filters.favoriteFolderId ?? undefined,
+            favoriteUncategorized: filters.favoriteUncategorized || undefined,
             metaQuery: filters.metaQuery || undefined,
           })
           if (generationAtRequest !== generation.current) return
@@ -145,7 +155,7 @@ export function useFileFeed(options: {
     [source, pageSize],
   )
 
-  const filterKey = `${debouncedSearch}\u0000${query.kind}\u0000${query.rootId ?? ''}\u0000${query.sort}\u0000${query.dir ?? ''}\u0000${query.workId ?? ''}\u0000${query.favorite ? 'fav' : ''}\u0000${query.metaQuery ?? ''}`
+  const filterKey = `${debouncedSearch}\u0000${query.kind}\u0000${query.rootId ?? ''}\u0000${query.sort}\u0000${query.dir ?? ''}\u0000${query.workId ?? ''}\u0000${query.favorite ? 'fav' : ''}\u0000${query.favoriteFolderId ?? ''}\u0000${query.favoriteUncategorized ? 'uncat' : ''}\u0000${query.metaQuery ?? ''}`
 
   useEffect(() => {
     generation.current += 1

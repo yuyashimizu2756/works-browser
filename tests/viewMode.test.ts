@@ -18,10 +18,11 @@ describe('nextViewMode', () => {
 })
 
 describe('URL からの初期値（ベンチ / headless 用）', () => {
-  it('?mode= は works / files / timeline を受け付ける', () => {
+  it('?mode= は works / files / timeline / favorites を受け付ける', () => {
     expect(initialViewModeFromUrl('?mode=files')).toBe('files')
     expect(initialViewModeFromUrl('?mode=works')).toBe('works')
     expect(initialViewModeFromUrl('?mode=timeline')).toBe('timeline')
+    expect(initialViewModeFromUrl('?mode=favorites')).toBe('favorites')
     expect(initialViewModeFromUrl('?mode=other')).toBeNull()
     expect(initialViewModeFromUrl('')).toBeNull()
   })
@@ -48,8 +49,10 @@ describe('表示ラベル', () => {
     expect(VIEW_MODE_LABEL.works).toBe('作品')
     expect(VIEW_MODE_LABEL.files).toBe('ファイル')
     expect(VIEW_MODE_LABEL.timeline).toBe('タイムライン')
+    expect(VIEW_MODE_LABEL.favorites).toBe('お気に入り')
     expect(VIEW_MODE_SHORTCUT.works).toBe('Alt+1')
     expect(VIEW_MODE_SHORTCUT.files).toBe('Alt+2')
     expect(VIEW_MODE_SHORTCUT.timeline).toBe('Alt+3')
+    expect(VIEW_MODE_SHORTCUT.favorites).toBe('Alt+4')
   })
 })

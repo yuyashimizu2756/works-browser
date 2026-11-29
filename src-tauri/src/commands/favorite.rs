@@ -10,7 +10,7 @@
 use tauri::State;
 
 use crate::config;
-use crate::index::db::{self, FavoriteFolder};
+use crate::index::db::{self, FavoriteCounts, FavoriteFolder};
 use crate::AppState;
 
 use super::open;
@@ -20,6 +20,13 @@ use super::open;
 pub fn list_favorite_folders(state: State<'_, AppState>) -> Result<Vec<FavoriteFolder>, String> {
     let conn = open(&state)?;
     db::list_favorite_folders(&conn).map_err(|error| error.to_string())
+}
+
+/// #59: 「すべて」「未分類」の件数（管理画面のツリー見出し）。
+#[tauri::command]
+pub fn favorite_file_counts(state: State<'_, AppState>) -> Result<FavoriteCounts, String> {
+    let conn = open(&state)?;
+    db::favorite_file_counts(&conn).map_err(|error| error.to_string())
 }
 
 /// フォルダを作る。同じ親に同名があるとエラー（UI はトーストで知らせる）。
@@ -42,6 +49,20 @@ pub fn rename_favorite_folder(
 ) -> Result<FavoriteFolder, String> {
     let conn = open(&state)?;
     db::rename_favorite_folder(&conn, id, &name).map_err(|error| error.to_string())
+}
+
+/// #59: フォルダを別の親へ移す（D&D）。`index` は移動先の兄弟の中での位置。
+///
+/// 自分自身の子孫へは移せない。移動先に同名があればエラー。
+#[tauri::command]
+pub fn move_favorite_folder(
+    state: State<'_, AppState>,
+    id: i64,
+    parent_id: Option<i64>,
+    index: Option<i64>,
+) -> Result<FavoriteFolder, String> {
+    let conn = open(&state)?;
+    db::move_favorite_folder(&conn, id, parent_id, index).map_err(|error| error.to_string())
 }
 
 /// フォルダを消す。**中身は未分類へ移し、ファイルは消さない。**

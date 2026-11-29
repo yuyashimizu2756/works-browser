@@ -7,17 +7,19 @@ import type { ShieldAppearance } from '../library/shield/settings'
  * - `works` … 作品カードのグリッド（既定）
  * - `files` … `files` を直接並べるファイルモード
  * - `timeline` … 作品を更新日のローカル日付でまとめるタイムライン（#81）
+ * - `favorites` … お気に入りの管理画面（フォルダツリー＋ファイル一覧、#59）
  *
  * サムネイル非表示はモードではなく独立トグルで、どのモードにも被さる
  * （`useThumbnailVisible`）。非表示中は作品 / ファイルモードはコンパクトなリストになり、
  * タイムラインはサムネイルを要求しないカード表示のままになる。
  */
-export type LibraryViewMode = 'works' | 'files' | 'timeline'
+export type LibraryViewMode = 'works' | 'files' | 'timeline' | 'favorites'
 
 export const VIEW_MODE_LABEL: Record<LibraryViewMode, string> = {
   works: '作品',
   files: 'ファイル',
   timeline: 'タイムライン',
+  favorites: 'お気に入り',
 }
 
 /**
@@ -31,6 +33,7 @@ export const VIEW_MODE_SHORTCUT: Record<LibraryViewMode, string> = {
   works: 'Alt+1',
   files: 'Alt+2',
   timeline: 'Alt+3',
+  favorites: 'Alt+4',
 }
 
 export const THUMBNAIL_SHORTCUT = 'Ctrl+Shift+H'
@@ -62,10 +65,17 @@ export function nextViewMode(mode: LibraryViewMode): LibraryViewMode {
   return 'works'
 }
 
-/** ベンチ用: `?mode=files` / `?mode=timeline` でそのモードから開く。 */
+/** ベンチ用: `?mode=files` / `?mode=timeline` / `?mode=favorites` でそのモードから開く。 */
 export function initialViewModeFromUrl(search = window.location.search): LibraryViewMode | null {
   const mode = new URLSearchParams(search).get('mode')
-  if (mode === 'works' || mode === 'files' || mode === 'timeline') return mode
+  if (
+    mode === 'works' ||
+    mode === 'files' ||
+    mode === 'timeline' ||
+    mode === 'favorites'
+  ) {
+    return mode
+  }
   return null
 }
 

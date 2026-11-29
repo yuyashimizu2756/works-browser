@@ -1,0 +1,1168 @@
+/**
+ * #59: お気に入りの管理画面（フォルダツリー＋一覧）。
+ *
+ * ブラウザのブックマークマネージャー相当。左に「すべて」「未分類」とフォルダの
+ * ツリー、右に既存の `FileGrid` を置く。フォルダの作成・名前変更・削除、
+ * ファイル / フォルダのドラッグ&ドロップ、検索・種類・並び順に対応する。
+ *
+ * データ操作は #57 の `favoriteFolders`（作成・名前変更・削除）と
+ * `api.moveFavoriteFolder` / `api.setFileFavorite` を使う。実ファイルは触らない。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { DragEvent as ReactDragEvent, ReactNode, RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderPlus,
+  Inbox,
+  Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Plus,
+  Star,
+  Trash2,
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { ToastMessage, pushToast } from '@/components/ToastStack'
+import type { FavoriteFolder, FileKindFilter, FileSortKey, FileSummary, RootInfo } from '../api'
+import { api } from '../api'
+import { favoriteFolderName, favoriteToastMessage } from '../lib/favorite'
+import type { FavoriteFolderNode } from '../lib/favorite'
+import {
+  favoriteDropPosition,
+  favoriteFolderDrop,
+  favoriteFolderRemovedCount,
+  favoriteFolderSubtreeIds,
+  favoriteScopeKey,
+  favoriteScopeLabel,
+  favoriteScopeQuery,
+  favoriteTreeRows,
+  nextFavoriteFolderName,
+} from '../lib/favorites'
+import type { FavoriteDropPosition, FavoriteScope } from '../lib/favorites'
+import { describeError, formatBytes, formatCount } from '../lib/format'
+import { selectWorks } from '../lib/selection'
+import type { SelectModifiers } from '../lib/selection'
+import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
+import type { LibraryViewMode } from '../lib/viewMode'
+import { FileGrid } from './FileGrid'
+import {
+  createFavoriteFolder,
+  deleteFavoriteFolder,
+  ensureFavoriteFolders,
+  favoriteFoldersState,
+  refreshFavoriteFolders,
+  renameFavoriteFolder,
+  saveFileFavorite,
+  useFavoriteFolders,
+} from './favoriteFolders'
+import { benchFavoriteCounts, createBenchFavoriteFolders } from './bench'
+import type { SortDir } from './sortPrefs'
+import { useThumbnailVisibility } from './thumbnailVisibility'
+import type { ActiveFilterChip } from './Toolbar'
+import {
+  FilterChipBar,
+  FilterChoice,
+  FilterMenu,
+  FilterSection,
+  SortMenu,
+  ThumbnailToggle,
+  ToolbarCount,
+  ToolbarSearch,
+  ToolbarShell,
+  ViewModeSegment,
+} from './Toolbar'
+import type { FilePageSource } from './useFileFeed'
+import { useFileFeed } from './useFileFeed'
+
+const FILE_DRAG_TYPE = 'application/x-works-favorite-files'
+const FOLDER_DRAG_TYPE = 'application/x-works-favorite-folder'
+
+type FolderMenu = { id: number; x: number; y: number }
+
+type Props = {
+  roots: RootInfo[]
+  rootAccents: Map<number, string>
+  source?: FilePageSource
+  refreshToken: number
+  thumbnailsVisible: boolean
+  onToggleThumbnails: () => void
+  bench: boolean
+  benchCount: number
+  searchRef: RefObject<HTMLInputElement | null>
+  initialSearch?: string
+  viewMode: LibraryViewMode
+  onViewModeChange: (mode: LibraryViewMode) => void
+  onOpenFile: (file: FileSummary) => void
+  onOpenRoots: () => void
+  selectionResetToken?: number
+  onCompareSelected?: (files: FileSummary[]) => void
+  /** ★が変わったら作品カードの「★ N」を読み直す（#51）。 */
+  onFileFavoriteChanged?: () => void
+  restoreScrollTop?: number
+}
+
+function toast(message: string) {
+  pushToast({
+    key: 'favorites-toast',
+    content: <ToastMessage message={message} />,
+    duration: 2800,
+  })
+}
+
+/** 右クリックメニュー（フォルダ）。画面外へはみ出さない位置に出す。 */
+function FolderContextMenu({
+  folder,
+  x,
+  y,
+  busy,
+  onRename,
+  onNewFolder,
+  onDelete,
+  onClose,
+}: {
+  folder: FavoriteFolder
+  x: number
+  y: number
+  busy: boolean
+  onRename: () => void
+  onNewFolder: () => void
+  onDelete: () => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const width = 190
+  const height = 132
+  const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
+  const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (ref.current?.contains(event.target as Node)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [onClose])
+
+  const item =
+    'flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)] focus-visible:outline-none disabled:opacity-40'
+
+  return createPortal(
+    <div
+      ref={ref}
+      role="menu"
+      aria-label={`「${folder.name}」の操作`}
+      data-favorite-folder-menu
+      style={{ left, top }}
+      className="fixed z-[130] w-[190px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+    >
+      <button type="button" role="menuitem" className={item} disabled={busy} onClick={onRename}>
+        <Pencil className="size-3.5 flex-none" aria-hidden="true" />
+        名前を変更
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className={item}
+        disabled={busy}
+        onClick={onNewFolder}
+      >
+        <FolderPlus className="size-3.5 flex-none" aria-hidden="true" />
+        新しいフォルダ
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className={`${item} text-[var(--danger)]`}
+        disabled={busy}
+        onClick={onDelete}
+      >
+        <Trash2 className="size-3.5 flex-none" aria-hidden="true" />
+        削除
+      </button>
+    </div>,
+    document.body,
+  )
+}
+
+export function FavoritesView({
+  roots,
+  rootAccents,
+  source,
+  refreshToken,
+  thumbnailsVisible,
+  onToggleThumbnails,
+  bench,
+  benchCount,
+  searchRef,
+  initialSearch,
+  viewMode,
+  onViewModeChange,
+  onOpenFile,
+  onOpenRoots,
+  selectionResetToken = 0,
+  onCompareSelected,
+  onFileFavoriteChanged,
+  restoreScrollTop,
+}: Props) {
+  const store = useFavoriteFolders()
+  const benchFolders = useMemo(
+    () => (bench ? createBenchFavoriteFolders(benchCount) : []),
+    [bench, benchCount],
+  )
+  const folders: FavoriteFolder[] = bench ? benchFolders : store.folders
+  const nodes = folders as unknown as FavoriteFolderNode[]
+
+  const [scope, setScope] = useState<FavoriteScope>('all')
+  const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => new Set())
+  const [treeOpen, setTreeOpen] = useState(true)
+  const [search, setSearch] = useState(initialSearch ?? '')
+  const [kind, setKind] = useState<FileKindFilter>('all')
+  const [sort, setSort] = useState<FileSortKey>('mtime')
+  const [dir, setDir] = useState<SortDir>('desc')
+  const [counts, setCounts] = useState({ all: 0, uncategorized: 0 })
+  const [busy, setBusy] = useState(false)
+  const [renamingId, setRenamingId] = useState<number | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [menu, setMenu] = useState<FolderMenu | null>(null)
+  const [draggingFiles, setDraggingFiles] = useState<FileSummary[]>([])
+  const [dropTarget, setDropTarget] = useState<{
+    id: number | null | 'root'
+    position: FavoriteDropPosition
+  } | null>(null)
+
+  useEffect(() => {
+    if (bench) return
+    void ensureFavoriteFolders()
+  }, [bench])
+
+  const reloadCounts = useCallback(async () => {
+    if (bench) {
+      setCounts(benchFavoriteCounts(benchCount))
+      return
+    }
+    try {
+      setCounts(await api.favoriteFileCounts())
+    } catch {
+      // ブラウザ単体（Tauri なし）では 0 のまま。ツリーは動く。
+    }
+  }, [bench, benchCount])
+
+  useEffect(() => {
+    void reloadCounts()
+  }, [reloadCounts, refreshToken, store.folders])
+
+  const reloadFoldersAndCounts = useCallback(async () => {
+    if (!bench) await refreshFavoriteFolders()
+    await reloadCounts()
+  }, [bench, reloadCounts])
+
+  const scopeQuery = favoriteScopeQuery(scope)
+  const feed = useFileFeed({
+    query: {
+      search,
+      kind,
+      rootId: null,
+      sort,
+      dir,
+      favorite: true,
+      favoriteFolderId: scopeQuery.favoriteFolderId,
+      favoriteUncategorized: scopeQuery.favoriteUncategorized,
+    },
+    source,
+    refreshToken,
+  })
+
+  // 選択中のフォルダが消えたら「すべて」へ戻す
+  useEffect(() => {
+    if (typeof scope !== 'number') return
+    if (folders.some((folder) => folder.id === scope)) return
+    setScope('all')
+  }, [folders, scope])
+
+  const [selection, setSelection] = useState<Map<number, FileSummary>>(new Map())
+  const anchorRef = useRef<number | null>(null)
+  const selectedIds = useMemo(() => new Set(selection.keys()), [selection])
+  const selectedFiles = useMemo(() => [...selection.values()], [selection])
+  const selectedBytes = useMemo(
+    () => selectedFiles.reduce((total, file) => total + file.bytes, 0),
+    [selectedFiles],
+  )
+  const clearSelection = useCallback(() => {
+    setSelection(new Map())
+    anchorRef.current = null
+  }, [])
+
+  useEffect(() => {
+    if (selectionResetToken > 0) clearSelection()
+  }, [selectionResetToken, clearSelection])
+
+  const handleToggle = useCallback(
+    (file: FileSummary, modifiers: SelectModifiers) => {
+      const next = selectWorks(selection, file, modifiers, feed.files, anchorRef.current)
+      setSelection(next.selection)
+      anchorRef.current = next.anchorId
+    },
+    [feed.files, selection],
+  )
+
+  /** 星を外す / 付ける（この画面ではほぼ「外す」）。一覧と件数を読み直す。 */
+  const handleToggleFavorite = useCallback(
+    async (file: FileSummary, next: boolean, folderId: number | null) => {
+      if (bench) {
+        toast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        await saveFileFavorite(file.id, next, folderId)
+        feed.updateFile(file.id, {
+          favorite: next,
+          favorite_folder_id: next ? folderId : null,
+        })
+        onFileFavoriteChanged?.()
+        toast(
+          favoriteToastMessage({
+            wasFavorite: file.favorite,
+            next,
+            folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
+          }),
+        )
+        if (!next) feed.retry()
+        await reloadFoldersAndCounts()
+      } catch (cause) {
+        toast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [bench, feed, onFileFavoriteChanged, reloadFoldersAndCounts],
+  )
+
+  /** 選択したファイルをお気に入りから外す（ファイルは消さない）。 */
+  const removeSelected = useCallback(async () => {
+    if (selectedFiles.length === 0) return
+    if (bench) {
+      toast('ベンチモードでは保存されません')
+      return
+    }
+    const ok = window.confirm(
+      `${selectedFiles.length} 件をお気に入りから外しますか？\n（ファイルは削除されません）`,
+    )
+    if (!ok) return
+    setBusy(true)
+    try {
+      await Promise.all(selectedFiles.map((file) => api.setFileFavorite(file.id, false)))
+      clearSelection()
+      feed.retry()
+      onFileFavoriteChanged?.()
+      await reloadFoldersAndCounts()
+      toast(`${formatCount(selectedFiles.length)} 件をお気に入りから外しました`)
+    } catch (cause) {
+      toast(`お気に入りを外せませんでした: ${describeError(cause)}`)
+    } finally {
+      setBusy(false)
+    }
+  }, [
+    bench,
+    clearSelection,
+    feed,
+    onFileFavoriteChanged,
+    reloadFoldersAndCounts,
+    selectedFiles,
+  ])
+
+  // Delete / Esc / Ctrl+A（入力中とダイアログ表示中は奪わない）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable)
+      ) {
+        return
+      }
+      if (document.querySelector('[role="dialog"]')) return
+      if (event.key === 'Delete' && selection.size > 0) {
+        event.preventDefault()
+        void removeSelected()
+        return
+      }
+      if (event.key === 'Escape') {
+        clearSelection()
+        return
+      }
+      if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        const all = new Map(feed.files.map((file) => [file.id, file]))
+        setSelection(all)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [clearSelection, feed.files, removeSelected, selection.size])
+
+  // -------------------------------------------------------------------------
+  // フォルダ操作
+  // -------------------------------------------------------------------------
+
+  const createFolder = useCallback(
+    async (parentId: number | null) => {
+      if (bench) {
+        toast('ベンチモードでは保存できません')
+        return
+      }
+      if (busy) return
+      setBusy(true)
+      try {
+        const name = nextFavoriteFolderName(nodes, parentId)
+        const folder = await createFavoriteFolder(name, parentId)
+        if (parentId !== null) {
+          setCollapsed((current) => {
+            const next = new Set(current)
+            next.delete(parentId)
+            return next
+          })
+        }
+        setScope(folder.id)
+        setRenamingId(folder.id)
+        setRenameValue(folder.name)
+        setMenu(null)
+        await reloadCounts()
+      } catch (cause) {
+        toast(`フォルダを作成できませんでした: ${describeError(cause)}`)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [bench, busy, nodes, reloadCounts],
+  )
+
+  const commitRename = useCallback(
+    async (folder: FavoriteFolder) => {
+      const name = renameValue.trim()
+      setRenamingId(null)
+      if (name === '' || name === folder.name) return
+      if (bench) {
+        toast('ベンチモードでは保存できません')
+        return
+      }
+      try {
+        await renameFavoriteFolder(folder.id, name)
+        toast(`フォルダ名を「${name}」に変更しました`)
+      } catch (cause) {
+        toast(`名前を変更できませんでした: ${describeError(cause)}`)
+      }
+    },
+    [bench, renameValue],
+  )
+
+  const removeFolder = useCallback(
+    async (folder: FavoriteFolder) => {
+      if (bench) {
+        toast('ベンチモードでは保存できません')
+        return
+      }
+      const removedCount = favoriteFolderRemovedCount(nodes, folder.id)
+      const ok = window.confirm(
+        `「${folder.name}」を削除しますか？\n` +
+          `中の ${removedCount} 件は未分類に移動します（ファイルは削除されません）。`,
+      )
+      if (!ok) return
+      setBusy(true)
+      try {
+        const deleted = new Set(favoriteFolderSubtreeIds(nodes, folder.id))
+        await deleteFavoriteFolder(folder.id)
+        if (typeof scope === 'number' && deleted.has(scope)) setScope('all')
+        setMenu(null)
+        await reloadCounts()
+        feed.retry()
+        toast(`「${folder.name}」を削除しました（中の ${removedCount} 件は未分類）`)
+      } catch (cause) {
+        toast(`フォルダを削除できませんでした: ${describeError(cause)}`)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [bench, feed, nodes, reloadCounts, scope],
+  )
+
+  const moveFolder = useCallback(
+    async (draggedId: number, parentId: number | null, index: number) => {
+      if (bench) {
+        toast('ベンチモードでは保存できません')
+        return
+      }
+      if (busy) return
+      setBusy(true)
+      try {
+        const folder = await api.moveFavoriteFolder(draggedId, parentId, index)
+        await refreshFavoriteFolders()
+        if (parentId !== null) {
+          setCollapsed((current) => {
+            const next = new Set(current)
+            next.delete(parentId)
+            return next
+          })
+        }
+        toast(
+          parentId === null
+            ? `「${folder.name}」を最上位へ移動しました`
+            : `「${folder.name}」を「${favoriteFolderName(nodes, parentId) ?? 'フォルダ'}」へ移動しました`,
+        )
+      } catch (cause) {
+        toast(`フォルダを移動できませんでした: ${describeError(cause)}`)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [bench, busy, nodes],
+  )
+
+  const moveFiles = useCallback(
+    async (files: FileSummary[], folderId: number | null) => {
+      if (bench) {
+        toast('ベンチモードでは保存できません')
+        return
+      }
+      if (files.length === 0 || busy) return
+      setBusy(true)
+      try {
+        await Promise.all(
+          files.map((file) => saveFileFavorite(file.id, true, folderId)),
+        )
+        clearSelection()
+        feed.retry()
+        onFileFavoriteChanged?.()
+        await reloadFoldersAndCounts()
+        const label = folderId === null ? '未分類' : (favoriteFolderName(nodes, folderId) ?? 'フォルダ')
+        toast(
+          files.length === 1
+            ? `「${files[0].name}」を「${label}」へ移動しました`
+            : `${formatCount(files.length)} 件を「${label}」へ移動しました`,
+        )
+      } catch (cause) {
+        toast(`移動できませんでした: ${describeError(cause)}`)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [bench, busy, clearSelection, feed, nodes, onFileFavoriteChanged, reloadFoldersAndCounts],
+  )
+
+  // -------------------------------------------------------------------------
+  // ドラッグ&ドロップ
+  // -------------------------------------------------------------------------
+
+  const handleFileDragStart = useCallback(
+    (file: FileSummary, event: ReactDragEvent<HTMLElement>) => {
+      const files = selection.has(file.id) ? selectedFiles : [file]
+      setDraggingFiles(files)
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData(FILE_DRAG_TYPE, JSON.stringify(files.map((item) => item.id)))
+      event.dataTransfer.setData('text/plain', files.map((item) => item.name).join('\n'))
+    },
+    [selectedFiles, selection],
+  )
+
+  const handleFolderDragStart = useCallback(
+    (folder: FavoriteFolder, event: ReactDragEvent<HTMLElement>) => {
+      setDraggingFiles([])
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData(FOLDER_DRAG_TYPE, String(folder.id))
+      event.dataTransfer.setData('text/plain', folder.name)
+    },
+    [],
+  )
+
+  const clearDrag = useCallback(() => {
+    setDraggingFiles([])
+    setDropTarget(null)
+  }, [])
+
+  const handleDropOnFolder = useCallback(
+    (event: ReactDragEvent<HTMLElement>, target: number | null | 'root') => {
+      event.preventDefault()
+      event.stopPropagation()
+      const position = dropTarget?.position ?? 'inside'
+      setDropTarget(null)
+      const rawFiles = event.dataTransfer.getData(FILE_DRAG_TYPE)
+      if (rawFiles) {
+        // 「すべて」はフォルダではないので、ファイルは動かさない
+        if (target === 'root') return
+        const ids = new Set<number>(JSON.parse(rawFiles) as number[])
+        const files = draggingFiles.length > 0
+          ? draggingFiles
+          : feed.files.filter((file) => ids.has(file.id))
+        void moveFiles(files, target)
+        return
+      }
+      const rawFolder = event.dataTransfer.getData(FOLDER_DRAG_TYPE)
+      if (!rawFolder) return
+      if (target === null) {
+        toast('フォルダは未分類へは移動できません')
+        return
+      }
+      const draggedId = Number(rawFolder)
+      if (target === 'root') {
+        // 「すべて」へ落としたら最上位の末尾へ
+        const drop = favoriteFolderDrop({
+          folders: nodes,
+          draggedId,
+          targetId: null,
+          position: 'inside',
+        })
+        void moveFolder(draggedId, drop.parentId, drop.index)
+        return
+      }
+      const drop = favoriteFolderDrop({
+        folders: nodes,
+        draggedId,
+        targetId: target,
+        position,
+      })
+      if (!drop.valid) {
+        toast(drop.reason ?? '移動できません')
+        return
+      }
+      void moveFolder(draggedId, drop.parentId, drop.index)
+    },
+    [draggingFiles, dropTarget, feed.files, moveFiles, moveFolder, nodes],
+  )
+
+  const handleDragOver = useCallback(
+    (event: ReactDragEvent<HTMLElement>, target: number | null | 'root') => {
+      const types = Array.from(event.dataTransfer.types)
+      const hasFile = types.includes(FILE_DRAG_TYPE)
+      const hasFolder = types.includes(FOLDER_DRAG_TYPE)
+      if (!hasFile && !hasFolder) return
+      if (hasFile && !hasFolder && target === 'root') return
+      if (hasFolder && target === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer.dropEffect = 'move'
+      if (hasFolder && typeof target === 'number') {
+        setDropTarget({
+          id: target,
+          position: favoriteDropPosition(event, event.currentTarget),
+        })
+      } else {
+        setDropTarget({ id: target, position: 'inside' })
+      }
+    },
+    [],
+  )
+
+  // -------------------------------------------------------------------------
+  // 表示
+  // -------------------------------------------------------------------------
+
+  const rows = useMemo(() => favoriteTreeRows(nodes, collapsed), [nodes, collapsed])
+  const hasFilters = search.trim() !== '' || kind !== 'all'
+  const resetFilters = () => {
+    setSearch('')
+    setKind('all')
+  }
+  const activeChips: ActiveFilterChip[] = []
+  if (kind !== 'all') {
+    activeChips.push({
+      key: 'kind',
+      label: FILE_KIND_FILTERS.find((option) => option.key === kind)?.label ?? '種類',
+      onRemove: () => setKind('all'),
+    })
+  }
+
+  const scopeLabel = favoriteScopeLabel(scope, folders)
+
+  const empty: ReactNode = hasFilters ? (
+    <div className="flex max-w-[420px] flex-col items-center gap-2.5 text-center">
+      <p className="text-base font-semibold">条件に一致するお気に入りがありません</p>
+      <p className="m-0 text-xs text-muted-foreground">
+        検索語や種類の絞り込みを変えてみてください。
+      </p>
+      <Button variant="outline" size="sm" onClick={resetFilters}>
+        条件をクリア
+      </Button>
+    </div>
+  ) : counts.all === 0 ? (
+    <div className="flex max-w-[420px] flex-col items-center gap-2.5 text-center">
+      <Star className="size-8 text-[var(--highlight)]" aria-hidden="true" />
+      <p className="text-base font-semibold">お気に入りはまだありません</p>
+      <p className="m-0 text-xs text-muted-foreground">
+        ファイル一覧や作品詳細の★を押すと、ここに集まります。
+      </p>
+      <Button variant="outline" size="sm" onClick={() => onViewModeChange('files')}>
+        ファイル一覧を見る
+      </Button>
+    </div>
+  ) : scope !== 'all' ? (
+    <div className="flex max-w-[420px] flex-col items-center gap-2.5 text-center">
+      <Folder className="size-8 text-[var(--text-tertiary)]" aria-hidden="true" />
+      <p className="text-base font-semibold">「{scopeLabel}」は空です</p>
+      <p className="m-0 text-xs text-muted-foreground">
+        お気に入りのファイルをこのフォルダへドラッグするか、★の右クリックから保存先を選べます。
+      </p>
+    </div>
+  ) : (
+    <div className="flex max-w-[420px] flex-col items-center gap-2.5 text-center">
+      <Folder className="size-8 text-[var(--text-tertiary)]" aria-hidden="true" />
+      <p className="text-base font-semibold">お気に入りを表示できません</p>
+      <p className="m-0 text-xs text-muted-foreground">
+        走査ルートが無効になっていないか確認してください。
+      </p>
+      <Button size="sm" onClick={onOpenRoots}>
+        走査ルートを開く
+      </Button>
+    </div>
+  )
+
+  const rootLabels = new Map(roots.map(({ root }) => [root.id, root.label]))
+  const thumbnailVisibility = useThumbnailVisibility()
+  const thumbnailInheritedFrom =
+    thumbnailVisibility?.inheritedFrom({ kind: 'global' }) ?? null
+
+  const gridProps = {
+    files: feed.files,
+    total: feed.total,
+    hasMore: feed.hasMore,
+    loading: feed.status === 'loading',
+    firstPageMs: feed.firstPageMs,
+    onLoadMore: feed.loadMore,
+    onOpen: onOpenFile,
+    onToggle: handleToggle,
+    onToggleFavorite: handleToggleFavorite,
+    selectedIds,
+    rootLabels,
+    rootAccents,
+    thumbnailVisible: thumbnailsVisible,
+    resetKey: `${favoriteScopeKey(scope)}\u0000${search.trim()}\u0000${kind}\u0000${sort}\u0000${dir}`,
+    restoreScrollTop,
+    bench,
+    empty,
+    onThumbRetried: feed.retry,
+    onFileDragStart: handleFileDragStart,
+  }
+
+  const toggleCollapsed = (id: number) => {
+    setCollapsed((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const selectScope = (next: FavoriteScope) => {
+    setScope(next)
+    clearSelection()
+    setMenu(null)
+  }
+
+  const folderRow = (folder: FavoriteFolder) => {
+    const active = scope === folder.id
+    const renaming = renamingId === folder.id
+    const drop = dropTarget?.id === folder.id ? dropTarget.position : null
+    const children = nodes.some((row) => row.parent_id === folder.id)
+    return (
+      <div
+        key={folder.id}
+        role="treeitem"
+        aria-level={1}
+        aria-selected={active}
+        aria-expanded={children ? !collapsed.has(folder.id) : undefined}
+        data-favorite-folder-row={folder.id}
+        data-drop-position={drop ?? undefined}
+        draggable={!renaming && !bench}
+        onDragStart={(event) => handleFolderDragStart(folder, event)}
+        onDragEnd={clearDrag}
+        onDragOver={(event) => handleDragOver(event, folder.id)}
+        onDrop={(event) => handleDropOnFolder(event, folder.id)}
+        tabIndex={0}
+        onClick={() => selectScope(folder.id)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            selectScope(folder.id)
+          } else if (event.key === 'ArrowRight' && children) {
+            event.preventDefault()
+            if (collapsed.has(folder.id)) toggleCollapsed(folder.id)
+          } else if (event.key === 'ArrowLeft') {
+            event.preventDefault()
+            if (children && !collapsed.has(folder.id)) toggleCollapsed(folder.id)
+            else if (folder.parent_id !== null) selectScope(folder.parent_id)
+          }
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          setMenu({ id: folder.id, x: event.clientX, y: event.clientY })
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault()
+            const rect = event.currentTarget.getBoundingClientRect()
+            setMenu({ id: folder.id, x: rect.left, y: rect.bottom })
+          }
+        }}
+        style={{ paddingLeft: `${8 + Math.min(rows.find((row) => row.id === folder.id)?.depth ?? 0, 8) * 14}px` }}
+        className={[
+          'group flex min-h-8 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] py-1 pr-2 text-[13px] transition-colors',
+          active
+            ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+          drop === 'inside' ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
+          drop === 'before' ? 'shadow-[inset_0_2px_0_var(--brand)]' : '',
+          drop === 'after' ? 'shadow-[inset_0_-2px_0_var(--brand)]' : '',
+        ].join(' ')}
+      >
+        {children ? (
+          <button
+            type="button"
+            aria-label={collapsed.has(folder.id) ? `${folder.name} を開く` : `${folder.name} を閉じる`}
+            onClick={(event) => {
+              event.stopPropagation()
+              toggleCollapsed(folder.id)
+            }}
+            className="flex size-4 flex-none items-center justify-center rounded text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+          >
+            {collapsed.has(folder.id) ? (
+              <ChevronRight className="size-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+            )}
+          </button>
+        ) : (
+          <span className="size-4 flex-none" aria-hidden="true" />
+        )}
+        <Folder className="size-3.5 flex-none" aria-hidden="true" />
+        {renaming ? (
+          <Input
+            autoFocus
+            value={renameValue}
+            maxLength={60}
+            aria-label="フォルダ名"
+            className="h-6 min-w-0 flex-1 text-xs"
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => setRenameValue(event.target.value)}
+            onBlur={() => void commitRename(folder)}
+            onKeyDown={(event) => {
+              event.stopPropagation()
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void commitRename(folder)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                setRenamingId(null)
+              }
+            }}
+          />
+        ) : (
+          <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+        )}
+        {!renaming && folder.count > 0 && (
+          <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
+            {folder.count}
+          </span>
+        )}
+      </div>
+    )
+  }
+
+  const selectedFolder = menu ? folders.find((folder) => folder.id === menu.id) : null
+
+  return (
+    <div className="flex min-h-0 flex-1" data-favorites-view>
+      {treeOpen ? (
+        <aside
+          aria-label="お気に入りのフォルダ"
+          className="flex w-[248px] flex-none flex-col border-r border-[var(--line)] bg-[var(--surface)]"
+        >
+          <div className="flex items-center gap-1 border-b border-[var(--line)] px-2 py-2">
+            <p className="m-0 min-w-0 flex-1 truncate text-xs font-semibold tracking-[0.04em] text-[var(--text-secondary)]">
+              フォルダ
+            </p>
+            <button
+              type="button"
+              aria-label="新しいフォルダ"
+              title="新しいフォルダ"
+              disabled={busy}
+              onClick={() => void createFolder(typeof scope === 'number' ? scope : null)}
+              className="flex size-7 items-center justify-center rounded-[var(--radius-control)] text-[var(--text-secondary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <Plus className="size-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="フォルダツリーを閉じる"
+              title="フォルダツリーを閉じる"
+              onClick={() => setTreeOpen(false)}
+              className="flex size-7 items-center justify-center rounded-[var(--radius-control)] text-[var(--text-secondary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)]"
+            >
+              <PanelLeftClose className="size-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div
+            role="tree"
+            aria-label="お気に入りのフォルダツリー"
+            className="min-h-0 flex-1 overflow-y-auto p-1.5"
+            onDragOver={(event) => handleDragOver(event, 'root')}
+            onDrop={(event) => handleDropOnFolder(event, 'root')}
+            onDragLeave={() => setDropTarget(null)}
+          >
+            <button
+              type="button"
+              data-favorite-scope="all"
+              aria-pressed={scope === 'all'}
+              onClick={() => selectScope('all')}
+              onDragOver={(event) => handleDragOver(event, 'root')}
+              onDrop={(event) => handleDropOnFolder(event, 'root')}
+              className={[
+                'flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 text-left text-[13px] transition-colors',
+                scope === 'all'
+                  ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+                dropTarget?.id === 'root' ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
+              ].join(' ')}
+            >
+              <Star className="size-3.5 flex-none text-[var(--highlight)]" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">すべて</span>
+              <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
+                {counts.all}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-favorite-scope="uncategorized"
+              aria-pressed={scope === 'uncategorized'}
+              onClick={() => selectScope('uncategorized')}
+              onDragOver={(event) => {
+                if (Array.from(event.dataTransfer.types).includes(FILE_DRAG_TYPE)) {
+                  handleDragOver(event, null)
+                }
+              }}
+              onDrop={(event) => handleDropOnFolder(event, null)}
+              className={[
+                'mt-0.5 flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 text-left text-[13px] transition-colors',
+                scope === 'uncategorized'
+                  ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+                dropTarget?.id === null ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
+              ].join(' ')}
+            >
+              <Inbox className="size-3.5 flex-none" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">未分類</span>
+              <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
+                {counts.uncategorized}
+              </span>
+            </button>
+
+            <div className="my-1.5 border-t border-[var(--line)]" />
+
+            {rows.map((row) => {
+              const folder = folders.find((item) => item.id === row.id)
+              return folder ? folderRow(folder) : null
+            })}
+
+            {folders.length === 0 ? (
+              <div className="mx-1 mt-2 rounded-[var(--radius-control)] border border-dashed border-[var(--line)] p-2.5 text-xs text-[var(--text-secondary)]">
+                <p className="m-0 mb-2 font-medium text-[var(--text-primary)]">
+                  フォルダはまだありません
+                </p>
+                <p className="m-0 mb-2 leading-relaxed">
+                  「新しいフォルダ」で作れます。ドラッグ&ドロップで整理できます。
+                </p>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void createFolder(null)}
+                >
+                  <FolderPlus aria-hidden="true" />
+                  新しいフォルダ
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </aside>
+      ) : (
+        <div className="flex w-10 flex-none flex-col items-center border-r border-[var(--line)] bg-[var(--surface)] py-2">
+          <button
+            type="button"
+            aria-label="フォルダツリーを開く"
+            title="フォルダツリーを開く"
+            onClick={() => setTreeOpen(true)}
+            className="flex size-7 items-center justify-center rounded-[var(--radius-control)] text-[var(--text-secondary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)]"
+          >
+            <PanelLeftOpen className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <section className="flex min-h-0 flex-1 flex-col" aria-label="お気に入り一覧">
+        {selection.size > 0 && (
+          <div
+            className="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--line)] bg-[var(--surface)] px-4 py-2 lg:px-6"
+            role="region"
+            aria-label="選択中のお気に入り"
+          >
+            <Badge
+              variant="secondary"
+              className="border border-[color-mix(in_srgb,var(--brand)_40%,transparent)] bg-[color-mix(in_srgb,var(--brand)_12%,transparent)] text-[var(--brand)] tabular-nums"
+            >
+              {formatCount(selection.size)} 件選択
+            </Badge>
+            <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+              {formatBytes(selectedBytes)}
+            </span>
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <Button variant="ghost" size="xs" onClick={clearSelection}>
+                選択解除
+              </Button>
+              {onCompareSelected && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => onCompareSelected(selectedFiles)}
+                  disabled={selectedFiles.length < 2 || selectedFiles.length > 4}
+                  title="選択した 2〜4 件を並べて比較（#71）"
+                >
+                  比較
+                </Button>
+              )}
+              <Button
+                variant="destructive"
+                size="xs"
+                disabled={busy}
+                onClick={() => void removeSelected()}
+                title="お気に入りから外す（ファイルは削除しません）"
+              >
+                お気に入りから外す
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <ToolbarShell
+          label="お気に入りのツールバー"
+          chips={<FilterChipBar chips={activeChips} onClear={resetFilters} />}
+        >
+          <ToolbarSearch
+            value={search}
+            onChange={setSearch}
+            inputRef={searchRef}
+            placeholder="お気に入りを検索"
+            ariaLabel="お気に入りを検索"
+            searching={feed.isSearching}
+            dataAttr={{ 'data-favorite-search': true }}
+          />
+
+          <FilterMenu count={kind === 'all' ? 0 : 1} onClear={resetFilters}>
+            {() => (
+              <FilterSection label="種類">
+                <div className="flex flex-wrap gap-1.5">
+                  {FILE_KIND_FILTERS.map((option) => (
+                    <FilterChoice
+                      key={option.key}
+                      active={option.key === kind}
+                      onClick={() => setKind(option.key)}
+                    >
+                      {option.label}
+                    </FilterChoice>
+                  ))}
+                </div>
+              </FilterSection>
+            )}
+          </FilterMenu>
+
+          <SortMenu
+            options={FILE_SORTS}
+            value={sort}
+            onChange={(key) => {
+              setSort(key)
+              setDir(key === 'name' ? 'asc' : 'desc')
+            }}
+            dir={dir}
+            onToggleDir={() => setDir((current) => (current === 'asc' ? 'desc' : 'asc'))}
+          />
+
+          <div className="ml-auto flex flex-none items-center gap-3">
+            <ToolbarCount total={feed.total} unit="ファイル" />
+            <ThumbnailToggle
+              visible={thumbnailsVisible}
+              onToggle={onToggleThumbnails}
+              scope="global"
+              inheritedFrom={thumbnailInheritedFrom}
+            />
+            <ViewModeSegment value={viewMode} onChange={onViewModeChange} />
+          </div>
+        </ToolbarShell>
+
+        {bench && (
+          <p
+            className="m-0 flex-none bg-[var(--surface)] px-4 py-1.5 text-xs text-[var(--warning)] lg:px-6"
+            role="note"
+          >
+            ベンチモード: 合成のお気に入り（Tauri 未接続）を表示しています。
+          </p>
+        )}
+
+        {busy && (
+          <p
+            className="m-0 flex flex-none items-center gap-1.5 bg-[var(--surface)] px-4 py-1 text-xs text-[var(--text-secondary)] lg:px-6"
+            role="status"
+          >
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            保存しています…
+          </p>
+        )}
+
+        {feed.status === 'error' ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 px-5 py-10 text-center">
+            <p className="text-base font-semibold">お気に入りを取得できませんでした</p>
+            <p className="m-0 text-xs text-muted-foreground">{feed.error}</p>
+            <Button size="sm" onClick={feed.retry}>
+              再試行
+            </Button>
+          </div>
+        ) : (
+          <FileGrid {...gridProps} />
+        )}
+      </section>
+
+      {menu && selectedFolder && (
+        <FolderContextMenu
+          folder={selectedFolder}
+          x={menu.x}
+          y={menu.y}
+          busy={busy}
+          onRename={() => {
+            setRenameValue(selectedFolder.name)
+            setRenamingId(selectedFolder.id)
+            setMenu(null)
+          }}
+          onNewFolder={() => void createFolder(selectedFolder.id)}
+          onDelete={() => void removeFolder(selectedFolder)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </div>
+  )
+}

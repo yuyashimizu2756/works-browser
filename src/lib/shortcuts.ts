@@ -143,7 +143,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     id: 'favorite-filter',
     group: 'list',
     keys: 'Shift+F',
-    description: 'お気に入りファイルの一覧を表示',
+    description: 'お気に入りの管理画面を開く',
     match: { key: ['f', 'F'], shift: true },
   },
   {
@@ -222,6 +222,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
       { alt: true, code: ['Digit3', 'Numpad3'] },
       { ctrl: true, shift: true, code: ['KeyT'] },
     ],
+  },
+  {
+    id: 'view-favorites',
+    group: 'list',
+    keys: 'Alt+4',
+    description: 'お気に入りの管理画面に切り替え（フォルダツリー＋一覧）',
+    match: { alt: true, code: ['Digit4', 'Numpad4'] },
   },
 
   // ---------------------------------------------------------------------------
@@ -587,6 +594,7 @@ export function resolveLibraryShortcut(event: KeyInput): LibraryShortcutIntent |
   if (matchesShortcut('view-works', event)) return { kind: 'view-mode', mode: 'works' }
   if (matchesShortcut('view-files', event)) return { kind: 'view-mode', mode: 'files' }
   if (matchesShortcut('view-timeline', event)) return { kind: 'view-mode', mode: 'timeline' }
+  if (matchesShortcut('view-favorites', event)) return { kind: 'view-mode', mode: 'favorites' }
   if (matchesShortcut('thumbnails', event)) return { kind: 'toggle-thumbnails' }
   // #49: Shift+F は一覧系のお気に入りフィルタだけ（F は従来どおり作品の★）。
   if (matchesShortcut('favorite-filter', event)) return { kind: 'toggle-favorite-filter' }
