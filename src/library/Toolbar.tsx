@@ -575,6 +575,8 @@ type ThumbnailToggleProps = Omit<
   inheritedFrom?: ThumbnailScopeParent | null
   /** 読み取り用の追加属性（詳細画面の `data-work-thumb-toggle` など）。 */
   dataAttr?: Record<string, string | true>
+  /** #70: ヘッダーの一括トグルなど、ツールチップ文言を差し替えたいとき。 */
+  titleText?: string
 }
 
 const THUMB_TOGGLE_BASE =
@@ -597,6 +599,7 @@ export function ThumbnailToggle({
   scopeName,
   inheritedFrom,
   dataAttr,
+  titleText,
   className,
   ...rest
 }: ThumbnailToggleProps) {
@@ -618,10 +621,11 @@ export function ThumbnailToggle({
         ? '上位の全体設定に従っています'
         : null
   const title =
-    scope === undefined
+    titleText ??
+    (scope === undefined
       ? `サムネイルの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`
       : `${scopeLabel}${scopeName ? `（${scopeName}）` : ''}のサムネイルの表示 / 非表示（${THUMBNAIL_SHORTCUT}）` +
-        (inheritNote ? `\n${inheritNote}` : '')
+        (inheritNote ? `\n${inheritNote}` : ''))
   return (
     <button
       {...rest}

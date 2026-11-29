@@ -12,6 +12,7 @@ import {
   resolveRootThumbnailVisible,
   resolveThumbnailVisible,
   thumbnailScopeInheritedFrom,
+  toggleAllThumbnailScopes,
   toggleThumbnailScope,
 } from '../src/lib/thumbnailScope'
 
@@ -104,5 +105,57 @@ describe('#41 サムネイル表示の階層スコープ', () => {
         toggleThumbnailScope(INITIAL_THUMBNAIL_SCOPE, { kind: 'root', rootId: 3 }),
       ),
     ).toBe(true)
+  })
+})
+
+describe('#70 ヘッダーの一括トグル', () => {
+  it('作品だけ表示中でも、押すと明示設定をクリアして全非表示になる', () => {
+    let state = toggleThumbnailScope(INITIAL_THUMBNAIL_SCOPE, {
+      kind: 'work',
+      workId: 10,
+      rootId: 1,
+    })
+    expect(hasAnyVisibleThumbnail(state)).toBe(true)
+
+    state = toggleAllThumbnailScopes(state)
+    expect(state).toEqual({ global: false, roots: {}, works: {} })
+    expect(resolveThumbnailVisible(state, 10, 1)).toBe(false)
+    expect(hasAnyVisibleThumbnail(state)).toBe(false)
+  })
+
+  it('全部非表示なら押すと全表示になる（反転の基準は hasAnyVisible）', () => {
+    const state = toggleAllThumbnailScopes({
+      global: false,
+      roots: { 1: false },
+      works: { 10: false },
+    })
+    expect(state).toEqual({ global: true, roots: {}, works: {} })
+    expect(resolveThumbnailVisible(state, 10, 1)).toBe(true)
+    expect(resolveThumbnailVisible(state, 20, 2)).toBe(true)
+  })
+
+  it('全体 ON でも個別 OFF が 1 つでもあれば「表示中」とみなして全非表示にする', () => {
+    const state = toggleAllThumbnailScopes({
+      global: true,
+      roots: {},
+      works: { 10: false },
+    })
+    expect(state).toEqual({ global: false, roots: {}, works: {} })
+    expect(resolveThumbnailVisible(state, 10, 1)).toBe(false)
+    expect(resolveThumbnailVisible(state, 11, 1)).toBe(false)
+  })
+
+  it('もう一度押すと全表示になり、クリアした明示設定は戻らない', () => {
+    let state = toggleAllThumbnailScopes({
+      global: false,
+      roots: { 1: true },
+      works: { 10: true, 11: false },
+    })
+    expect(state.global).toBe(false)
+
+    state = toggleAllThumbnailScopes(state)
+    expect(state).toEqual({ global: true, roots: {}, works: {} })
+    expect(resolveThumbnailVisible(state, 10, 1)).toBe(true)
+    expect(resolveThumbnailVisible(state, 11, 1)).toBe(true)
   })
 })
