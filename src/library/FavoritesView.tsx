@@ -21,6 +21,7 @@ import {
   FolderPlus,
   Inbox,
   Loader2,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -51,6 +52,7 @@ import { describeError, formatBytes, formatCount } from '../lib/format'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
 import { selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
+import { matchesShortcut } from '../lib/shortcuts'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
 import { FileGrid } from './FileGrid'
 import { FolderNameDialog } from './FolderNameDialog'
@@ -478,7 +480,24 @@ export function FavoritesView({
     selectedFiles,
   ])
 
-  // Delete / Esc / Ctrl+A（入力中とダイアログ表示中は奪わない）
+  /**
+   * #61: 名前変更もダイアログで行う（行内 input + onBlur は入力が失われやすかった）。
+   * #67: ダブルクリック / `F2` / 行の `⋯` からも呼ぶ。
+   */
+  const openRenameFolder = useCallback(
+    (folder: FavoriteFolder) => {
+      if (bench) {
+        toast('ベンチモードでは保存できません')
+        return
+      }
+      if (busy) return
+      setMenu(null)
+      setFolderDialog({ mode: 'rename', folder })
+    },
+    [bench, busy],
+  )
+
+  // Delete / Esc / Ctrl+A / F2（入力中とダイアログ表示中は奪わない）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // #64: ライトボックス表示中は一覧側の Delete / Ctrl+A / Esc を動かさない
@@ -494,6 +513,16 @@ export function FavoritesView({
         return
       }
       if (document.querySelector('[role="dialog"]')) return
+      // #67: フォルダを選んだ状態（「すべて」「未分類」以外）で F2 → 名前変更。
+      // 行にフォーカスがあるときは行側の keydown が先に処理する（stopPropagation）。
+      if (matchesShortcut('rename-folder', event)) {
+        if (typeof scope !== 'number') return
+        const folder = folders.find((item) => item.id === scope)
+        if (!folder) return
+        event.preventDefault()
+        openRenameFolder(folder)
+        return
+      }
       if (event.key === 'Delete' && selection.size > 0) {
         event.preventDefault()
         void removeSelected()
@@ -511,7 +540,16 @@ export function FavoritesView({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [clearSelection, feed.files, lightboxIndex, removeSelected, selection.size])
+  }, [
+    clearSelection,
+    feed.files,
+    folders,
+    lightboxIndex,
+    openRenameFolder,
+    removeSelected,
+    scope,
+    selection.size,
+  ])
 
   // -------------------------------------------------------------------------
   // フォルダ操作
@@ -527,20 +565,6 @@ export function FavoritesView({
       if (busy) return
       setMenu(null)
       setFolderDialog({ mode: 'create', parentId })
-    },
-    [bench, busy],
-  )
-
-  /** #61: 名前変更もダイアログで行う（行内 input + onBlur は入力が失われやすかった）。 */
-  const openRenameFolder = useCallback(
-    (folder: FavoriteFolder) => {
-      if (bench) {
-        toast('ベンチモードでは保存できません')
-        return
-      }
-      if (busy) return
-      setMenu(null)
-      setFolderDialog({ mode: 'rename', folder })
     },
     [bench, busy],
   )
@@ -895,10 +919,20 @@ export function FavoritesView({
         onDrop={(event) => handleDropOnFolder(event, folder.id)}
         tabIndex={0}
         onClick={() => selectScope(folder.id)}
+        onDoubleClick={(event) => {
+          // #67: ダブルクリックで名前変更（行内のボタンは自分の操作を優先）
+          if ((event.target as HTMLElement).closest('button')) return
+          openRenameFolder(folder)
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
             selectScope(folder.id)
+          } else if (matchesShortcut('rename-folder', event)) {
+            // #67: フォーカス中のフォルダ行を F2 で名前変更
+            event.preventDefault()
+            event.stopPropagation()
+            openRenameFolder(folder)
           } else if (event.key === 'ArrowRight' && children) {
             event.preventDefault()
             if (collapsed.has(folder.id)) toggleCollapsed(folder.id)
@@ -957,6 +991,24 @@ export function FavoritesView({
             {folder.count}
           </span>
         )}
+        {/* #67: ホバー / フォーカスで出す「⋯」。右クリックと同じメニューを開く。 */}
+        <button
+          type="button"
+          aria-label={`「${folder.name}」のメニューを開く`}
+          aria-haspopup="menu"
+          aria-expanded={menu?.id === folder.id}
+          title="フォルダの操作"
+          data-favorite-folder-menu-button={folder.id}
+          onClick={(event) => {
+            event.stopPropagation()
+            const rect = event.currentTarget.getBoundingClientRect()
+            setMenu({ id: folder.id, x: rect.left, y: rect.bottom })
+          }}
+          onDoubleClick={(event) => event.stopPropagation()}
+          className="ml-0.5 flex size-6 flex-none items-center justify-center rounded-[var(--radius-control)] text-[var(--text-tertiary)] opacity-0 transition-opacity hover:bg-[var(--raised)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100"
+        >
+          <MoreHorizontal className="size-3.5" aria-hidden="true" />
+        </button>
       </div>
     )
   }

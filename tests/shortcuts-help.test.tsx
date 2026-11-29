@@ -75,6 +75,15 @@ describe('ショートカット定義（#82）', () => {
     expect(shortcutKeys('help')).toBe('?')
     expect(matchesShortcut('help', helpEvent({ isComposing: false }))).toBe(true)
   })
+
+  it('F2 でフォルダ名を変更する定義がある（#67）', () => {
+    expect(shortcutKeys('rename-folder')).toBe('F2')
+    expect(matchesShortcut('rename-folder', { key: 'F2' })).toBe(true)
+    // 修飾キー付きは別の操作に譲る
+    expect(matchesShortcut('rename-folder', { key: 'F2', ctrlKey: true })).toBe(false)
+    expect(matchesShortcut('rename-folder', { key: 'F2', altKey: true })).toBe(false)
+    expect(matchesShortcut('rename-folder', { key: 'F2', shiftKey: true })).toBe(false)
+  })
 })
 
 describe('shouldOpenHelp（入力中は開かない）', () => {

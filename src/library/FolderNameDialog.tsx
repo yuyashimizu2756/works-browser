@@ -5,7 +5,7 @@
  * 空名・同じ階層の同名はエラーをその場に出し、閉じない（Esc でキャンセル / Enter で確定）。
  * 保存に失敗したとき（API の同名エラーなど）も理由をここに出す。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -45,13 +45,19 @@ export function FolderNameDialog({
   const [name, setName] = useState(initialName)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   // 開くたびに初期値へ戻す（前回の入力・エラーを残さない）。
+  // #67: 開いた直後に名前を全選択し、すぐ打ち替えられるようにする。
   useEffect(() => {
     if (!open) return
     setName(initialName)
     setError(null)
     setBusy(false)
+    const input = inputRef.current
+    if (!input) return
+    input.focus()
+    input.select()
   }, [open, initialName])
 
   const submit = async () => {
@@ -86,7 +92,18 @@ export function FolderNameDialog({
         if (!next) onClose()
       }}
     >
-      <DialogContent className="max-w-sm" data-folder-name-dialog={mode}>
+      <DialogContent
+        className="max-w-sm"
+        data-folder-name-dialog={mode}
+        onOpenAutoFocus={(event) => {
+          // #67: ダイアログを開いた直後は名前を全選択し、すぐ打ち替えられるようにする。
+          event.preventDefault()
+          const input = inputRef.current
+          if (!input) return
+          input.focus()
+          input.select()
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
@@ -104,7 +121,7 @@ export function FolderNameDialog({
           }}
         >
           <Input
-            autoFocus
+            ref={inputRef}
             value={name}
             maxLength={60}
             aria-label="フォルダ名"

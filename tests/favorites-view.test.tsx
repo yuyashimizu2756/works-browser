@@ -6,7 +6,7 @@
  * - 選択して Delete でお気に入りから外す（ファイルは消さない）
  * - ファイル / フォルダのドラッグ&ドロップ
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfig, FavoriteFolder, FilePage, FileQuery, FileSummary } from '../src/api'
 import { api } from '../src/api'
@@ -382,5 +382,120 @@ describe('#61 フォルダの新規作成・名前変更ダイアログ', () => 
 
     await waitFor(() => expect(api.renameFavoriteFolder).toHaveBeenCalledWith(1, '改名'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
+
+describe('#67 名前変更・メニューを見つけやすくする', () => {
+  async function renderTree(): Promise<void> {
+    renderView()
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-favorite-folder-row]').length).toBe(3),
+    )
+  }
+
+  function folderRow(id: number): HTMLElement {
+    return document.querySelector(`[data-favorite-folder-row="${id}"]`) as HTMLElement
+  }
+
+  it('フォルダ行のダブルクリックで名前変更ダイアログが開き、名前が全選択される', async () => {
+    await renderTree()
+
+    fireEvent.doubleClick(folderRow(1))
+
+    const input = (await screen.findByRole('textbox', {
+      name: 'フォルダ名',
+    })) as HTMLInputElement
+    expect(input).toHaveValue('参考')
+    expect(input).toHaveFocus()
+    expect(input.selectionStart).toBe(0)
+    expect(input.selectionEnd).toBe('参考'.length)
+  })
+
+  it('フォルダ行を選んで F2 で名前変更ダイアログが開く', async () => {
+    await renderTree()
+
+    fireEvent.click(folderRow(1))
+    fireEvent.keyDown(folderRow(1), { key: 'F2' })
+
+    expect(await screen.findByRole('textbox', { name: 'フォルダ名' })).toHaveValue('参考')
+  })
+
+  it('フォルダにフォーカスがあるだけでも F2 で名前変更できる', async () => {
+    await renderTree()
+
+    folderRow(1).focus()
+    fireEvent.keyDown(folderRow(1), { key: 'F2' })
+
+    expect(await screen.findByRole('textbox', { name: 'フォルダ名' })).toHaveValue('参考')
+  })
+
+  it('フォルダを選んだあと（フォーカスが外れていても）F2 で名前変更できる', async () => {
+    await renderTree()
+
+    fireEvent.click(folderRow(1))
+    fireEvent.keyDown(window, { key: 'F2' })
+
+    expect(await screen.findByRole('textbox', { name: 'フォルダ名' })).toHaveValue('参考')
+  })
+
+  it('⋯ ボタンは行のホバー / フォーカスで出て、右クリックと同じメニューを開く', async () => {
+    await renderTree()
+
+    const button = document.querySelector<HTMLElement>(
+      '[data-favorite-folder-row="1"] [data-favorite-folder-menu-button="1"]',
+    )
+    expect(button).not.toBeNull()
+    // CSS の hover / focus-within で表示する（常時表示しない）
+    expect(button!.className).toContain('opacity-0')
+    expect(button!.className).toContain('group-hover:opacity-100')
+    expect(button!.className).toContain('group-focus-within:opacity-100')
+
+    fireEvent.click(button!)
+
+    const menu = await screen.findByRole('menu', { name: '「参考」の操作' })
+    expect(within(menu).getByRole('menuitem', { name: '名前を変更' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '新しいフォルダ' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '削除' })).toBeInTheDocument()
+  })
+
+  it('⋯ メニューの「名前を変更」からダイアログを開ける', async () => {
+    await renderTree()
+
+    fireEvent.click(
+      document.querySelector<HTMLElement>(
+        '[data-favorite-folder-row="1"] [data-favorite-folder-menu-button="1"]',
+      )!,
+    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: '名前を変更' }))
+
+    expect(await screen.findByRole('textbox', { name: 'フォルダ名' })).toHaveValue('参考')
+  })
+
+  it('「すべて」「未分類」の固定項目には ⋯ も名前変更・削除も出さない', async () => {
+    await renderTree()
+
+    const all = document.querySelector<HTMLElement>('[data-favorite-scope="all"]')!
+    const uncategorized = document.querySelector<HTMLElement>(
+      '[data-favorite-scope="uncategorized"]',
+    )!
+    expect(all.querySelector('[data-favorite-folder-menu-button]')).toBeNull()
+    expect(uncategorized.querySelector('[data-favorite-folder-menu-button]')).toBeNull()
+
+    fireEvent.contextMenu(all, { clientX: 10, clientY: 10 })
+    fireEvent.contextMenu(uncategorized, { clientX: 10, clientY: 10 })
+
+    expect(document.querySelector('[data-favorite-folder-menu]')).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: '名前を変更' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: '削除' })).toBeNull()
+  })
+
+  it('「すべて」を選んで F2 を押しても名前変更ダイアログは開かない', async () => {
+    await renderTree()
+
+    fireEvent.click(document.querySelector<HTMLElement>('[data-favorite-scope="all"]')!)
+    fireEvent.keyDown(window, { key: 'F2' })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.renameFavoriteFolder).not.toHaveBeenCalled()
   })
 })

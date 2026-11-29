@@ -230,6 +230,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     description: 'ブックマークタブを開く（フォルダツリー＋一覧）',
     match: { alt: true, code: ['Digit4', 'Numpad4'] },
   },
+  {
+    id: 'rename-folder',
+    group: 'list',
+    keys: 'F2',
+    description: 'ブックマークの選択中フォルダ名を変更（「すべて」「未分類」は対象外）',
+    match: { key: 'F2', shift: false },
+  },
 
   // ---------------------------------------------------------------------------
   // 詳細（作品詳細 / ライトボックス）
