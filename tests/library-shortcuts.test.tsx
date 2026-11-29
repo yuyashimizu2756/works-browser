@@ -182,28 +182,38 @@ describe('useLibraryShortcuts（単一ハンドラ）', () => {
     input.remove()
   })
 
-  it('入力欄ではルートを動かさない（表示モードは従来どおり切り替わる）', () => {
-    const { onViewModeChange, onSelectRoot } = setup()
+  it('入力欄ではどのライブラリ共通ショートカットも動かさない', () => {
+    const { onViewModeChange, onToggleThumbnails, onSelectRoot, onOpenBookmarks } = setup()
     const input = document.createElement('input')
     document.body.appendChild(input)
 
     dispatch(input, { key: '1', code: 'Digit1', ctrlKey: true })
     dispatch(input, { key: '1', code: 'Digit1', altKey: true })
+    dispatch(input, { key: 'H', code: 'KeyH', ctrlKey: true, shiftKey: true })
+    dispatch(input, { key: '4', code: 'Digit4', altKey: true })
 
     expect(onSelectRoot).not.toHaveBeenCalled()
-    expect(onViewModeChange).toHaveBeenCalledWith('works')
+    expect(onViewModeChange).not.toHaveBeenCalled()
+    expect(onToggleThumbnails).not.toHaveBeenCalled()
+    expect(onOpenBookmarks).not.toHaveBeenCalled()
     input.remove()
   })
 
-  it('ダイアログ表示中はルートを動かさない', () => {
-    const { onSelectRoot } = setup()
+  it('ダイアログ表示中はすべてのショートカットを動かさない', () => {
+    const { onViewModeChange, onToggleThumbnails, onSelectRoot, onOpenBookmarks } = setup()
     const dialog = document.createElement('div')
     dialog.setAttribute('role', 'dialog')
     document.body.appendChild(dialog)
 
     dispatch(window, { key: '1', code: 'Digit1', ctrlKey: true })
+    dispatch(window, { key: '1', code: 'Digit1', altKey: true })
+    dispatch(window, { key: 'H', code: 'KeyH', ctrlKey: true, shiftKey: true })
+    dispatch(window, { key: '4', code: 'Digit4', altKey: true })
 
     expect(onSelectRoot).not.toHaveBeenCalled()
+    expect(onViewModeChange).not.toHaveBeenCalled()
+    expect(onToggleThumbnails).not.toHaveBeenCalled()
+    expect(onOpenBookmarks).not.toHaveBeenCalled()
     dialog.remove()
   })
 

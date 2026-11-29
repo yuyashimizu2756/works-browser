@@ -47,12 +47,14 @@ import { LibraryView } from './library/LibraryView'
 import type { CompareItem } from './library/compareItems'
 import { compareItemsFromFiles } from './library/compareItems'
 import type { LibraryFilters } from './library/libraryFilters'
+import { defaultLibraryFilters, withRootFilter } from './library/libraryFilters'
 import { ThumbnailToggle } from './library/Toolbar'
 import { loadPreferences, readLocalPreferences, savePreferences } from './library/preferences'
 import { refreshFavoriteFolders } from './library/favoriteFolders'
 import { pickFolders } from './library/rootPicker'
 import type { PendingRoots } from './library/rootPicker'
 import { useFolderDrop } from './library/useFolderDrop'
+import { useLibraryShortcuts } from './library/useLibraryShortcuts'
 import { ShortcutsHelp } from './library/ShortcutsHelp'
 import { SettingsLauncher } from './settings/SettingsLauncher'
 import {
@@ -811,6 +813,50 @@ export default function App() {
   // #64: ブックマーク / ファイル一覧が自前のライトボックスを出しているか。
   // 開いている間は、削除の確認ダイアログをライトボックスより前面に出す。
   const [listLightboxOpen, setListLightboxOpen] = useState(false)
+
+  // -------------------------------------------------------------------------
+  // #69: ブックマークタブでもライブラリと同じ共通ショートカットを効かせる。
+  // ライブラリ表示中は `LibraryView` が同じキーを受けるため、ここでは登録しない
+  // （同じキーを 2 つのリスナーが処理しない）。
+  // -------------------------------------------------------------------------
+
+  /** `Alt+1..3` / `Ctrl+Shift+T`: ライブラリへ戻って表示モードを切り替える。 */
+  const handleBookmarkViewModeShortcut = useCallback(
+    (mode: LibraryViewMode) => {
+      setViewMode(mode)
+      if (route.kind !== 'library') push({ kind: 'library' })
+    },
+    [push, route.kind],
+  )
+
+  /**
+   * `Ctrl+1..9` / `Ctrl+0`: ライブラリへ戻してルートで絞り込む（#69）。
+   * ブックマークにはルートの概念が無いため、対象が無い番号でもライブラリへは戻す
+   * （無反応にしない）。
+   */
+  const handleBookmarkSelectRootShortcut = useCallback(
+    (index: number | null) => {
+      const base = libraryFiltersRef.current ?? defaultLibraryFilters()
+      if (index === null) {
+        libraryFiltersRef.current = withRootFilter(base, null)
+      } else {
+        const target = displayRoots[index]
+        if (target) libraryFiltersRef.current = withRootFilter(base, target.root.id)
+      }
+      if (route.kind !== 'library') push({ kind: 'library' })
+    },
+    [displayRoots, push, route.kind],
+  )
+
+  useLibraryShortcuts({
+    enabled: route.kind === 'bookmarks' && !listLightboxOpen && !bookmarkCompare,
+    onViewModeChange: handleBookmarkViewModeShortcut,
+    // ブックマークのツールバーと同じ「全体」スコープ（#41）。
+    onToggleThumbnails: () => handleToggleThumbnails({ kind: 'global' }),
+    // すでにブックマークタブにいる場合は `handleShowBookmarks` 側で何もしない。
+    onOpenBookmarks: handleShowBookmarks,
+    onSelectRoot: handleBookmarkSelectRootShortcut,
+  })
 
   // #22: シールド中は #21 のサムネ非表示をそのまま被せる（新しい表示状態は作らない）。
   // 作品/ファイルモードの状態・絞り込み・選択は保ったまま、`<img>` を 0 件にする。
