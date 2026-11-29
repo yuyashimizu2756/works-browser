@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -7,6 +7,7 @@ import type { FileKindFilter, FileSortKey, FileSummary, RootInfo } from '../api'
 import { canCompare } from '../lib/compare'
 import { favoriteToastMessage, favoriteFolderName, resolveFavoriteClick } from '../lib/favorite'
 import { describeError, formatBytes, formatCount } from '../lib/format'
+import { clampLightboxIndex } from '../lib/lightbox'
 import { selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
@@ -34,6 +35,11 @@ import {
 import type { FilePageSource } from './useFileFeed'
 import { useFileFeed } from './useFileFeed'
 import { favoriteFoldersState, saveFileFavorite } from './favoriteFolders'
+
+/** #64: 一覧の並び（絞り込み結果を含む）のまま開くライトボックス。 */
+const Lightbox = lazy(() =>
+  import('./Lightbox').then((module) => ({ default: module.Lightbox })),
+)
 
 type Props = {
   roots: RootInfo[]
@@ -67,7 +73,10 @@ type Props = {
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
-  onOpenFile: (file: FileSummary) => void
+  /** #22: シールド中は画像・動画を描画しない。 */
+  shielded?: boolean
+  /** #64: ライトボックスが開いている間、App 側の確認ダイアログを前面に出す。 */
+  onLightboxOpenChange?: (open: boolean) => void
   onOpenRoots: () => void
   /** 削除後に選択を解除するためのトークン（App が削除成功時に増やす）。 */
   selectionResetToken?: number
@@ -114,7 +123,8 @@ export function FilesView({
   onFileFavoriteChanged,
   viewMode,
   onViewModeChange,
-  onOpenFile,
+  shielded = false,
+  onLightboxOpenChange,
   onOpenRoots,
   selectionResetToken = 0,
   onDeleteSelected,
@@ -135,6 +145,34 @@ export function FilesView({
     source,
     refreshToken,
   })
+
+  /**
+   * #64: ライトボックスはこの一覧のフィード（検索 / 種類 / ルート / 並び順）を
+   * そのまま受け取る。作品詳細を挟まないので、次 / 前は一覧の中だけを回り、
+   * 端では同じフィードから追加読み込みする。
+   */
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const openLightbox = useCallback(
+    (file: FileSummary) => {
+      const index = feed.files.findIndex((item) => item.id === file.id)
+      if (index >= 0) setLightboxIndex(index)
+    },
+    [feed.files],
+  )
+  const closeLightbox = useCallback(() => setLightboxIndex(null), [])
+
+  // 削除 / 絞り込みの変更でフィードが縮んだら位置を丸める（0 件なら閉じる）。
+  useEffect(() => {
+    if (lightboxIndex === null || feed.status === 'loading') return
+    const clamped = clampLightboxIndex(lightboxIndex, feed.files.length)
+    if (clamped !== lightboxIndex) setLightboxIndex(clamped)
+  }, [feed.files.length, feed.status, lightboxIndex])
+
+  // #64: App はこの画面のライトボックスを知らない。開いている間だけ前面表示を頼む。
+  useEffect(() => {
+    onLightboxOpenChange?.(lightboxIndex !== null)
+    return () => onLightboxOpenChange?.(false)
+  }, [lightboxIndex, onLightboxOpenChange])
 
   const showToast = useCallback((message: string) => {
     pushToast({
@@ -270,6 +308,7 @@ export function FilesView({
   }, [bench, feed.files, handleToggleFavorite, selectedFiles, selection.size, showToast])
 
   useListShortcuts({
+    enabled: lightboxIndex === null,
     onFavorite: handleKeyboardFavorite,
   })
 
@@ -277,6 +316,8 @@ export function FilesView({
   // Esc でファイルの選択を解除、Delete で削除（入力中は奪わない）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // #64: ライトボックス表示中は一覧側の Delete / Esc を動かさない
+      if (lightboxIndex !== null) return
       const target = event.target as HTMLElement | null
       const tag = target?.tagName
       if (
@@ -298,7 +339,7 @@ export function FilesView({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [clearSelection, handleDelete, selection.size])
+  }, [clearSelection, handleDelete, lightboxIndex, selection.size])
 
   const rootLabels = new Map(roots.map(({ root }) => [root.id, root.label]))
   const activeFilterCount =
@@ -365,7 +406,7 @@ export function FilesView({
     loading: feed.status === 'loading',
     firstPageMs: feed.firstPageMs,
     onLoadMore: feed.loadMore,
-    onOpen: onOpenFile,
+    onOpen: openLightbox,
     onToggle: handleToggle,
     onToggleFavorite: handleToggleFavorite,
     selectedIds,
@@ -526,6 +567,33 @@ export function FilesView({
         </div>
       ) : (
         <FileGrid {...gridProps} />
+      )}
+
+      {/* #64: 開いた一覧（絞り込み中を含む）のフィードをそのまま渡す。 */}
+      {lightboxIndex !== null && feed.files.length > 0 && (
+        <Suspense fallback={null}>
+          <Lightbox
+            files={feed.files}
+            index={clampLightboxIndex(lightboxIndex, feed.files.length) ?? 0}
+            hasMore={feed.hasMore}
+            loadingMore={feed.status === 'loading'}
+            onRequestMore={feed.loadMore}
+            onIndexChange={setLightboxIndex}
+            onClose={closeLightbox}
+            bench={bench}
+            shielded={shielded}
+            thumbnailVisible={thumbnailsVisible}
+            workId={bench ? undefined : feed.files[lightboxIndex]?.work_id}
+            onDeleteFile={
+              onDeleteSelected
+                ? (file) => onDeleteSelected([file], { permanent: false })
+                : undefined
+            }
+            onFileFavoriteChange={(fileId, favorite) =>
+              feed.updateFile(fileId, { favorite })
+            }
+          />
+        </Suspense>
       )}
     </section>
   )

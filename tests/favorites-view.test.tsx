@@ -86,7 +86,6 @@ const source: FilePageSource = async (query: FileQuery): Promise<FilePage> => {
 
 function renderView(overrides: { counts?: { all: number; uncategorized: number } } = {}) {
   const onOpenFiles = vi.fn()
-  const onOpenFile = vi.fn()
   const sourceSpy = vi.fn(source)
   const view = render(
     <FavoritesView
@@ -99,12 +98,11 @@ function renderView(overrides: { counts?: { all: number; uncategorized: number }
       bench={false}
       benchCount={0}
       searchRef={{ current: null }}
-      onOpenFile={onOpenFile}
       onOpenRoots={vi.fn()}
       onOpenFiles={onOpenFiles}
     />,
   )
-  return { view, onOpenFiles, onOpenFile, sourceSpy }
+  return { view, onOpenFiles, sourceSpy }
 }
 
 function dataTransfer() {
@@ -293,7 +291,7 @@ describe('#59 削除と移動', () => {
 
 describe('#61 ★で一覧を作り直さない', () => {
   it('★を外してもページを再取得せず、その 1 件だけをローカルで除く', async () => {
-    const { onOpenFile, sourceSpy } = renderView()
+    const { sourceSpy } = renderView()
     await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(3))
     const callsAfterFirstPage = sourceSpy.mock.calls.length
 
@@ -306,8 +304,8 @@ describe('#61 ★で一覧を作り直さない', () => {
     // お気に入りから外れた 1 件だけが消える
     await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(2))
     expect(document.querySelector('[data-file-id="1"]')).toBeNull()
-    // ★の操作でファイルが開かない
-    expect(onOpenFile).not.toHaveBeenCalled()
+    // ★の操作でファイルが開かない（#64: ライトボックスも出ない）
+    expect(document.querySelector('[data-lightbox]')).toBeNull()
   })
 })
 
