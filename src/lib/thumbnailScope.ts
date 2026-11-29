@@ -117,3 +117,22 @@ export function hasAnyVisibleThumbnail(state: ThumbnailScopeState): boolean {
     Object.values(state.works).some(Boolean)
   )
 }
+
+/**
+ * #70: ヘッダーの一括トグル。
+ *
+ * 作品 / ルートの明示設定をすべてクリアし、全体だけを反転する。
+ * 反転の基準は「どこか 1 つでも表示中か」:
+ * - どこか表示中 → 全非表示
+ * - 全部非表示 → 全表示
+ *
+ * 押した瞬間だけ全スコープを上書きするリセットボタンであり、押していない間は
+ * 従来の階層解決（作品 > ルート > 全体）がそのまま効く。
+ */
+export function toggleAllThumbnailScopes(state: ThumbnailScopeState): ThumbnailScopeState {
+  return {
+    global: !hasAnyVisibleThumbnail(state),
+    roots: {},
+    works: {},
+  }
+}

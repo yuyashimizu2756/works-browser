@@ -2,9 +2,11 @@ import { useCallback, useMemo, useState } from 'react'
 import type { ThumbnailScopeState, ThumbnailScopeTarget } from '../lib/thumbnailScope'
 import {
   INITIAL_THUMBNAIL_SCOPE,
+  hasAnyVisibleThumbnail,
   resolveRootThumbnailVisible,
   resolveThumbnailVisible,
   thumbnailScopeInheritedFrom,
+  toggleAllThumbnailScopes,
   toggleThumbnailScope,
 } from '../lib/thumbnailScope'
 
@@ -25,6 +27,9 @@ import {
  *
  * 状態は保存しない（#22）。起動のたびに必ず非表示から初期化し、
  * セッション内のトグルだけを保持する。
+ *
+ * #70: ヘッダーの目だけは例外で、`toggleAll` が全スコープの明示設定を
+ * クリアして全体を反転する（押した瞬間だけの一括リセット）。
  */
 export function useThumbnailVisible(defaultGlobal = false) {
   const [state, setState] = useState<ThumbnailScopeState>(() => ({
@@ -36,12 +41,20 @@ export function useThumbnailVisible(defaultGlobal = false) {
     setState((current) => toggleThumbnailScope(current, target))
   }, [])
 
+  /** #70: ヘッダーの一括トグル（明示設定をクリアして全体を反転）。 */
+  const toggleAll = useCallback(() => {
+    setState((current) => toggleAllThumbnailScopes(current))
+  }, [])
+
   return useMemo(
     () => ({
       state,
-      /** 全体スコープの値（ヘッダーの目アイコン用）。 */
+      /** 全体スコープの値（各画面のラベル付きトグル用）。 */
       thumbnailsVisible: state.global,
+      /** #70: どこか 1 つでも表示中か（ヘッダーの目アイコン用）。 */
+      anyVisible: hasAnyVisibleThumbnail(state),
       toggle,
+      toggleAll,
       resolve: (workId: number | null | undefined, rootId: number | null | undefined) =>
         resolveThumbnailVisible(state, workId, rootId),
       resolveRoot: (rootId: number | null | undefined) =>
@@ -49,6 +62,6 @@ export function useThumbnailVisible(defaultGlobal = false) {
       inheritedFrom: (target: ThumbnailScopeTarget) =>
         thumbnailScopeInheritedFrom(state, target),
     }),
-    [state, toggle],
+    [state, toggle, toggleAll],
   )
 }

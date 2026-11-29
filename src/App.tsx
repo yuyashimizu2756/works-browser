@@ -289,7 +289,9 @@ export default function App() {
   const {
     state: thumbnailScopeState,
     thumbnailsVisible,
+    anyVisible: anyThumbnailVisible,
     toggle: toggleThumbnailScope,
+    toggleAll: toggleAllThumbnailScopes,
   } = useThumbnailVisible(forcedThumbnails ?? false)
   // #52 / #121: サムネ非表示中に「このファイル / この作品だけ一時表示」する
   // セッション状態（永続化しない）
@@ -310,6 +312,16 @@ export default function App() {
     },
     [toggleThumbnailScope],
   )
+  /**
+   * #70: ヘッダーの一括トグル。押した瞬間だけ全スコープの明示設定をクリアし、
+   * 「どこか表示中なら全非表示 / 全部非表示なら全表示」で全体を反転する。
+   * 押していない間の継承解決（作品 > ルート > 全体）は変えない。
+   */
+  const handleToggleAllThumbnails = useCallback(() => {
+    setRevealedFiles(new Set<number>())
+    setRevealedWorks(new Set<number>())
+    toggleAllThumbnailScopes()
+  }, [toggleAllThumbnailScopes])
   const revealedFilesValue = useMemo(
     () => ({
       enabled: !thumbnailsVisible,
@@ -1258,18 +1270,15 @@ export default function App() {
             )}
 
             <IconTooltip
-              label={
-                thumbnailsVisible
-                  ? 'すべてのサムネイルを非表示'
-                  : 'すべてのサムネイルを表示'
-              }
-              hint={THUMBNAIL_SHORTCUT}
+              label="すべてのサムネイルを表示 / 非表示（個別の設定はリセット）"
+              hint={`全体 · ${THUMBNAIL_SHORTCUT}`}
             >
               <ThumbnailToggle
                 variant="compact"
-                visible={thumbnailsVisible}
-                onToggle={() => handleToggleThumbnails({ kind: 'global' })}
+                visible={anyThumbnailVisible}
+                onToggle={handleToggleAllThumbnails}
                 scope="global"
+                titleText={`すべてのサムネイルを表示 / 非表示（個別の設定はリセット）（全体 / ${THUMBNAIL_SHORTCUT}）`}
               />
             </IconTooltip>
 
