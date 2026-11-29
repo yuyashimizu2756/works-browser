@@ -148,3 +148,24 @@ NULL に戻し、キャッシュ先の WebP も消す（キャッシュ先の外
 - v1 の DB を開いたときのマイグレーション（サムネイル列の追加・カバーの動画優先）
 
 `cargo run --release --example thumbs -- <path> [depth] [limit]` で実データ計測。
+
+
+## 11. いつ生成するか（#45）
+
+サムネイルの**表示**は従来どおり（起動時は OFF・#22 / #41）。#45 では、表示 OFF のまま
+**生成だけ裏で進める**バックグラウンド生成を足した。開始条件は次のとおり。
+
+| きっかけ | 遅延 | 備考 |
+|---|---:|---|
+| 起動後 | 10 秒 | 走査中なら始めない（走査完了側が拾う） |
+| 走査（`scan_root`）の完了 | 3 秒 | `scan://done` を流した後 |
+| 監視（`watch://changed`）で新規追加・再走査 | 5 秒 | `added > 0 \|\| rescan` |
+
+- 走査中・手動の `generate_thumbs` 実行中は開始しない（`commands::background::should_start`）。
+- 並列数は `min(2, settings.parallelism)`、1 回 500 件で区切る。続きは次のきっかけに回す。
+- 自動実行では `f.thumb_error IS NULL` のものだけ対象にする（`AUTO_PENDING_FILTER`）。
+  壊れたファイルを毎回再試行する無限ループを防ぐため。`retry_thumb(file_id)` と
+  `force` は明示操作なので `thumb_error` があっても再試行する（成功したら `NULL` に戻る）。
+- 設定 `thumbs.background`（`config.json` の `thumb_background`、既定 ON）で止められる。
+  OFF にすると実行中のバックグラウンド生成もキャンセルする。アプリ終了時も既存の
+  `thumb_cancel` 経路で止める。

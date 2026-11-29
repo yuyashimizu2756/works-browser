@@ -3,6 +3,7 @@
 //! 走査は `spawn_blocking` に逃がし、進捗は `scan://progress` / `scan://done`
 //! イベントで UI に流す。
 
+pub mod background;
 pub mod meta;
 pub mod smart;
 
@@ -66,6 +67,10 @@ pub struct AppState {
     pub meta_indexing: AtomicBool,
     /// #42: 現在処理中のサムネイル `file_id`（UI の「生成中」用）。
     pub thumb_in_flight: Arc<thumbs::InFlight>,
+    /// #45: バックグラウンド生成を予約済みか（遅延中の 1 本にまとめる）。
+    pub background_scheduled: AtomicBool,
+    /// #45: いま走っているのがバックグラウンド生成か（設定 OFF のキャンセル用）。
+    pub background_running: AtomicBool,
 }
 
 impl AppState {
@@ -87,6 +92,8 @@ impl AppState {
             watch_pending: Mutex::new(watch::PendingMap::new()),
             meta_indexing: AtomicBool::new(false),
             thumb_in_flight: Arc::new(thumbs::InFlight::default()),
+            background_scheduled: AtomicBool::new(false),
+            background_running: AtomicBool::new(false),
         }
     }
 }
@@ -206,6 +213,9 @@ fn run_scan(
     .map_err(|error| error_message(&error))?;
 
     let _ = app.emit("scan://done", &summary);
+    // #45: 走査が終わってから、表示 OFF のままサムネイル生成を裏で始める。
+    // （走査中の開始は `background::should_start` が弾く）
+    background::kick_after_scan(app);
     Ok(summary)
 }
 
@@ -467,7 +477,11 @@ pub(crate) fn restart_watcher(app: &AppHandle) {
             watch::record_pending(&mut map, change.root_id, change.added, change.removed);
         }
         // UI はこのイベントで一覧を取り直す（ペイロードの件数は目安）
-        let _ = handle.emit("watch://changed", change);
+        let _ = handle.emit("watch://changed", &change);
+        // #45: 監視で新規ファイル（または再走査）を検知したら、裏で生成を予約する。
+        if change.added > 0 || change.rescan {
+            background::kick_after_watch(&handle);
+        }
     });
 
     let service = match WatchService::start(&db_path, &settings, handler) {
@@ -786,6 +800,7 @@ pub async fn generate_thumbs(
         limit: limit.unwrap_or(500).clamp(1, 5000) as usize,
         force: force.unwrap_or(false),
         file_id: None,
+        automatic: false,
     };
     // #21 / #22: サムネイル生成の安全弁（UI が非表示の間は生成しない）。
     // 起動時の表示状態の復元には使わない（表示状態は保存しない）。
@@ -827,7 +842,11 @@ fn run_thumbs(
     let conn = db::open(db_path).map_err(|error| error_message(&error))?;
     // #8: 品質・ffmpeg は config.json を正とする。
     let app_config = config::load(config_path);
-    let config = settings::effective_thumb_config(&conn, &app_config)?;
+    let mut config = settings::effective_thumb_config(&conn, &app_config)?;
+    // #45: バックグラウンド実行は並列数を `min(2, settings.parallelism)` に抑える。
+    if options.automatic {
+        config.parallelism = background::background_parallelism(config.parallelism);
+    }
     let shared = Mutex::new(conn);
 
     let summary = thumbs::generate(
@@ -922,6 +941,7 @@ pub async fn retry_thumb(
         limit: 1,
         force: true,
         file_id: Some(file_id),
+        automatic: false,
     };
 
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1000,7 +1020,12 @@ pub fn update_settings(
     patch: SettingsPatch,
 ) -> Result<Settings, String> {
     let conn = open(&state)?;
-    settings::update(&conn, &state.config_path, &patch)
+    let next = settings::update(&conn, &state.config_path, &patch)?;
+    // #45: バックグラウンド生成を OFF にしたら、走っている分も止める。
+    if patch.thumb_background == Some(false) {
+        background::cancel_if_background(&state);
+    }
+    Ok(next)
 }
 
 /// サムネイルキャッシュを削除した結果。

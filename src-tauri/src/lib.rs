@@ -32,7 +32,7 @@ pub fn run() {
         eprintln!("索引 DB を初期化できませんでした: {error}");
     }
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         // #22: グローバルホットキー。押下 / 離上を `shield://hotkey` で UI に流す。
         // 登録そのものは setup で config.json を読んで行う（設定変更時はコマンドで再登録）。
@@ -67,6 +67,8 @@ pub fn run() {
             shield::register_from_config(app.handle(), &config.shield_hotkey);
             // #7: 有効ルートのフォルダ監視を常駐させる（設定で無効化できる）
             commands::restart_watcher(app.handle());
+            // #45: 起動後、走査が終わっていれば表示 OFF のまま裏で生成を始める。
+            commands::background::kick_on_startup(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -150,6 +152,14 @@ pub fn run() {
             dupes::dupes_analyze,
             dupes::cancel_dupes,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|handle, event| {
+        // #45: アプリ終了時は既存のキャンセル経路（`thumb_cancel`）で生成を止める。
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            let state = handle.state::<AppState>();
+            commands::background::cancel_running(&state);
+        }
+    });
 }

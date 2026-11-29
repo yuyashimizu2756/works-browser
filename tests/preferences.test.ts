@@ -35,6 +35,7 @@ const CONFIG: AppConfig = {
   ffmpeg_path: '',
   thumb_quality: 75,
   thumb_cache_limit_mb: 512,
+  thumb_background: true,
   remember_volume: false,
   comfy_url: 'http://127.0.0.1:8188',
   comfy_workflows_dir: '',
