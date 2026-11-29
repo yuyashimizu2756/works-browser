@@ -93,7 +93,17 @@ const Lightbox = lazy(() =>
   import('./Lightbox').then((module) => ({ default: module.Lightbox })),
 )
 
-type FolderMenu = { id: number; x: number; y: number }
+/**
+ * #67: 「すべて」「未分類」は固定項目で、名前変更・削除の対象にしない。
+ * ただし右クリック / `⋯` には反応させ、新しいフォルダだけを作れるようにする。
+ */
+type FixedFavoriteScope = Exclude<FavoriteScope, number>
+
+type FolderMenuTarget =
+  | { kind: 'folder'; folder: FavoriteFolder }
+  | { kind: 'fixed'; scope: FixedFavoriteScope }
+
+type FolderMenu = { target: FolderMenuTarget; x: number; y: number }
 
 type Props = {
   roots: RootInfo[]
@@ -130,9 +140,9 @@ function toast(message: string) {
   })
 }
 
-/** 右クリックメニュー（フォルダ）。画面外へはみ出さない位置に出す。 */
+/** 右クリックメニュー（フォルダ / 固定項目）。画面外へはみ出さない位置に出す。 */
 function FolderContextMenu({
-  folder,
+  target,
   x,
   y,
   busy,
@@ -141,18 +151,23 @@ function FolderContextMenu({
   onDelete,
   onClose,
 }: {
-  folder: FavoriteFolder
+  target: FolderMenuTarget
   x: number
   y: number
   busy: boolean
-  onRename: () => void
+  onRename?: () => void
   onNewFolder: () => void
-  onDelete: () => void
+  onDelete?: () => void
   onClose: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const fixed = target.kind === 'fixed'
+  const label =
+    target.kind === 'folder'
+      ? `「${target.folder.name}」の操作`
+      : `「${target.scope === 'all' ? 'すべて' : '未分類'}」の操作`
   const width = 190
-  const height = 132
+  const height = fixed ? 112 : 132
   const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
   const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
 
@@ -182,15 +197,24 @@ function FolderContextMenu({
     <div
       ref={ref}
       role="menu"
-      aria-label={`「${folder.name}」の操作`}
+      aria-label={label}
       data-favorite-folder-menu
+      data-favorite-fixed-menu={fixed ? '' : undefined}
       style={{ left, top }}
       className="fixed z-[130] w-[190px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
     >
-      <button type="button" role="menuitem" className={item} disabled={busy} onClick={onRename}>
-        <Pencil className="size-3.5 flex-none" aria-hidden="true" />
-        名前を変更
-      </button>
+      {target.kind === 'folder' && (
+        <button
+          type="button"
+          role="menuitem"
+          className={item}
+          disabled={busy}
+          onClick={onRename}
+        >
+          <Pencil className="size-3.5 flex-none" aria-hidden="true" />
+          名前を変更
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"
@@ -201,16 +225,26 @@ function FolderContextMenu({
         <FolderPlus className="size-3.5 flex-none" aria-hidden="true" />
         新しいフォルダ
       </button>
-      <button
-        type="button"
-        role="menuitem"
-        className={`${item} text-[var(--danger)]`}
-        disabled={busy}
-        onClick={onDelete}
-      >
-        <Trash2 className="size-3.5 flex-none" aria-hidden="true" />
-        削除
-      </button>
+      {target.kind === 'folder' ? (
+        <button
+          type="button"
+          role="menuitem"
+          className={`${item} text-[var(--danger)]`}
+          disabled={busy}
+          onClick={onDelete}
+        >
+          <Trash2 className="size-3.5 flex-none" aria-hidden="true" />
+          削除
+        </button>
+      ) : (
+        <p
+          role="note"
+          data-favorite-fixed-note
+          className="m-0 mt-1 border-t border-[var(--line)] px-2 pt-2 text-[11px] leading-relaxed text-[var(--text-tertiary)]"
+        >
+          固定の項目です。名前変更・削除はできません。
+        </p>
+      )}
     </div>,
     document.body,
   )
@@ -945,13 +979,13 @@ export function FavoritesView({
         onContextMenu={(event) => {
           event.preventDefault()
           event.stopPropagation()
-          setMenu({ id: folder.id, x: event.clientX, y: event.clientY })
+          setMenu({ target: { kind: 'folder', folder }, x: event.clientX, y: event.clientY })
         }}
         onKeyDownCapture={(event) => {
           if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
             event.preventDefault()
             const rect = event.currentTarget.getBoundingClientRect()
-            setMenu({ id: folder.id, x: rect.left, y: rect.bottom })
+            setMenu({ target: { kind: 'folder', folder }, x: rect.left, y: rect.bottom })
           }
         }}
         style={{ paddingLeft: `${8 + Math.min(rows.find((row) => row.id === folder.id)?.depth ?? 0, 8) * 14}px` }}
@@ -996,13 +1030,13 @@ export function FavoritesView({
           type="button"
           aria-label={`「${folder.name}」のメニューを開く`}
           aria-haspopup="menu"
-          aria-expanded={menu?.id === folder.id}
+          aria-expanded={menu?.target.kind === 'folder' && menu.target.folder.id === folder.id}
           title="フォルダの操作"
           data-favorite-folder-menu-button={folder.id}
           onClick={(event) => {
             event.stopPropagation()
             const rect = event.currentTarget.getBoundingClientRect()
-            setMenu({ id: folder.id, x: rect.left, y: rect.bottom })
+            setMenu({ target: { kind: 'folder', folder }, x: rect.left, y: rect.bottom })
           }}
           onDoubleClick={(event) => event.stopPropagation()}
           className="ml-0.5 flex size-6 flex-none items-center justify-center rounded-[var(--radius-control)] text-[var(--text-tertiary)] opacity-0 transition-opacity hover:bg-[var(--raised)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100"
@@ -1013,7 +1047,7 @@ export function FavoritesView({
     )
   }
 
-  const selectedFolder = menu ? folders.find((folder) => folder.id === menu.id) : null
+  const menuTarget = menu?.target ?? null
 
   return (
     <div className="flex min-h-0 flex-1" data-favorites-view>
@@ -1055,52 +1089,156 @@ export function FavoritesView({
             onDrop={(event) => handleDropOnFolder(event, 'root')}
             onDragLeave={() => setDropTarget(null)}
           >
-            <button
-              type="button"
-              data-favorite-scope="all"
-              aria-pressed={scope === 'all'}
-              onClick={() => selectScope('all')}
-              onDragOver={(event) => handleDragOver(event, 'root')}
-              onDrop={(event) => handleDropOnFolder(event, 'root')}
-              className={[
-                'flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 text-left text-[13px] transition-colors',
-                scope === 'all'
-                  ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-                dropTarget?.id === 'root' ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
-              ].join(' ')}
-            >
-              <Star className="size-3.5 flex-none text-[var(--highlight)]" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">すべて</span>
-              <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
-                {counts.all}
-              </span>
-            </button>
-            <button
-              type="button"
-              data-favorite-scope="uncategorized"
-              aria-pressed={scope === 'uncategorized'}
-              onClick={() => selectScope('uncategorized')}
-              onDragOver={(event) => {
-                if (Array.from(event.dataTransfer.types).includes(FILE_DRAG_TYPE)) {
-                  handleDragOver(event, null)
-                }
+            <div
+              className="group/fixed relative"
+              onKeyDown={(event) => {
+                if (!matchesShortcut('rename-folder', event)) return
+                event.preventDefault()
+                event.stopPropagation()
+                toast('「すべて」は固定の項目です。名前は変更できません')
               }}
-              onDrop={(event) => handleDropOnFolder(event, null)}
-              className={[
-                'mt-0.5 flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 text-left text-[13px] transition-colors',
-                scope === 'uncategorized'
-                  ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-                dropTarget?.id === null ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
-              ].join(' ')}
             >
-              <Inbox className="size-3.5 flex-none" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">未分類</span>
-              <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
-                {counts.uncategorized}
-              </span>
-            </button>
+              <button
+                type="button"
+                data-favorite-scope="all"
+                aria-pressed={scope === 'all'}
+                title="固定の項目です。名前は変更できません"
+                onClick={() => selectScope('all')}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setMenu({
+                    target: { kind: 'fixed', scope: 'all' },
+                    x: event.clientX,
+                    y: event.clientY,
+                  })
+                }}
+                onKeyDownCapture={(event) => {
+                  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                    event.preventDefault()
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setMenu({
+                      target: { kind: 'fixed', scope: 'all' },
+                      x: rect.left,
+                      y: rect.bottom,
+                    })
+                  }
+                }}
+                onDragOver={(event) => handleDragOver(event, 'root')}
+                onDrop={(event) => handleDropOnFolder(event, 'root')}
+                className={[
+                  'flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 pr-7 text-left text-[13px] transition-colors',
+                  scope === 'all'
+                    ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+                  dropTarget?.id === 'root' ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
+                ].join(' ')}
+              >
+                <Star className="size-3.5 flex-none text-[var(--highlight)]" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">すべて</span>
+                <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
+                  {counts.all}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="「すべて」のメニューを開く"
+                aria-haspopup="menu"
+                aria-expanded={menu?.target.kind === 'fixed' && menu.target.scope === 'all'}
+                title="固定の項目です。名前は変更できません"
+                data-favorite-fixed-menu-button="all"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  setMenu({
+                    target: { kind: 'fixed', scope: 'all' },
+                    x: rect.left,
+                    y: rect.bottom,
+                  })
+                }}
+                className="absolute top-1/2 right-1 flex size-6 -translate-y-1/2 items-center justify-center rounded-[var(--radius-control)] text-[var(--text-tertiary)] opacity-0 transition-opacity hover:bg-[var(--raised)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none group-hover/fixed:opacity-100 group-focus-within/fixed:opacity-100"
+              >
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            <div
+              className="group/fixed relative mt-0.5"
+              onKeyDown={(event) => {
+                if (!matchesShortcut('rename-folder', event)) return
+                event.preventDefault()
+                event.stopPropagation()
+                toast('「未分類」は固定の項目です。名前は変更できません')
+              }}
+            >
+              <button
+                type="button"
+                data-favorite-scope="uncategorized"
+                aria-pressed={scope === 'uncategorized'}
+                title="固定の項目です。名前は変更できません"
+                onClick={() => selectScope('uncategorized')}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setMenu({
+                    target: { kind: 'fixed', scope: 'uncategorized' },
+                    x: event.clientX,
+                    y: event.clientY,
+                  })
+                }}
+                onKeyDownCapture={(event) => {
+                  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                    event.preventDefault()
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setMenu({
+                      target: { kind: 'fixed', scope: 'uncategorized' },
+                      x: rect.left,
+                      y: rect.bottom,
+                    })
+                  }
+                }}
+                onDragOver={(event) => {
+                  if (Array.from(event.dataTransfer.types).includes(FILE_DRAG_TYPE)) {
+                    handleDragOver(event, null)
+                  }
+                }}
+                onDrop={(event) => handleDropOnFolder(event, null)}
+                className={[
+                  'flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 pr-7 text-left text-[13px] transition-colors',
+                  scope === 'uncategorized'
+                    ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+                  dropTarget?.id === null ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
+                ].join(' ')}
+              >
+                <Inbox className="size-3.5 flex-none" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">未分類</span>
+                <span className="flex-none text-xs text-[var(--text-tertiary)] tabular-nums">
+                  {counts.uncategorized}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="「未分類」のメニューを開く"
+                aria-haspopup="menu"
+                aria-expanded={
+                  menu?.target.kind === 'fixed' && menu.target.scope === 'uncategorized'
+                }
+                title="固定の項目です。名前は変更できません"
+                data-favorite-fixed-menu-button="uncategorized"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  setMenu({
+                    target: { kind: 'fixed', scope: 'uncategorized' },
+                    x: rect.left,
+                    y: rect.bottom,
+                  })
+                }}
+                className="absolute top-1/2 right-1 flex size-6 -translate-y-1/2 items-center justify-center rounded-[var(--radius-control)] text-[var(--text-tertiary)] opacity-0 transition-opacity hover:bg-[var(--raised)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none group-hover/fixed:opacity-100 group-focus-within/fixed:opacity-100"
+              >
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
 
             <div className="my-1.5 border-t border-[var(--line)]" />
 
@@ -1274,15 +1412,25 @@ export function FavoritesView({
         )}
       </section>
 
-      {menu && selectedFolder && (
+      {menu && menuTarget?.kind === 'fixed' && (
         <FolderContextMenu
-          folder={selectedFolder}
+          target={menuTarget}
           x={menu.x}
           y={menu.y}
           busy={busy}
-          onRename={() => openRenameFolder(selectedFolder)}
-          onNewFolder={() => openCreateFolder(selectedFolder.id)}
-          onDelete={() => void removeFolder(selectedFolder)}
+          onNewFolder={() => openCreateFolder(null)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu && menuTarget?.kind === 'folder' && (
+        <FolderContextMenu
+          target={menuTarget}
+          x={menu.x}
+          y={menu.y}
+          busy={busy}
+          onRename={() => openRenameFolder(menuTarget.folder)}
+          onNewFolder={() => openCreateFolder(menuTarget.folder.id)}
+          onDelete={() => void removeFolder(menuTarget.folder)}
           onClose={() => setMenu(null)}
         />
       )}

@@ -471,30 +471,69 @@ describe('#67 名前変更・メニューを見つけやすくする', () => {
     expect(await screen.findByRole('textbox', { name: 'フォルダ名' })).toHaveValue('参考')
   })
 
-  it('「すべて」「未分類」の固定項目には ⋯ も名前変更・削除も出さない', async () => {
+  it('「すべて」「未分類」も ⋯ / 右クリックでメニューを開くが、名前変更・削除は出さない', async () => {
     await renderTree()
 
     const all = document.querySelector<HTMLElement>('[data-favorite-scope="all"]')!
     const uncategorized = document.querySelector<HTMLElement>(
       '[data-favorite-scope="uncategorized"]',
     )!
-    expect(all.querySelector('[data-favorite-folder-menu-button]')).toBeNull()
-    expect(uncategorized.querySelector('[data-favorite-folder-menu-button]')).toBeNull()
+    // 固定項目であることが分かる（ツールチップ）
+    expect(all).toHaveAttribute('title', '固定の項目です。名前は変更できません')
+    expect(uncategorized).toHaveAttribute('title', '固定の項目です。名前は変更できません')
 
-    fireEvent.contextMenu(all, { clientX: 10, clientY: 10 })
+    const allButton = document.querySelector<HTMLElement>(
+      '[data-favorite-fixed-menu-button="all"]',
+    )!
+    expect(allButton.className).toContain('group-hover/fixed:opacity-100')
+    expect(allButton.className).toContain('group-focus-within/fixed:opacity-100')
+    fireEvent.click(allButton)
+
+    let menu = await screen.findByRole('menu', { name: '「すべて」の操作' })
+    expect(within(menu).getByRole('menuitem', { name: '新しいフォルダ' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: '名前を変更' })).toBeNull()
+    expect(within(menu).queryByRole('menuitem', { name: '削除' })).toBeNull()
+    expect(menu).toHaveTextContent('固定の項目です。名前変更・削除はできません。')
+
+    // 右クリックでも同じメニュー（対象だけ「未分類」に変わる）
     fireEvent.contextMenu(uncategorized, { clientX: 10, clientY: 10 })
 
-    expect(document.querySelector('[data-favorite-folder-menu]')).toBeNull()
-    expect(screen.queryByRole('menuitem', { name: '名前を変更' })).toBeNull()
-    expect(screen.queryByRole('menuitem', { name: '削除' })).toBeNull()
+    menu = await screen.findByRole('menu', { name: '「未分類」の操作' })
+    expect(within(menu).getByRole('menuitem', { name: '新しいフォルダ' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: '名前を変更' })).toBeNull()
+    expect(within(menu).queryByRole('menuitem', { name: '削除' })).toBeNull()
+  })
+
+  it('固定項目のメニューから新しいフォルダを作れる（最上位）', async () => {
+    await renderTree()
+
+    fireEvent.click(
+      document.querySelector<HTMLElement>('[data-favorite-fixed-menu-button="uncategorized"]')!,
+    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: '新しいフォルダ' }))
+
+    const input = await screen.findByRole('textbox', { name: 'フォルダ名' })
+    fireEvent.change(input, { target: { value: '固定から作成' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(api.createFavoriteFolder).toHaveBeenCalledWith(null, '固定から作成'),
+    )
   })
 
   it('「すべて」を選んで F2 を押しても名前変更ダイアログは開かない', async () => {
     await renderTree()
 
-    fireEvent.click(document.querySelector<HTMLElement>('[data-favorite-scope="all"]')!)
+    const all = document.querySelector<HTMLElement>('[data-favorite-scope="all"]')!
+    fireEvent.click(all)
     fireEvent.keyDown(window, { key: 'F2' })
 
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.renameFavoriteFolder).not.toHaveBeenCalled()
+
+    // 固定行にフォーカスがある場合も同じ（別のフォルダを改名しない）
+    all.focus()
+    fireEvent.keyDown(all, { key: 'F2' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.renameFavoriteFolder).not.toHaveBeenCalled()
   })
