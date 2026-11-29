@@ -131,17 +131,36 @@ export function FavoriteFolderPopover({
   }
 
   return createPortal(
-    <div
-      ref={rootRef}
-      id={panelId}
-      role="dialog"
-      aria-label="お気に入りの保存先"
-      data-favorite-folder-panel
-      data-favorite-folder-for={fileId}
-      style={style}
-      className="fixed z-[130] w-[260px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[13px] text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
-      onContextMenu={(event) => event.preventDefault()}
-    >
+    <>
+      {/*
+        #61: 背景のクリックを背面（ファイルタイル）へ通さないための透明な幕。
+        幕の外＝パネルの外を押したときは閉じるが、タイルの click にはならない。
+      */}
+      <div
+        data-favorite-folder-backdrop
+        aria-hidden="true"
+        className="fixed inset-0 z-[129]"
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          onClose()
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      />
+      <div
+        ref={rootRef}
+        id={panelId}
+        role="dialog"
+        aria-label="お気に入りの保存先"
+        data-favorite-folder-panel
+        data-favorite-folder-for={fileId}
+        style={style}
+        className="fixed z-[130] w-[260px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[13px] text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+        onContextMenu={(event) => event.preventDefault()}
+      >
       <p className="m-0 px-2 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.08em] text-[var(--text-secondary)] uppercase">
         保存先
       </p>
@@ -244,7 +263,8 @@ export function FavoriteFolderPopover({
           </button>
         )}
       </div>
-    </div>,
+      </div>
+    </>,
     document.body,
   )
 }

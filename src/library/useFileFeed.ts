@@ -193,6 +193,19 @@ export function useFileFeed(options: {
     setFiles(next)
   }, [])
 
+  /**
+   * #61: 1 件を一覧から除く（お気に入りを外した / 絞り込みから外れた）。
+   * ページ全体は読み直さない。
+   */
+  const removeFile = useCallback((id: number) => {
+    if (!filesRef.current.some((file) => file.id === id)) return
+    const next = filesRef.current.filter((file) => file.id !== id)
+    filesRef.current = next
+    totalRef.current = Math.max(0, totalRef.current - 1)
+    setFiles(next)
+    setTotal(totalRef.current)
+  }, [])
+
   return {
     files,
     total,
@@ -204,6 +217,7 @@ export function useFileFeed(options: {
     loadMore,
     retry,
     updateFile,
+    removeFile,
   }
 }
 

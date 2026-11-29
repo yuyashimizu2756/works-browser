@@ -141,6 +141,28 @@ export function favoriteSiblings(
     .sort((left, right) => left.sort_order - right.sort_order || left.id - right.id)
 }
 
+/**
+ * #61: フォルダ名の入力チェック。空名・同じ階層の同名（大文字小文字を無視）を弾く。
+ *
+ * 名前変更では `currentName` に元の名前を渡す（自分自身とは同名でもよい）。
+ * 問題が無ければ null。
+ */
+export function favoriteFolderNameError(
+  name: string,
+  siblings: readonly { name: string }[],
+  currentName?: string | null,
+): string | null {
+  const trimmed = name.trim()
+  if (trimmed === '') return 'フォルダ名を入力してください'
+  const current = currentName?.trim().toLowerCase() ?? null
+  const lowered = trimmed.toLowerCase()
+  if (current !== null && lowered === current) return null
+  if (siblings.some((folder) => folder.name.trim().toLowerCase() === lowered)) {
+    return `「${trimmed}」は同じ階層に既にあります`
+  }
+  return null
+}
+
 /** 新しいフォルダの初期名（同じ親に同名があれば連番を付ける）。 */
 export function nextFavoriteFolderName(
   folders: readonly FavoriteFolderNode[],

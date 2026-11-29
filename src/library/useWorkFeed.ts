@@ -196,6 +196,25 @@ export function useWorkFeed(options: {
     setRetryToken((value) => value + 1)
   }, [])
 
+  /**
+   * #61: 1 作品の表示だけを差し替える（★の変更で「★ N」バッジを全体再取得なしで更新）。
+   */
+  const updateWork = useCallback(
+    (
+      id: number,
+      patch: Partial<WorkSummary> | ((work: WorkSummary) => Partial<WorkSummary>),
+    ) => {
+      const index = worksRef.current.findIndex((work) => work.id === id)
+      if (index < 0) return
+      const current = worksRef.current[index]
+      const next = worksRef.current.slice()
+      next[index] = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) }
+      worksRef.current = next
+      setWorks(next)
+    },
+    [],
+  )
+
   return {
     works,
     total,
@@ -207,5 +226,6 @@ export function useWorkFeed(options: {
     loadMore,
     loadAll,
     retry,
+    updateWork,
   }
 }

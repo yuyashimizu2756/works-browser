@@ -85,8 +85,10 @@ npm run test:watch  # 変更を監視
 | `src/lib/thumbState.ts` | サムネイル状態のラベル・内訳・ツールチップ（#42） | `tests/thumb-state-ui.test.tsx` |
 | `src/lib/favorite.ts` | お気に入りの 1 クリック・ツリー順・パス（#57） | `tests/favorite-folders.test.ts` |
 | `src/library/favoriteFolders.ts` | 最後に使ったフォルダ・フォルダ作成・保存の入口 | `tests/favorite-folder-popover.test.tsx` |
-| `src/lib/favorites.ts` | 管理画面のツリー構築・件数・D&D の移動先（#59） | `tests/favorites-tree.test.ts` |
-| `src/library/FavoritesView.tsx` | ツリー＋一覧・検索・空状態・削除・D&D（#59） | `tests/favorites-view.test.tsx` |
+| `src/lib/favorites.ts` | 管理画面のツリー構築・件数・D&D の移動先・フォルダ名の検証（#59 / #61） | `tests/favorites-tree.test.ts` |
+| `src/library/FavoritesView.tsx` | ツリー＋一覧・検索・空状態・削除・D&D・フォルダ作成/改名ダイアログ（#59 / #61） | `tests/favorites-view.test.tsx` |
+| `src/library/FolderNameDialog.tsx` | フォルダの新規作成・名前変更（空名 / 同名エラー、Esc / Enter）（#61） | `tests/favorites-view.test.tsx` |
+| `src/library/FileGrid.tsx` | タイルのクリックしきい値・右クリック・ドラッグ後の click を捨てる（#61） | `tests/file-tile-gestures.test.tsx` |
 
 ライトボックスの回帰（#16）は、純粋関数と実配線の両方を確認します。
 

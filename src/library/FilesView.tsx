@@ -62,8 +62,8 @@ type Props = {
   onMetaSearchChange: (value: boolean) => void
   /** #59: ツールバーの★はお気に入りの管理画面を開く。 */
   onShowFavorites?: () => void
-  /** #51: ★の保存後に作品カードの「★ N」を読み直す。 */
-  onFileFavoriteChanged?: () => void
+  /** #51 / #61: ★の保存後に、該当作品の「★ N」バッジだけを更新する。 */
+  onFileFavoriteChanged?: (file: FileSummary, next: boolean) => void
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
@@ -160,7 +160,7 @@ export function FilesView({
           favorite: next,
           favorite_folder_id: next ? folderId : null,
         })
-        onFileFavoriteChanged?.()
+        onFileFavoriteChanged?.(file, next)
         showToast(
           favoriteToastMessage({
             wasFavorite: file.favorite,

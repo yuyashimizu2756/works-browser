@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import type { FavoriteFolderNode } from '../src/lib/favorite'
 import {
   favoriteFolderDrop,
+  favoriteFolderNameError,
   favoriteFolderRemovedCount,
   favoriteFolderSubtreeIds,
   favoriteScopeKey,
@@ -87,6 +88,21 @@ describe('件数と削除時の移動', () => {
       { id: 10, parent_id: null, name: '新しいフォルダ', sort_order: 2, count: 0 },
     ]
     expect(nextFavoriteFolderName(withDefault, null)).toBe('新しいフォルダ 2')
+  })
+
+  it('空名・同じ階層の同名をエラーにする（大文字小文字は無視）', () => {
+    const siblings = folders.filter((folder) => folder.parent_id === null)
+    expect(favoriteFolderNameError('', siblings)).toBe('フォルダ名を入力してください')
+    expect(favoriteFolderNameError('   ', siblings)).toBe('フォルダ名を入力してください')
+    expect(favoriteFolderNameError('動画', siblings)).toBe('「動画」は同じ階層に既にあります')
+    expect(favoriteFolderNameError('参考', [{ name: '参考' }])).toBe(
+      '「参考」は同じ階層に既にあります',
+    )
+    expect(favoriteFolderNameError('新規', siblings)).toBeNull()
+    // 名前変更では元の名前（自分自身）を重複扱いしない
+    expect(favoriteFolderNameError('参考', siblings, '参考')).toBeNull()
+    // 別の階層なら同名でよい
+    expect(favoriteFolderNameError('動画', folders.filter((folder) => folder.parent_id === 1))).toBeNull()
   })
 })
 
