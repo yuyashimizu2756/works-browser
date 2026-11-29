@@ -22,6 +22,7 @@ import type {
   WorkSummary,
 } from './api'
 import type { NavRoute } from './lib/navStack'
+import { backLayerDepth, closeBackLayer } from './lib/backLayer'
 import { formatWarmupLogLine, startMediaWarmup } from './lib/mediaWarmup'
 import { logPlaybackLine } from './lib/playbackDiagnostics'
 import { useMouseNavButtons } from './lib/useMouseNavButtons'
@@ -759,11 +760,11 @@ export default function App() {
   // #64: ブックマーク / ファイル一覧が自前のライトボックスを出しているか。
   // 開いている間は、削除の確認ダイアログをライトボックスより前面に出す。
   const [listLightboxOpen, setListLightboxOpen] = useState(false)
-  // #73: 一覧のライトボックスは `NavRoute` に載らないため、App からの「戻る」で
-  // 閉じられるようトークンを 1 増やす（`FavoritesView` / `FilesView` が監視する）。
-  const [listLightboxCloseToken, setListLightboxCloseToken] = useState(0)
 
-  /** ダイアログが開いていれば、履歴より先にそれを閉じる（#33 の「戻る優先」）。 */
+  /**
+   * #33 / #74: 以前から App が直接持っている層（互換用）。
+   * 新しい層は `useBackLayer` に登録されるため、`closeBackLayer` が先に処理する。
+   */
   const closeTopLayer = useCallback((): boolean => {
     if (dupesOpen) {
       setDupesOpen(false)
@@ -784,21 +785,18 @@ export default function App() {
   const handleNavBack = useCallback(() => {
     // シールド中は履歴を動かさない（解除は専用の操作で行う）
     if (shielded) return
-    // #73: 一番手前の層から閉じる。①ダイアログ ②一覧のライトボックス ③履歴。
-    if (closeTopLayer()) return
-    if (listLightboxOpen) {
-      setListLightboxCloseToken((value) => value + 1)
-      return
-    }
-    back()
-  }, [back, closeTopLayer, listLightboxOpen, shielded])
+    // #74: 開いている層のうち、一番手前の 1 つだけを閉じる。
+    // 層が無ければ、従来のダイアログ（互換）→ 履歴の順に戻る。
+    if (closeBackLayer()) return
+    back(closeTopLayer)
+  }, [back, closeTopLayer, shielded])
 
   const handleNavForward = useCallback(() => {
     if (shielded) return
-    // #73: 一覧のライトボックスを開いたまま進むと別の履歴へ飛ぶため、何もしない。
-    if (listLightboxOpen) return
+    // #74: 層が開いている間は進まない（背後の画面だけが変わらないように）。
+    if (backLayerDepth() > 0) return
     forward(route.kind === 'library' ? readLibrarySnapshot() : undefined)
-  }, [forward, listLightboxOpen, readLibrarySnapshot, route.kind, shielded])
+  }, [forward, readLibrarySnapshot, route.kind, shielded])
 
   /** ライトボックスの開閉・index 変更を履歴に反映する（詳細は積み直さない）。 */
   const handleLightboxIndexChange = useCallback(
@@ -1472,7 +1470,6 @@ export default function App() {
                 initialSearch={initialSearch ?? undefined}
                 shielded={shielded}
                 onLightboxOpenChange={setListLightboxOpen}
-                lightboxCloseToken={listLightboxCloseToken}
                 onDeleteFile={handleDeleteSingleFile}
                 onOpenRoots={() => {
                   setRootsLoaded(true)
@@ -1490,7 +1487,6 @@ export default function App() {
               rootAccents={rootAccents}
               onOpenWork={handleOpenWork}
               onLightboxOpenChange={setListLightboxOpen}
-              lightboxCloseToken={listLightboxCloseToken}
               onOpenRoots={() => {
                 setRootsLoaded(true)
                 setRootsOpen(true)

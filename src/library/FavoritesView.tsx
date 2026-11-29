@@ -48,6 +48,7 @@ import {
   favoriteTreeRows,
 } from '../lib/favorites'
 import type { FavoriteDropPosition, FavoriteScope } from '../lib/favorites'
+import { useBackLayer } from '../lib/backLayer'
 import { describeError, formatBytes, formatCount } from '../lib/format'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
 import { selectWorks } from '../lib/selection'
@@ -120,8 +121,6 @@ type Props = {
   shielded?: boolean
   /** #64: ライトボックスが開いている間、App 側の確認ダイアログを前面に出す。 */
   onLightboxOpenChange?: (open: boolean) => void
-  /** #73: 値が変わったら一覧のライトボックスを閉じる（App の「戻る」から）。 */
-  lightboxCloseToken?: number
   /** #64: ライトボックスの「ゴミ箱へ」（実ファイルの削除は App の確認フロー）。 */
   onDeleteFile?: (file: FileSummary) => void
   onOpenRoots: () => void
@@ -163,6 +162,8 @@ function FolderContextMenu({
   onClose: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  // #74: 右クリックメニューも「戻る」で閉じる（開いている間だけ登録）。
+  useBackLayer(true, onClose)
   const fixed = target.kind === 'fixed'
   const label =
     target.kind === 'folder'
@@ -265,7 +266,6 @@ export function FavoritesView({
   initialSearch,
   shielded = false,
   onLightboxOpenChange,
-  lightboxCloseToken = 0,
   onDeleteFile,
   onOpenRoots,
   onOpenFiles,
@@ -373,14 +373,8 @@ export function FavoritesView({
     return () => onLightboxOpenChange?.(false)
   }, [lightboxIndex, onLightboxOpenChange])
 
-  // #73: App の「戻る」で一覧のライトボックスを閉じる。トークンが変わったときだけ閉じ、
-  // 開いていなければ何もしない（マウント直後の値でも閉じないよう前回値を覚える）。
-  const lightboxCloseTokenRef = useRef(lightboxCloseToken)
-  useEffect(() => {
-    if (lightboxCloseTokenRef.current === lightboxCloseToken) return
-    lightboxCloseTokenRef.current = lightboxCloseToken
-    setLightboxIndex(null)
-  }, [lightboxCloseToken])
+  // #74: 一覧のライトボックスも「戻る」で閉じる層として登録する（#73 の token 方式を統合）。
+  useBackLayer(lightboxIndex !== null, closeLightbox)
 
   /** #64: ライトボックスで★を外したら、この一覧からもすぐに外す。 */
   const handleLightboxFavoriteChange = useCallback(
