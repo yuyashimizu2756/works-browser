@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import type { FileSummary } from '../api'
 import { api } from '../api'
 import { describeError, formatBytes, formatDuration, formatShortDate } from '../lib/format'
+import { resolveFavoriteClick } from '../lib/favorite'
 import { thumbStateLabel, thumbStateTooltip } from '../lib/thumbState'
 import { installBenchHarness } from './bench'
 import { rootAccentFor } from './accents'
@@ -24,6 +25,9 @@ import { bumpThumbVersion, useThumbVersion } from './thumbVersions'
 import { useScrollRestore } from './useScrollRestore'
 import type { WorkSelectModifiers } from './WorkCard'
 import { useHoverVideoPreview } from './useHoverVideoPreview'
+import { FavoriteFolderPopover } from './FavoriteFolderPopover'
+import type { FavoriteFolderAnchor } from './FavoriteFolderPopover'
+import { ensureFavoriteFolders, favoriteFoldersState } from './favoriteFolders'
 
 /** 作品詳細のサムネイルサイズ（#5）。小は一覧性、大は内容確認。 */
 export type FileTileSize = 'small' | 'medium' | 'large'
@@ -62,8 +66,8 @@ type Props = {
   onLoadMore: () => void
   onOpen: (file: FileSummary) => void
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
-  /** #51: ファイルの★。楽観更新はタイル、保存とトーストは親が担当する。 */
-  onToggleFavorite?: (file: FileSummary, next: boolean) => Promise<void>
+  /** #51 / #57: ファイルの★。保存先は最後に使ったフォルダ（無ければ未分類）。 */
+  onToggleFavorite?: (file: FileSummary, next: boolean, folderId: number | null) => Promise<void>
   selectedIds: ReadonlySet<number>
   rootLabels: Map<number, string>
   rootAccents: Map<number, string>
@@ -132,16 +136,20 @@ function FileTile({
   showWorkTitle: boolean
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
   onOpen: (file: FileSummary) => void
-  onToggleFavorite?: (file: FileSummary, next: boolean) => Promise<void>
+  onToggleFavorite?: (file: FileSummary, next: boolean, folderId: number | null) => Promise<void>
   onThumbRetried?: () => void
 }) {
   const [imageFailed, setImageFailed] = useState(false)
-  /** #51: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
+  /** #51 / #57: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
   const [favorite, setFavorite] = useState(file.favorite)
+  const [favoriteFolderId, setFavoriteFolderId] = useState(file.favorite_folder_id)
   const [favoriteBusy, setFavoriteBusy] = useState(false)
+  const [folderPicker, setFolderPicker] = useState<FavoriteFolderAnchor | null>(null)
+  const favoriteButtonRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     setFavorite(file.favorite)
-  }, [file.id, file.favorite])
+    setFavoriteFolderId(file.favorite_folder_id)
+  }, [file.id, file.favorite, file.favorite_folder_id])
   /** #42: 再試行の間はスピナーを出し、成功したら URL を変えて読み直す。 */
   const [retrying, setRetrying] = useState(false)
   const thumbVersion = useThumbVersion(file.id)
@@ -182,20 +190,55 @@ function FileTile({
     onOpen(file)
   }
   const resumeAt = file.kind === 'video' && (file.position_ms ?? 0) > 1_000 ? file.position_ms : null
-  /** #51: ★の楽観更新。保存に失敗したら元の値へ戻す（トーストは親）。 */
+  /**
+   * #51 / #57: ★の楽観更新。未登録なら最後に使ったフォルダ（無ければ未分類）へ
+   * 保存し、登録済みなら解除する。保存に失敗したら元の値へ戻す（トーストは親）。
+   */
   const toggleFavorite = async () => {
     if (!onToggleFavorite || favoriteBusy) return
     const previous = favorite
-    setFavorite(!previous)
+    const previousFolder = favoriteFolderId
+    const next = !previous
+    setFavorite(next)
+    if (!next) setFavoriteFolderId(null)
     setFavoriteBusy(true)
     try {
-      await onToggleFavorite(file, !previous)
+      // 1 クリックの保存先。初回の読み込み前は未分類（読み込みはマウント時に開始済み）。
+      const current = favoriteFoldersState()
+      const folderId = next
+        ? resolveFavoriteClick({ favorite: previous }, current.lastFolderId, current.folders)
+            .folderId
+        : null
+      if (next) setFavoriteFolderId(folderId)
+      await onToggleFavorite(file, next, folderId)
     } catch {
       setFavorite(previous)
+      setFavoriteFolderId(previousFolder)
     } finally {
       setFavoriteBusy(false)
     }
   }
+
+  /** ポップオーバーでフォルダを選んだとき（保存先の変更も同じ経路）。 */
+  const saveToFolder = async (folderId: number | null) => {
+    if (!onToggleFavorite) return
+    const previousFavorite = favorite
+    const previousFolder = favoriteFolderId
+    setFavorite(true)
+    setFavoriteFolderId(folderId)
+    try {
+      await onToggleFavorite(file, true, folderId)
+    } catch (cause) {
+      setFavorite(previousFavorite)
+      setFavoriteFolderId(previousFolder)
+      throw cause
+    }
+  }
+
+  const openFolderPicker = (x: number, y: number) => {
+    setFolderPicker({ x, y })
+  }
+
   const favoriteLabel = favorite ? 'お気に入りから外す' : 'お気に入りに追加'
   /**
    * #24: カードのコピーアイコン。パスは Rust の `file_path` で解決し、
@@ -433,24 +476,39 @@ function FileTile({
           </button>
         )}
 
-        {/* #51: ファイルのお気に入り。押した瞬間に保存し、favorite は常時塗りつぶす。 */}
+        {/* #51 / #57: ファイルのお気に入り。1 クリックで保存 / 解除、
+            右クリック（Shift+F10）でフォルダを選ぶ。 */}
         {onToggleFavorite && (
           <button
+            ref={favoriteButtonRef}
             type="button"
             data-file-favorite
+            data-file-favorite-folder={favoriteFolderId ?? ''}
             aria-pressed={favorite}
             aria-label={`${file.name} を${favoriteLabel}`}
-            title={favoriteLabel}
+            title={`${favoriteLabel}（右クリックでフォルダを選択）`}
             disabled={favoriteBusy}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation()
               void toggleFavorite()
             }}
-            onDoubleClick={(event) => event.stopPropagation()}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              openFolderPicker(event.clientX, event.clientY)
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
+              // メニューキー / Shift+F10 でも保存先を選べる
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault()
+                event.stopPropagation()
+                const rect = event.currentTarget.getBoundingClientRect()
+                openFolderPicker(rect.left, rect.bottom)
+              }
             }}
+            onDoubleClick={(event) => event.stopPropagation()}
             className={cn(
               'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
               // 右から 6px（チェック）+ 24 + 8 = 38（コピー）。★はさらに 32px 左。
@@ -462,6 +520,16 @@ function FileTile({
           >
             <Star className={cn('size-3.5', favorite && 'fill-current')} aria-hidden="true" />
           </button>
+        )}
+        {folderPicker && onToggleFavorite && (
+          <FavoriteFolderPopover
+            fileId={file.id}
+            currentFolderId={favoriteFolderId}
+            anchor={folderPicker}
+            onSelect={saveToFolder}
+            onClose={() => setFolderPicker(null)}
+            returnFocus={() => favoriteButtonRef.current?.focus()}
+          />
         )}
 
         {/* #24: ホバーでフルパスをコピー（目アイコンの隣。非表示中はさらに左） */}
@@ -665,6 +733,11 @@ export function FileGrid({
   const [marquee, setMarquee] = useState<Rect | null>(null)
   const [dragging, setDragging] = useState(false)
   const filesById = useMemo(() => new Map(files.map((file) => [file.id, file])), [files])
+
+  // #57: 最後に使ったフォルダを先に読む（★の 1 クリックを未分類にしない）。
+  useEffect(() => {
+    void ensureFavoriteFolders()
+  }, [])
 
   const attachScroll = useCallback((node: HTMLDivElement | null) => {
     scrollRef.current = node

@@ -10,6 +10,8 @@ pub mod scan;
 pub mod watch;
 
 #[cfg(test)]
+mod favorite_tests;
+#[cfg(test)]
 mod file_tests;
 #[cfg(test)]
 mod gallery_tests;
@@ -93,6 +95,12 @@ pub enum IndexError {
 
     #[error("スマートフォルダの内容が不正です: {0}")]
     InvalidSmartFolder(String),
+
+    #[error("お気に入りフォルダ {0} は存在しません")]
+    FavoriteFolderNotFound(i64),
+
+    #[error("お気に入りフォルダの内容が不正です: {0}")]
+    InvalidFavoriteFolder(String),
 
     #[error(
         "DB のスキーマバージョン {found} がアプリの対応版 {supported} より新しいため開けません"

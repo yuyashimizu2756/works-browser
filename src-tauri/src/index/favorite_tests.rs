@@ -1,0 +1,249 @@
+//! お気に入りフォルダ（#57）のテスト。
+//!
+//! - フォルダの CRUD（並び順・件数）
+//! - 同じ親の同名拒否 / 別の親なら同名可
+//! - 削除で中身が未分類へ移り、ファイルは消えない（子孫フォルダも）
+//! - `set_file_favorite` のフォルダ指定と、解除時の `favorite_folder_id` クリア
+//! - 既存のお気に入り（v14 以前）は未分類のまま
+
+use rusqlite::Connection;
+
+use super::db;
+use super::IndexError;
+
+/// ルート 1 件・作品 1 件・ファイル 3 件の索引。
+fn seeded() -> Connection {
+    let conn = db::open_in_memory().unwrap();
+    seed(&conn);
+    conn
+}
+
+fn seed(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+         VALUES ('C:\\root', 'C:\\root', 'root', 1, 1, 0);
+         INSERT INTO works(root_id, rel_path, title, kind, cover_file_id, file_count,
+                           total_bytes, mtime, created_at, updated_at)
+         VALUES (1, 'work', 'work', 'image', NULL, 3, 300, 0, 0, 0);
+         INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime)
+         VALUES (1, 'work/a.png', 'a.png', 'image', 100, 0);
+         INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime)
+         VALUES (1, 'work/b.png', 'b.png', 'image', 100, 0);
+         INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime)
+         VALUES (1, 'work/c.png', 'c.png', 'image', 100, 0);",
+    )
+    .unwrap();
+}
+
+fn favorite_folder_id(conn: &Connection, file_id: i64) -> Option<i64> {
+    conn.query_row(
+        "SELECT favorite_folder_id FROM files WHERE id = ?1",
+        [file_id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn favorite_flag(conn: &Connection, file_id: i64) -> bool {
+    conn.query_row(
+        "SELECT favorite FROM files WHERE id = ?1",
+        [file_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap()
+        != 0
+}
+
+#[test]
+fn create_list_and_rename_round_trip() {
+    let conn = seeded();
+
+    let top = db::create_favorite_folder(&conn, None, "  参考  ").unwrap();
+    let other = db::create_favorite_folder(&conn, None, "素材").unwrap();
+    assert_eq!(top.name, "参考", "前後の空白は落とす");
+    assert_eq!(top.parent_id, None);
+    assert_eq!(top.sort_order, 0);
+    assert_eq!(other.sort_order, 1);
+    assert_eq!(top.count, 0);
+
+    // 子フォルダは同じ親の中ではなく、親の下に置く
+    let child = db::create_favorite_folder(&conn, Some(top.id), "人物").unwrap();
+    assert_eq!(child.parent_id, Some(top.id));
+    assert_eq!(child.sort_order, 0, "同じ親の中での並び順");
+
+    let listed = db::list_favorite_folders(&conn).unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|folder| folder.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["参考", "人物", "素材"]
+    );
+    let child_row = listed.iter().find(|folder| folder.id == child.id).unwrap();
+    assert_eq!(child_row.parent_id, Some(top.id));
+    assert_eq!(child_row.sort_order, 0, "同じ親の中での並び順");
+
+    let renamed = db::rename_favorite_folder(&conn, top.id, "あとで見る").unwrap();
+    assert_eq!(renamed.name, "あとで見る");
+    assert_eq!(renamed.parent_id, None, "名前変更で親は変わらない");
+}
+
+#[test]
+fn same_name_is_rejected_only_in_the_same_parent() {
+    let conn = seeded();
+    let root = db::create_favorite_folder(&conn, None, "Root").unwrap();
+    let child = db::create_favorite_folder(&conn, Some(root.id), "Child").unwrap();
+    let sibling = db::create_favorite_folder(&conn, Some(root.id), "Second").unwrap();
+
+    // 同じ親（ここでは Root の下）に同名は作れない。大文字小文字も区別しない。
+    for name in ["Child", "child", " CHILD "] {
+        let error = db::create_favorite_folder(&conn, Some(root.id), name).unwrap_err();
+        assert!(
+            matches!(error, IndexError::InvalidFavoriteFolder(_)),
+            "{name} は拒否されるべき: {error}"
+        );
+    }
+
+    // 別の親なら同名でよい
+    let other = db::create_favorite_folder(&conn, None, "Other").unwrap();
+    let same_name = db::create_favorite_folder(&conn, Some(other.id), "child").unwrap();
+    assert_eq!(same_name.parent_id, Some(other.id));
+    assert_ne!(same_name.id, child.id, "同名でも別の親なら別のフォルダ");
+
+    // 名前変更も同じ親の中だけで重複を拒否する
+    let error = db::rename_favorite_folder(&conn, sibling.id, "CHILD").unwrap_err();
+    assert!(matches!(error, IndexError::InvalidFavoriteFolder(_)));
+    assert_eq!(
+        db::list_favorite_folders(&conn)
+            .unwrap()
+            .iter()
+            .find(|folder| folder.id == sibling.id)
+            .unwrap()
+            .name,
+        "Second",
+        "失敗した名前変更は元の名前のまま"
+    );
+    db::rename_favorite_folder(&conn, sibling.id, "Child 2").unwrap();
+}
+
+#[test]
+fn empty_and_too_long_names_are_rejected() {
+    let conn = seeded();
+    for name in ["", "   "] {
+        let error = db::create_favorite_folder(&conn, None, name).unwrap_err();
+        assert!(matches!(error, IndexError::InvalidFavoriteFolder(_)));
+    }
+    let long = "あ".repeat(db::FAVORITE_FOLDER_NAME_MAX + 1);
+    let error = db::create_favorite_folder(&conn, None, &long).unwrap_err();
+    assert!(matches!(error, IndexError::InvalidFavoriteFolder(_)));
+    assert!(db::list_favorite_folders(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn delete_moves_files_to_uncategorized_and_keeps_children_out_of_the_way() {
+    let conn = seeded();
+    let parent = db::create_favorite_folder(&conn, None, "Parent").unwrap();
+    let child = db::create_favorite_folder(&conn, Some(parent.id), "Child").unwrap();
+
+    db::set_file_favorite(&conn, 1, true, Some(parent.id)).unwrap();
+    db::set_file_favorite(&conn, 2, true, Some(child.id)).unwrap();
+    db::set_file_favorite(&conn, 3, true, None).unwrap();
+
+    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 1);
+
+    let removed = db::delete_favorite_folder(&conn, parent.id).unwrap();
+    assert_eq!(removed.len(), 2, "親と子の両方が消える");
+    assert!(db::list_favorite_folders(&conn).unwrap().is_empty());
+
+    // ファイルは消えず、お気に入りのまま未分類へ移る
+    for id in [1, 2, 3] {
+        assert!(favorite_flag(&conn, id));
+        assert_eq!(favorite_folder_id(&conn, id), None);
+    }
+    let total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(total, 3);
+
+    let error = db::delete_favorite_folder(&conn, parent.id).unwrap_err();
+    assert!(matches!(error, IndexError::FavoriteFolderNotFound(_)));
+}
+
+#[test]
+fn set_file_favorite_moves_between_folders_and_clears_on_unfavorite() {
+    let conn = seeded();
+    let first = db::create_favorite_folder(&conn, None, "First").unwrap();
+    let second = db::create_favorite_folder(&conn, None, "Second").unwrap();
+
+    db::set_file_favorite(&conn, 1, true, Some(first.id)).unwrap();
+    assert_eq!(favorite_folder_id(&conn, 1), Some(first.id));
+    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 1);
+
+    // 未分類へ移動
+    db::set_file_favorite(&conn, 1, true, None).unwrap();
+    assert_eq!(favorite_folder_id(&conn, 1), None);
+    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 0);
+
+    // フォルダ間の移動
+    db::set_file_favorite(&conn, 1, true, Some(second.id)).unwrap();
+    assert_eq!(favorite_folder_id(&conn, 1), Some(second.id));
+
+    // 解除すると favorite_folder_id も必ず NULL（favorite = 0 の不変条件）
+    db::set_file_favorite(&conn, 1, false, None).unwrap();
+    assert!(!favorite_flag(&conn, 1));
+    assert_eq!(favorite_folder_id(&conn, 1), None);
+
+    // 存在しないフォルダは db 層では拒否する（Tauri コマンドは未分類へ倒す）
+    let error = db::set_file_favorite(&conn, 1, true, Some(9999)).unwrap_err();
+    assert!(matches!(error, IndexError::FavoriteFolderNotFound(9999)));
+}
+
+#[test]
+fn folders_and_membership_survive_reopen() {
+    // 再起動してもフォルダと所属が残る（SQLite ファイルを開き直す）。
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("index.db");
+    let folder_id = {
+        let conn = db::open(&path).unwrap();
+        seed(&conn);
+        let folder = db::create_favorite_folder(&conn, None, "残るフォルダ").unwrap();
+        db::set_file_favorite(&conn, 1, true, Some(folder.id)).unwrap();
+        folder.id
+    };
+
+    let conn = db::open(&path).unwrap();
+    let folders = db::list_favorite_folders(&conn).unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].id, folder_id);
+    assert_eq!(folders[0].name, "残るフォルダ");
+    assert_eq!(folders[0].count, 1);
+    assert_eq!(favorite_folder_id(&conn, 1), Some(folder_id));
+}
+
+#[test]
+fn existing_favorites_are_uncategorized_after_new_schema() {
+    // v15 より前の DB 相当: favorite = 1 だけを立てた行は、
+    // マイグレーション後に favorite_folder_id = NULL のまま未分類になる。
+    let conn = seeded();
+    conn.execute("UPDATE files SET favorite = 1 WHERE id IN (1, 2)", [])
+        .unwrap();
+
+    let favorites = db::find_files(
+        &conn,
+        &db::FileFilter {
+            favorite: Some(true),
+            sort: "name".to_string(),
+            ..db::FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(favorites.total, 2);
+    assert!(favorites
+        .files
+        .iter()
+        .all(|file| file.favorite_folder_id.is_none()));
+
+    // 未分類はどのフォルダの count にも入らない
+    db::create_favorite_folder(&conn, None, "空").unwrap();
+    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 0);
+}

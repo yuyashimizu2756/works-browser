@@ -64,6 +64,7 @@ export function makeFile(overrides: Partial<FileSummary> & { id: number }): File
     thumb_state: 'ready',
     thumb_error: null,
     favorite: false,
+    favorite_folder_id: null,
     ...overrides,
   }
 }

@@ -83,6 +83,8 @@ npm run test:watch  # 変更を監視
 | `src/library/ChipButton.tsx` | フィルタチップの `aria-pressed` とクリック | `tests/ChipButton.test.tsx` |
 | `src/library/shield/*` | シールドのホットキー・長押し・設定・動画ミュート | `tests/privacy-shield.test.ts` |
 | `src/lib/thumbState.ts` | サムネイル状態のラベル・内訳・ツールチップ（#42） | `tests/thumb-state-ui.test.tsx` |
+| `src/lib/favorite.ts` | お気に入りの 1 クリック・ツリー順・パス（#57） | `tests/favorite-folders.test.ts` |
+| `src/library/favoriteFolders.ts` | 最後に使ったフォルダ・フォルダ作成・保存の入口 | `tests/favorite-folder-popover.test.tsx` |
 
 ライトボックスの回帰（#16）は、純粋関数と実配線の両方を確認します。
 
@@ -92,6 +94,7 @@ npm run test:watch  # 変更を監視
 | `tests/lightbox-slideshow.test.ts` | 終端で停止・`hasMore` 中は追加読み込み・読み込み中は待つ |
 | `tests/lightbox-menu-gestures.test.tsx` | メニューの `Esc` / 外側クリックとフォーカス復帰、タグ入力中の `t` / `1`、動画の再生完了で次へ |
 | `tests/lightbox-delete-index.test.tsx` | 削除 → 一覧の読み直し後に履歴（`fileIndex`）も 1 つ前へ / 空なら閉じる |
+| `tests/favorite-folder-popover.test.tsx` | #57 の★（1 クリック保存 / 解除 / 失敗時のロールバック）と保存先ポップオーバー（未分類・フォルダ選択・新規作成・同名エラー） |
 
 **新規テストが落ちたら CI の `Frontend unit tests` が赤くなります。**
 わざと壊して確認する場合:

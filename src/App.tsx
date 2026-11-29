@@ -47,6 +47,7 @@ import { LibraryView } from './library/LibraryView'
 import type { LibraryFilters } from './library/libraryFilters'
 import { ThumbnailToggle } from './library/Toolbar'
 import { loadPreferences, readLocalPreferences, savePreferences } from './library/preferences'
+import { refreshFavoriteFolders } from './library/favoriteFolders'
 import { pickFolders } from './library/rootPicker'
 import type { PendingRoots } from './library/rootPicker'
 import { useFolderDrop } from './library/useFolderDrop'
@@ -377,6 +378,8 @@ export default function App() {
   // 保存済みの設定を読み、URL で強制されていない項目だけ反映する
   useEffect(() => {
     let alive = true
+    // #57: ★の 1 クリックで使う「最後のフォルダ」を起動時に読む（失敗しても続行）。
+    void refreshFavoriteFolders()
     void loadPreferences()
       .then((preferences) => {
         if (!alive) return

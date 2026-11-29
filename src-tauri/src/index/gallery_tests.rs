@@ -108,7 +108,7 @@ fn files_filter_by_favorite_file() {
     let conn = seeded();
     // #51: ★はファイル単位。作品 1 の一部だけをお気に入りにしても、
     // 作品の他のファイルはお気に入りにならない。
-    db::set_file_favorite(&conn, 2, true).unwrap();
+    db::set_file_favorite(&conn, 2, true, None).unwrap();
 
     let favorites = db::find_files(
         &conn,
@@ -141,7 +141,7 @@ fn files_filter_by_favorite_file() {
 fn file_favorite_is_saved_and_reloaded() {
     let conn = seeded();
 
-    assert!(db::set_file_favorite(&conn, 1, true).unwrap());
+    assert!(db::set_file_favorite(&conn, 1, true, None).unwrap());
     let page = db::find_files(
         &conn,
         &FileFilter {
@@ -175,7 +175,7 @@ fn file_favorite_is_saved_and_reloaded() {
     assert_eq!(work_b.work.favorite_files, 0);
 
     // 外すと 0 に戻る。
-    assert!(!db::set_file_favorite(&conn, 1, false).unwrap());
+    assert!(!db::set_file_favorite(&conn, 1, false, None).unwrap());
     let reloaded = db::find_files(
         &conn,
         &FileFilter {
@@ -188,7 +188,7 @@ fn file_favorite_is_saved_and_reloaded() {
     assert!(reloaded.files.iter().all(|file| !file.favorite));
 
     assert!(matches!(
-        db::set_file_favorite(&conn, 9999, true),
+        db::set_file_favorite(&conn, 9999, true, None),
         Err(super::IndexError::FileNotFound(9999))
     ));
 }

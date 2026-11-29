@@ -30,6 +30,7 @@ import type { FileSummary, WorkMark } from '../api'
 import type { GenerationMeta } from '../api'
 import { reinitializeAudioOutput } from '../lib/audioOutput'
 import { formatBytes, formatDuration, formatShortDate, describeError } from '../lib/format'
+import { favoriteToastMessage, favoriteFolderName } from '../lib/favorite'
 import { hasSeekableRange, mediaFailureInfo } from '../lib/mediaFailure'
 import { copyFilePath } from '../lib/pathCopy'
 import {
@@ -50,6 +51,14 @@ import { emptyMark, notifyMarkChanged, notifyTagsChanged, tagData } from './tagD
 import { TagEditor } from './TagEditor'
 import { useScrubPreview } from './useScrubPreview'
 import { lightboxVisualFromUrl } from './visualLightbox'
+import { FavoriteFolderPopover } from './FavoriteFolderPopover'
+import type { FavoriteFolderAnchor } from './FavoriteFolderPopover'
+import {
+  clickFileFavorite,
+  ensureFavoriteFolders,
+  favoriteFoldersState,
+  saveFileFavorite,
+} from './favoriteFolders'
 
 type Props = {
   /** 読み込み済みのファイル（並び順はグリッドと同じ）。 */
@@ -223,9 +232,14 @@ export function Lightbox({
   /** #13: マークの読み込みが終わるまでは操作させない（既存の評価を消さない）。 */
   const [markLoaded, setMarkLoaded] = useState(false)
   const [markError, setMarkError] = useState<string | null>(null)
-  /** #51: 表示中ファイルの★（ファイル単位）。 */
+  /** #51 / #57: 表示中ファイルの★（ファイル単位）と保存先フォルダ。 */
   const [fileFavorite, setFileFavorite] = useState(file?.favorite ?? false)
+  const [fileFavoriteFolder, setFileFavoriteFolder] = useState(
+    file?.favorite_folder_id ?? null,
+  )
   const [fileFavoriteBusy, setFileFavoriteBusy] = useState(false)
+  const [folderPicker, setFolderPicker] = useState<FavoriteFolderAnchor | null>(null)
+  const favoriteButtonRef = useRef<HTMLButtonElement | null>(null)
   const [tagsOpen, setTagsOpen] = useState(false)
   // #8: `⋯` メニューとスライドショー、短い通知（音声・コピー）
   const [menuOpen, setMenuOpen] = useState(visualLightbox?.menu ?? false)
@@ -321,13 +335,18 @@ export function Lightbox({
     applyRating: (rating: number | null) => void
   }>({ toggleFavorite: () => {}, applyRating: () => {} })
 
+  useEffect(() => {
+    void ensureFavoriteFolders()
+  }, [])
+
   const fileKind = file?.kind
   const fileId = file?.id ?? null
   const direct = file ? mediaSrc(file.id) : null
-  /** #51: 表示中ファイルが変わったら、保存済みの★へ合わせる。 */
+  /** #51 / #57: 表示中ファイルが変わったら、保存済みの★とフォルダへ合わせる。 */
   useEffect(() => {
     setFileFavorite(file?.favorite ?? false)
-  }, [file?.id, file?.favorite])
+    setFileFavoriteFolder(file?.favorite_folder_id ?? null)
+  }, [file?.id, file?.favorite, file?.favorite_folder_id])
 
   // #47: プレビュー専用の `<video>`（本体とは別要素・ミュート固定）。
   // ベンチ / シールド / 再生エラー中 / シーク不可のファイルでは出さない。
@@ -946,32 +965,71 @@ export function Lightbox({
     [mark, pushNotice, workId],
   )
 
-  /** #51: 表示中ファイルの★を切り替える（作品全体ではない）。 */
+  /** #51 / #57: 表示中ファイルの★を切り替える（作品全体ではない）。 */
   const toggleFavorite = useCallback(() => {
     const target = file
     if (!target || fileFavoriteBusy) return
-    const next = !fileFavorite
+    const previous = fileFavorite
     if (bench) {
-      setFileFavorite(next)
+      setFileFavorite(!previous)
       pushNotice('ベンチモードでは保存されません', 'error')
       return
     }
-    setFileFavorite(next)
+    setFileFavorite(!previous)
     setFileFavoriteBusy(true)
-    void api
-      .setFileFavorite(target.id, next)
-      .then(() => {
-        onFileFavoriteChange?.(target.id, next)
+    void (async () => {
+      try {
+        // 未登録 → 最後に使ったフォルダ（無ければ未分類）、登録済み → 解除
+        const result = await clickFileFavorite({ id: target.id, favorite: previous })
+        setFileFavoriteFolder(result.next ? result.folderId : null)
+        onFileFavoriteChange?.(target.id, result.next)
         pushNotice(
-          next ? 'お気に入りに追加しました' : 'お気に入りから外しました',
+          favoriteToastMessage({
+            wasFavorite: previous,
+            next: result.next,
+            folderName: favoriteFolderName(
+              favoriteFoldersState().folders,
+              result.folderId,
+            ),
+          }),
         )
-      })
-      .catch((cause: unknown) => {
-        setFileFavorite(!next)
+      } catch (cause) {
+        setFileFavorite(previous)
         pushNotice(`保存できませんでした: ${describeError(cause)}`, 'error')
-      })
-      .finally(() => setFileFavoriteBusy(false))
+      } finally {
+        setFileFavoriteBusy(false)
+      }
+    })()
   }, [bench, file, fileFavorite, fileFavoriteBusy, onFileFavoriteChange, pushNotice])
+
+  /** #57: 右クリックで選んだフォルダへ保存する（既に★なら移動）。 */
+  const saveFavoriteToFolder = useCallback(
+    async (folderId: number | null) => {
+      const target = file
+      if (!target) return
+      if (bench) {
+        pushNotice('ベンチモードでは保存されません', 'error')
+        throw new Error('bench')
+      }
+      try {
+        await saveFileFavorite(target.id, true, folderId)
+        setFileFavorite(true)
+        setFileFavoriteFolder(folderId)
+        onFileFavoriteChange?.(target.id, true)
+        pushNotice(
+          favoriteToastMessage({
+            wasFavorite: fileFavorite,
+            next: true,
+            folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
+          }),
+        )
+      } catch (cause) {
+        pushNotice(`保存できませんでした: ${describeError(cause)}`, 'error')
+        throw cause
+      }
+    },
+    [bench, file, fileFavorite, onFileFavoriteChange, pushNotice],
+  )
 
   const applyRating = useCallback(
     (rating: number | null) => {
@@ -1444,6 +1502,7 @@ export function Lightbox({
             title={markHint}
           >
             <Button
+              ref={favoriteButtonRef}
               variant="ghost"
               size="icon-xs"
               className={cn(
@@ -1452,13 +1511,41 @@ export function Lightbox({
               )}
               aria-label={favorite ? 'お気に入りから外す（Shift+F）' : 'お気に入りに追加（Shift+F）'}
               aria-pressed={favorite}
-              title={favorite ? 'お気に入りから外す（Shift+F）' : 'お気に入りに追加（Shift+F）'}
+              title={
+                favorite
+                  ? 'お気に入りから外す（Shift+F・右クリックでフォルダ）'
+                  : 'お気に入りに追加（Shift+F・右クリックでフォルダ）'
+              }
               disabled={fileFavoriteBusy}
               data-lightbox-favorite-toggle
+              data-lightbox-favorite-folder={fileFavoriteFolder ?? ''}
               onClick={toggleFavorite}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                setFolderPicker({ x: event.clientX, y: event.clientY })
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  setFolderPicker({ x: rect.left, y: rect.bottom })
+                }
+              }}
             >
               <Heart className={cn(favorite && 'fill-current')} aria-hidden="true" />
             </Button>
+            {folderPicker && file && (
+              <FavoriteFolderPopover
+                fileId={file.id}
+                currentFolderId={fileFavoriteFolder}
+                anchor={folderPicker}
+                onSelect={saveFavoriteToFolder}
+                onClose={() => setFolderPicker(null)}
+                returnFocus={() => favoriteButtonRef.current?.focus()}
+              />
+            )}
             {workId !== undefined && (
               <>
                 <RatingStars

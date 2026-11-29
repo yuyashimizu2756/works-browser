@@ -345,6 +345,8 @@ export type FileSummary = {
   thumb_error: string | null
   /** #51: このファイルがお気に入りか（★はファイル単位）。 */
   favorite: boolean
+  /** #57: 所属するお気に入りフォルダ。`favorite` かつ null は未分類。 */
+  favorite_folder_id: number | null
 }
 
 /** `list_files` / `get_work_files` に渡す条件。 */
@@ -522,6 +524,8 @@ export type AppConfig = {
   comfy_url: string
   /** #73: ComfyUI の workflows フォルダ。空なら未設定。 */
   comfy_workflows_dir: string
+  /** #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。null は未分類。 */
+  last_favorite_folder: number | null
 }
 
 /** サムネイルキャッシュの使用量（#8）。 */
@@ -588,6 +592,19 @@ export type SmartFolder = {
   query_json: string
   sort_order: number
   created_at: number
+}
+
+/** #57: お気に入りフォルダ（Rust 側 `db::FavoriteFolder`）。親子は `parent_id`。 */
+export type FavoriteFolder = {
+  id: number
+  /** null は最上位。 */
+  parent_id: number | null
+  name: string
+  /** 同じ親の中での並び順。 */
+  sort_order: number
+  created_at: number
+  /** このフォルダ直下のお気に入りファイル数（子フォルダは含めない）。 */
+  count: number
 }
 
 /** `find_works` に渡すページング条件。 */
@@ -739,9 +756,9 @@ export const api = {
       rating: mark.rating,
       note: mark.note ?? null,
     }),
-  /** #51: ファイルのお気に入りを切り替える（保存後の値を返す）。 */
-  setFileFavorite: (fileId: number, favorite: boolean) =>
-    invoke<boolean>('set_file_favorite', { fileId, favorite }),
+  /** #51 / #57: ファイルのお気に入りを切り替える（保存先フォルダは省略で未分類）。 */
+  setFileFavorite: (fileId: number, favorite: boolean, folderId?: number | null) =>
+    invoke<boolean>('set_file_favorite', { fileId, favorite, folderId: folderId ?? null }),
   /** #6: 作品詳細を開いた記録（`open_count += 1`）。 */
   recordOpen: (workId: number) => invoke<WorkMark>('record_open', { workId }),
   /** ファイルモード（#21）。`files` + `works` を JOIN して 600 件ずつ返す。 */
@@ -857,6 +874,16 @@ export const api = {
     invoke<SmartFolder>('rename_smart_folder', { id, name }),
   /** #69: スマートフォルダを消す（保存した条件だけ）。 */
   deleteSmartFolder: (id: number) => invoke<void>('delete_smart_folder', { id }),
+  /** #57: お気に入りフォルダの一覧（ツリー順: 親 → 子、兄弟は並び順）。 */
+  listFavoriteFolders: () => invoke<FavoriteFolder[]>('list_favorite_folders'),
+  /** #57: フォルダを作る（同じ親に同名があると reject）。 */
+  createFavoriteFolder: (parentId: number | null, name: string) =>
+    invoke<FavoriteFolder>('create_favorite_folder', { parentId, name }),
+  /** #57: フォルダ名を変える（同じ親に同名があると reject）。 */
+  renameFavoriteFolder: (id: number, name: string) =>
+    invoke<FavoriteFolder>('rename_favorite_folder', { id, name }),
+  /** #57: フォルダを消す。中身は未分類へ移り、ファイルは消えない。 */
+  deleteFavoriteFolder: (id: number) => invoke<void>('delete_favorite_folder', { id }),
   /** エクスプローラでファイルを選択 / 作品フォルダを開く（#5）。 */
   revealFile: (fileId: number) => invoke<void>('reveal_file', { fileId }),
   revealWork: (workId: number) => invoke<void>('reveal_work', { workId }),

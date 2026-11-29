@@ -79,6 +79,7 @@ const FALLBACK_SETTINGS: AppSettings = {
     show_intermediate_files: false,
     comfy_url: 'http://127.0.0.1:8188',
     comfy_workflows_dir: '',
+    last_favorite_folder: null,
   },
   config_path: '%APPDATA%\\works-browser\\config.json',
   roots: [],
