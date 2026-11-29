@@ -37,10 +37,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis",
-      "msi"
-    ],
+    "targets": ["nsis", "msi"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -48,16 +45,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": [
-      "binaries/ffmpeg"
-    ],
+    "externalBin": ["binaries/ffmpeg"],
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "languages": [
-          "Japanese",
-          "English"
-        ],
+        "languages": ["Japanese", "English"],
         "displayLanguageSelector": false
       }
     }
