@@ -100,6 +100,7 @@ npm run test:watch  # 変更を監視
 | `tests/lightbox-menu-gestures.test.tsx` | メニューの `Esc` / 外側クリックとフォーカス復帰、タグ入力中の `t` / `1`、動画の再生完了で次へ |
 | `tests/lightbox-delete-index.test.tsx` | 削除 → 一覧の読み直し後に履歴（`fileIndex`）も 1 つ前へ / 空なら閉じる |
 | `tests/favorite-folder-popover.test.tsx` | #57 の★（1 クリック保存 / 解除 / 失敗時のロールバック）と保存先ポップオーバー（未分類・フォルダ選択・新規作成・同名エラー） |
+| `tests/list-lightbox-back.test.tsx` | #73: 一覧のライトボックスを「戻る」で閉じる（ブックマーク / ファイル一覧・二度目でライブラリ・Esc の非干渉） |
 
 **新規テストが落ちたら CI の `Frontend unit tests` が赤くなります。**
 わざと壊して確認する場合:
