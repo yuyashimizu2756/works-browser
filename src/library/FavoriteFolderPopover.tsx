@@ -5,12 +5,13 @@
  * 右クリック（またはメニューキー / Shift+F10）で開く。選んだフォルダは
  * 次回の 1 クリックの保存先になる（保存は `onSelect` 側 = 親が行う）。
  */
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Folder, FolderPlus, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ToastMessage, pushToast } from '@/components/ToastStack'
+import { useBackLayer } from '../lib/backLayer'
 import { flattenFavoriteFolders, favoriteFolderPath } from '../lib/favorite'
 import { describeError } from '../lib/format'
 import {
@@ -64,6 +65,14 @@ export function FavoriteFolderPopover({
   const panelId = useId()
   const style = useMemo(() => panelPosition(anchor), [anchor])
 
+  // #74: 開いている間は「戻る」の最前面の層として登録する。Esc と同じく、
+  // 閉じたらトリガー（★）へフォーカスを戻す。
+  const closeWithFocus = useCallback(() => {
+    onClose()
+    returnFocus?.()
+  }, [onClose, returnFocus])
+  useBackLayer(true, closeWithFocus)
+
   useEffect(() => {
     // 開くたびに読み直す（別画面で作ったフォルダ・削除を反映する）。
     void refreshFavoriteFolders()
@@ -78,8 +87,7 @@ export function FavoriteFolderPopover({
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
-      onClose()
-      returnFocus?.()
+      closeWithFocus()
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown, true)
@@ -87,7 +95,7 @@ export function FavoriteFolderPopover({
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [onClose, returnFocus])
+  }, [closeWithFocus, onClose])
 
   useEffect(() => {
     rootRef.current?.querySelector<HTMLElement>('[data-favorite-folder-item]')?.focus()

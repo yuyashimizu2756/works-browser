@@ -6,11 +6,24 @@ import * as DialogPrimitive from "radix-ui/dialog"
 
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
+import { useBackLayer } from "@/lib/backLayer"
 
 function Dialog({
+  open,
+  onOpenChange,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  // #74: 開いている間は「戻る」の最前面の層として登録する。
+  // 呼び出し側（各ダイアログ）では登録しない（二重登録防止）。
+  useBackLayer(Boolean(open), () => onOpenChange?.(false))
+  return (
+    <DialogPrimitive.Root
+      data-slot="dialog"
+      open={open}
+      onOpenChange={onOpenChange}
+      {...props}
+    />
+  )
 }
 
 function DialogTrigger({

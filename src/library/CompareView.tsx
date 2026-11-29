@@ -14,6 +14,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Film, ImageIcon, Pause, Play, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
+import { useBackLayer } from '../lib/backLayer'
 import { canPan, clampCompareZoom, compareLayout, zoomAfterWheel } from '../lib/compare'
 import { isActivatableTarget, isEditableTarget } from '../lib/shortcuts'
 import type { CompareItem } from './compareItems'
@@ -35,6 +36,9 @@ type Drag = { pointerId: number; x: number; y: number; originX: number; originY:
 type Tab = 'side' | 'diff'
 
 export function CompareView({ items, onClose, bench, shielded = false }: Props) {
+  // #74: 比較ビューも「戻る」で閉じる層として登録する（Esc は従来どおり）。
+  useBackLayer(!shielded, onClose)
+
   // 2〜4 枚に丸める（呼び出し側でも保証しているが、DOM 側でも崩れないように）
   const visible = items.slice(0, 4)
   const layout = compareLayout(visible.length)

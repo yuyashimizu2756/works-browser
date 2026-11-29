@@ -132,8 +132,6 @@ type Props = {
   onOpenWork: (work: WorkSummary, startFileId?: number | null) => void
   /** #64: ファイル一覧のライトボックスが開いている間、App 側の確認ダイアログを前面に出す。 */
   onLightboxOpenChange?: (open: boolean) => void
-  /** #73: 値が変わったらファイル一覧のライトボックスを閉じる（App の「戻る」から）。 */
-  lightboxCloseToken?: number
   onOpenRoots: () => void
   /** #100: `?q=` / 空状態のショット用の初期検索語。 */
   initialSearch?: string
@@ -183,7 +181,6 @@ export function LibraryView({
   rootAccents,
   onOpenWork,
   onLightboxOpenChange,
-  lightboxCloseToken = 0,
   onOpenRoots,
   initialSearch,
   initialFilters,
@@ -1239,7 +1236,6 @@ export function LibraryView({
             onDeleteSelected={onDeleteFiles}
             shielded={shielded}
             onLightboxOpenChange={handleFileLightboxOpenChange}
-            lightboxCloseToken={lightboxCloseToken}
             initialSelection={fileSelectionRef.current}
             onSelectionChange={handleFileSelectionChange}
             restoreScrollTop={scrollTops.current.files}

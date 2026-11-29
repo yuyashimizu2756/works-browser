@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ToastMessage, pushToast } from '@/components/ToastStack'
 import type { FileKindFilter, FileSortKey, FileSummary, RootInfo } from '../api'
+import { useBackLayer } from '../lib/backLayer'
 import { canCompare } from '../lib/compare'
 import { favoriteToastMessage, favoriteFolderName, resolveFavoriteClick } from '../lib/favorite'
 import { describeError, formatBytes, formatCount } from '../lib/format'
@@ -77,8 +78,6 @@ type Props = {
   shielded?: boolean
   /** #64: ライトボックスが開いている間、App 側の確認ダイアログを前面に出す。 */
   onLightboxOpenChange?: (open: boolean) => void
-  /** #73: 値が変わったら一覧のライトボックスを閉じる（App の「戻る」から）。 */
-  lightboxCloseToken?: number
   onOpenRoots: () => void
   /** 削除後に選択を解除するためのトークン（App が削除成功時に増やす）。 */
   selectionResetToken?: number
@@ -127,7 +126,6 @@ export function FilesView({
   onViewModeChange,
   shielded = false,
   onLightboxOpenChange,
-  lightboxCloseToken = 0,
   onOpenRoots,
   selectionResetToken = 0,
   onDeleteSelected,
@@ -177,14 +175,8 @@ export function FilesView({
     return () => onLightboxOpenChange?.(false)
   }, [lightboxIndex, onLightboxOpenChange])
 
-  // #73: App の「戻る」で一覧のライトボックスを閉じる。トークンが変わったときだけ閉じ、
-  // 開いていなければ何もしない（マウント直後の値でも閉じないよう前回値を覚える）。
-  const lightboxCloseTokenRef = useRef(lightboxCloseToken)
-  useEffect(() => {
-    if (lightboxCloseTokenRef.current === lightboxCloseToken) return
-    lightboxCloseTokenRef.current = lightboxCloseToken
-    setLightboxIndex(null)
-  }, [lightboxCloseToken])
+  // #74: 一覧のライトボックスも「戻る」で閉じる層として登録する（#73 の token 方式を統合）。
+  useBackLayer(lightboxIndex !== null, closeLightbox)
 
   const showToast = useCallback((message: string) => {
     pushToast({
