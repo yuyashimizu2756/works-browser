@@ -91,6 +91,7 @@ pub fn run() {
             commands::tag_suggestions,
             commands::get_work_mark,
             commands::set_work_mark,
+            commands::set_file_favorite,
             commands::record_open,
             commands::list_files,
             commands::get_work,

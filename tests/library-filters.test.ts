@@ -26,7 +26,6 @@ describe('#120 ライブラリの絞り込み', () => {
       rootId: null,
       tagId: null,
       minRating: null,
-      favorite: false,
       metaSearch: false,
       sort: 'mtime',
       sortDir: defaultDirFor('mtime'),
@@ -44,7 +43,7 @@ describe('#120 ライブラリの絞り込み', () => {
     expect(cleared.fileRootId).toBeNull()
   })
 
-  it('すべて解除は検索・種類・タグ・評価・お気に入り・生成情報を初期値へ戻す', () => {
+  it('すべて解除は検索・種類・タグ・評価・生成情報を初期値へ戻す', () => {
     const populated = {
       ...defaultLibraryFilters(),
       search: 'プロンプト',
@@ -52,7 +51,6 @@ describe('#120 ライブラリの絞り込み', () => {
       rootId: 2,
       tagId: 5,
       minRating: 4,
-      favorite: true,
       metaSearch: true,
       sort: 'title' as const,
       sortDir: 'asc' as const,
@@ -66,7 +64,6 @@ describe('#120 ライブラリの絞り込み', () => {
       rootId: null,
       tagId: null,
       minRating: null,
-      favorite: false,
       metaSearch: false,
     })
     // 並び順とファイルモード側のルートは別操作なので保つ

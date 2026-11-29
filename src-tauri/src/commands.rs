@@ -246,7 +246,7 @@ pub fn cancel_scan(state: State<'_, AppState>) -> Result<bool, String> {
 
 /// 作品一覧（並び順: `mtime` | `title` | `size` | `files` | `last_opened` | `open_count`）。
 ///
-/// `tag_id` / `favorite` / `min_rating` でタグ・お気に入り・評価の絞り込みができる（#6）。
+/// `tag_id` / `min_rating` でタグ・評価の絞り込みができる（#6）。
 #[tauri::command]
 pub fn list_works(
     state: State<'_, AppState>,
@@ -254,12 +254,10 @@ pub fn list_works(
     offset: Option<i64>,
     sort: Option<String>,
     tag_id: Option<i64>,
-    favorite: Option<bool>,
     min_rating: Option<i64>,
 ) -> Result<Vec<WorkSummary>, String> {
     let filter = WorkFilter {
         tag_id,
-        favorite,
         min_rating,
         sort: sort.unwrap_or_else(|| "mtime".to_string()),
         limit: limit.unwrap_or(50).clamp(1, 1000),
@@ -275,9 +273,8 @@ pub fn list_works(
 /// 作品一覧の検索・絞り込み・ページング（ライブラリ画面のグリッド用）。
 ///
 /// `search` はタイトルと作品パスの部分一致、`kind` は `video`（動画あり）/
-/// `image`（画像のみ）、`root_id` はルート絞り込み。`tag_id` / `favorite` /
-/// `min_rating` は #6 のタグ・お気に入り・評価の絞り込み。`total` は仮想スクロールの
-/// 行数計算に使う。
+/// `image`（画像のみ）、`root_id` はルート絞り込み。`tag_id` / `min_rating` は
+/// #6 のタグ・評価の絞り込み。`total` は仮想スクロールの行数計算に使う。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn find_works(
@@ -290,7 +287,6 @@ pub fn find_works(
     kind: Option<String>,
     root_id: Option<i64>,
     tag_id: Option<i64>,
-    favorite: Option<bool>,
     min_rating: Option<i64>,
     dir: Option<String>,
     meta_query: Option<String>,
@@ -300,7 +296,6 @@ pub fn find_works(
         kind,
         root_id,
         tag_id,
-        favorite,
         min_rating,
         meta_query: meta_query.filter(|value| !value.trim().is_empty()),
         sort: sort.unwrap_or_else(|| "mtime".to_string()),
@@ -371,25 +366,34 @@ pub fn tag_suggestions(
     db::tag_suggestions(&conn, work_id, limit.unwrap_or(20)).map_err(|error| error_message(&error))
 }
 
-/// お気に入り・評価・メモ。未設定なら全 false / 未評価 / 0 回を返す。
+/// 評価・メモ。未設定なら未評価 / 0 回を返す。
 #[tauri::command]
 pub fn get_work_mark(state: State<'_, AppState>, work_id: i64) -> Result<WorkMark, String> {
     let conn = open(&state)?;
     db::get_work_mark(&conn, work_id).map_err(|error| error_message(&error))
 }
 
-/// お気に入り・評価（1〜5・`null` で解除）・メモを保存する。
+/// 評価（1〜5・`null` で解除）・メモを保存する（#51: お気に入りはファイル単位）。
 #[tauri::command]
 pub fn set_work_mark(
     state: State<'_, AppState>,
     work_id: i64,
-    favorite: Option<bool>,
     rating: Option<i64>,
     note: Option<String>,
 ) -> Result<WorkMark, String> {
     let conn = open(&state)?;
-    db::set_work_mark(&conn, work_id, favorite.unwrap_or(false), rating, note)
-        .map_err(|error| error_message(&error))
+    db::set_work_mark(&conn, work_id, rating, note).map_err(|error| error_message(&error))
+}
+
+/// #51: ファイルのお気に入りを切り替える（作品単位の `set_work_mark` とは別）。
+#[tauri::command]
+pub fn set_file_favorite(
+    state: State<'_, AppState>,
+    file_id: i64,
+    favorite: bool,
+) -> Result<bool, String> {
+    let conn = open(&state)?;
+    db::set_file_favorite(&conn, file_id, favorite).map_err(|error| error_message(&error))
 }
 
 /// 作品詳細を開いたことを記録する（`open_count += 1` / `last_opened_at` 更新）。

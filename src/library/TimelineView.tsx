@@ -10,7 +10,7 @@ import type { LibraryViewMode } from '../lib/viewMode'
 import { rootAccentFor } from './accents'
 import { GRID_GAP, gridMetricsFor, skeletonMetricsFor } from './gridMetrics'
 import { SkeletonCards } from './SkeletonCards'
-import { FavoriteToggle, ThumbnailToggle, ToolbarShell, ViewModeSegment } from './Toolbar'
+import { ThumbnailToggle, ToolbarShell, ViewModeSegment } from './Toolbar'
 import { useScrollRestore } from './useScrollRestore'
 import type { WorkPageSource } from './useWorkFeed'
 import { useWorkFeed } from './useWorkFeed'
@@ -57,11 +57,6 @@ type Props = {
   selectedIds: ReadonlySet<number>
   onOpenWork: (work: WorkSummary) => void
   onToggle: (work: WorkSummary, modifiers: WorkSelectModifiers) => void
-  /** #49: ツールバーのお気に入りフィルタ（作品一覧と共有）。 */
-  favorite: boolean
-  onToggleFavoriteFilter: () => void
-  /** #49: カードの★。 */
-  onToggleWorkFavorite: (work: WorkSummary, next: boolean) => Promise<void>
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
@@ -88,9 +83,6 @@ export function TimelineView({
   selectedIds,
   onOpenWork,
   onToggle,
-  favorite,
-  onToggleFavoriteFilter,
-  onToggleWorkFavorite,
   viewMode,
   onViewModeChange,
   restoreScrollTop,
@@ -103,7 +95,6 @@ export function TimelineView({
       rootId: null,
       sort: 'mtime',
       dir: 'desc',
-      favorite,
     },
     source,
     refreshToken,
@@ -246,11 +237,6 @@ export function TimelineView({
           )}
         </p>
         <div className="ml-auto flex flex-none items-center gap-3">
-          <FavoriteToggle
-            active={favorite}
-            count={favorite ? feed.total : undefined}
-            onToggle={onToggleFavoriteFilter}
-          />
           <ThumbnailToggle
             visible={thumbnailsVisible}
             onToggle={onToggleThumbnails}
@@ -344,7 +330,6 @@ export function TimelineView({
                               coverHeight={metrics.coverHeight}
                               onToggle={onToggle}
                               onOpen={onOpenWork}
-                              onToggleFavorite={onToggleWorkFavorite}
                             />
                           </div>
                         ))}

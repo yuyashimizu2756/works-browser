@@ -384,10 +384,9 @@ export function WorkDetail({
     return feed.files.find((file) => file.id === id) ?? null
   }, [feed.files])
 
-  /** 評価・お気に入りは作品 1 件（詳細画面のヘッダと同じ）に効かせる。 */
+  /** 評価は作品 1 件（詳細画面のヘッダと同じ）に効かせる。 */
   const applyWorkMark = useCallback(
     async (change: (mark: WorkMark) => {
-      favorite: boolean
       rating: number | null
       note?: string | null
     }) => {
@@ -395,7 +394,7 @@ export function WorkDetail({
       if (bench) return
       const mark = await tagData().getWorkMark(work.id)
       await tagData().setWorkMark(work.id, change(mark))
-      // ヘッダの星 / ハート（WorkMarksBar）を読み直す
+      // ヘッダの星（WorkMarksBar）を読み直す
       notifyMarkChanged(work.id)
     },
     [bench, work.id],
@@ -409,7 +408,6 @@ export function WorkDetail({
         return
       }
       void applyWorkMark((mark) => ({
-        favorite: mark.favorite,
         rating,
         note: mark.note ?? null,
       }))
@@ -419,22 +417,36 @@ export function WorkDetail({
     [applyWorkMark, bench, showToast],
   )
 
+  /** #51: ファイルの★。押した瞬間の見た目はタイルが楽観更新し、ここで保存する。 */
+  const handleFileFavorite = useCallback(
+    async (file: FileSummary, next: boolean) => {
+      if (bench) {
+        showToast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        await api.setFileFavorite(file.id, next)
+        feed.updateFile(file.id, { favorite: next })
+        showToast(next ? 'お気に入りに追加しました' : 'お気に入りから外しました')
+      } catch (cause) {
+        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [bench, feed, showToast],
+  )
+
+  /** F: フォーカス中のファイルの★を切り替える。 */
   const handleFavorite = useCallback(() => {
-    // #14: ベンチ / デモでは保存せず、理由だけ案内する
-    if (bench) {
-      showToast('ベンチモードでは保存されません')
+    const file = focusedFile()
+    if (!file) {
+      showToast('★を切り替えるファイルにフォーカスしてください（j / k）')
       return
     }
-    void applyWorkMark((mark) => ({
-      favorite: !mark.favorite,
-      rating: mark.rating,
-      note: mark.note ?? null,
-    }))
-      .then(() => showToast('お気に入りを切り替えました'))
-      .catch((cause: unknown) =>
-        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`),
-      )
-  }, [applyWorkMark, bench, showToast])
+    void handleFileFavorite(file, !file.favorite).catch(() => {
+      // 失敗はハンドラ側でトースト済み
+    })
+  }, [focusedFile, handleFileFavorite, showToast])
 
   const handleFocusMove = useCallback(
     (delta: 1 | -1) => {
@@ -817,6 +829,7 @@ export function WorkDetail({
           onLoadMore={feed.loadMore}
           onOpen={openLightbox}
           onToggle={handleToggle}
+          onToggleFavorite={handleFileFavorite}
           selectedIds={selectedIds}
           rootLabels={rootLabels}
           rootAccents={rootAccents}
@@ -854,6 +867,9 @@ export function WorkDetail({
               onDeleteSelected
                 ? (file) => requestDeleteFiles([file], { permanent: false })
                 : undefined
+            }
+            onFileFavoriteChange={(fileId, favorite) =>
+              feed.updateFile(fileId, { favorite })
             }
           />
         </Suspense>

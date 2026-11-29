@@ -2,7 +2,8 @@
  * 作品詳細ヘッダの評価・タグ・開封回数（#6 / #99）。
  *
  * マウント時に `record_open` を 1 回呼び、`open_count` / `last_opened_at` を記録する。
- * 評価・お気に入りは押した瞬間に保存する。タグは `TagEditor` のダイアログで編集する。
+ * 評価は押した瞬間に保存する。タグは `TagEditor` のダイアログで編集する。
+ * #51: お気に入りはファイル単位に移したので、このバーには無い。
  *
  * #14: ベンチ / デモ（`?bench=N&demo=1`）では実 DB に書き込まない。表示は固定値
  * （`BENCH_MARK` / `BENCH_TAGS`）にし、保存系の操作は disabled + ツールチップ案内にする。
@@ -10,14 +11,12 @@
  * #13: 実 DB ではマークの読み込みが終わるまで操作させない（`loaded`）。保存に失敗したら
  * 楽観更新を戻し、書き込み開始後に届いた GET は捨てる。
  *
- * レイアウト（#99）: 評価は独立した行（星 + 数値 / 未評価）。お気に入り・タグ・開封数は
- * 右側の補助情報へ寄せ、星のラベルと「未評価」が重複しないようにする。
+ * レイアウト（#99）: 評価は独立した行（星 + 数値 / 未評価）。タグ・開封数は
+ * 右側の補助情報へ寄せる。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Check, Heart } from 'lucide-react'
-import { cn } from 'cn'
-import { Button } from '@/components/ui/button'
+import { Check } from 'lucide-react'
 import type { Tag, WorkMark } from '../api'
 import { describeError } from '../lib/format'
 import { RatingStars } from './RatingStars'
@@ -26,7 +25,6 @@ import { emptyMark, MARK_CHANGED_EVENT, notifyTagsChanged, tagData } from './tag
 
 /** #14: ベンチ / デモで表示する固定値（読み書きしない）。 */
 const BENCH_MARK: Omit<WorkMark, 'work_id'> = {
-  favorite: true,
   rating: 4,
   note: null,
   last_opened_at: null,
@@ -183,7 +181,7 @@ export function WorkMarksBar({ workId, bench = false, rootLabel = '', meta }: Pr
    * 読み込み前は入口で止める（古い `rating: null` を保存しない）。
    */
   const change = useCallback(
-    (next: { favorite: boolean; rating: number | null }) => {
+    (next: { rating: number | null }) => {
       // #14: ベンチ / デモでは保存しない
       if (bench) return
       if (!loadedRef.current) return
@@ -197,7 +195,6 @@ export function WorkMarksBar({ workId, bench = false, rootLabel = '', meta }: Pr
       setMark((prev) => ({ ...prev, ...next }))
       void tagData()
         .setWorkMark(forWork, {
-          favorite: next.favorite,
           rating: next.rating,
           note: current.note,
         })
@@ -247,38 +244,6 @@ export function WorkMarksBar({ workId, bench = false, rootLabel = '', meta }: Pr
             <span aria-hidden="true">·</span>
           </>
         )}
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-label={mark.favorite ? 'お気に入りから外す' : 'お気に入りに追加'}
-          aria-pressed={mark.favorite}
-          data-favorite={mark.favorite ? 'true' : 'false'}
-          title={
-            bench
-              ? BENCH_SAVE_HINT
-              : loaded
-                ? mark.favorite
-                  ? 'お気に入りから外す（F）'
-                  : 'お気に入りに追加（F）'
-                : '評価を読み込んでいます…'
-          }
-          disabled={bench || !loaded || busy}
-          className={cn(
-            'h-5 gap-1 rounded-full px-1 text-xs font-normal',
-            mark.favorite
-              ? 'text-[var(--brand)] hover:text-[var(--brand)]'
-              : 'text-[var(--text-secondary)]',
-          )}
-          onClick={() => change({ favorite: !mark.favorite, rating: mark.rating })}
-        >
-          <Heart
-            className={cn('size-3', mark.favorite && 'fill-current')}
-            aria-hidden="true"
-          />
-          お気に入り
-        </Button>
 
         {mark.open_count > 0 && (
           <>
@@ -344,11 +309,9 @@ export function WorkMarksBar({ workId, bench = false, rootLabel = '', meta }: Pr
       >
         <span className="text-xs text-[var(--text-secondary)]">評価</span>
         <RatingStars
-          favorite={mark.favorite}
           rating={mark.rating}
-          onChange={(next) => change({ favorite: next.favorite, rating: next.rating })}
+          onChange={(next) => change({ rating: next })}
           disabled={bench || !loaded || busy}
-          showFavorite={false}
           showLabel={false}
         />
         <span

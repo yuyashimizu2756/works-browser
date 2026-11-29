@@ -18,9 +18,11 @@ export type TagData = {
   getWorkMark: (workId: number) => Promise<WorkMark>
   setWorkMark: (
     workId: number,
-    mark: { favorite: boolean; rating: number | null; note?: string | null },
+    mark: { rating: number | null; note?: string | null },
   ) => Promise<WorkMark>
   recordOpen: (workId: number) => Promise<WorkMark>
+  /** #51: ファイルのお気に入りを切り替える。 */
+  setFileFavorite: (fileId: number, favorite: boolean) => Promise<boolean>
 }
 
 const dbTagData: TagData = {
@@ -33,6 +35,7 @@ const dbTagData: TagData = {
   getWorkMark: (workId) => api.getWorkMark(workId),
   setWorkMark: (workId, mark) => api.setWorkMark(workId, mark),
   recordOpen: (workId) => api.recordOpen(workId),
+  setFileFavorite: (fileId, favorite) => api.setFileFavorite(fileId, favorite),
 }
 
 let override: TagData | null = null
@@ -73,7 +76,6 @@ export function subscribeTags(listener: () => void): () => void {
 export function emptyMark(workId: number): WorkMark {
   return {
     work_id: workId,
-    favorite: false,
     rating: null,
     note: null,
     last_opened_at: null,

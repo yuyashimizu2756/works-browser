@@ -20,7 +20,7 @@ const MARK_CHANGED = 'works-browser:mark-changed'
 function createFakeTagData() {
   const marks = new Map<number, WorkMark>()
   const tags: Tag[] = [{ id: 1, name: '猫', color: '#22d3ee', created_at: 0, works: 0 }]
-  const saved: { favorite: boolean; rating: number | null; note?: string | null }[] = []
+  const saved: { rating: number | null; note?: string | null }[] = []
   const data: TagData = {
     listTags: async () => tags,
     createTag: async (name, color) => {
@@ -40,6 +40,7 @@ function createFakeTagData() {
       return next
     },
     recordOpen: async (workId) => marks.get(workId) ?? emptyMark(workId),
+    setFileFavorite: async (_fileId, favorite) => favorite,
   }
   return { data, marks, saved, tags }
 }
@@ -82,18 +83,19 @@ afterEach(() => {
 
 describe('#8 上部バーとキーボード', () => {
   it('新しいキーがショートカット定義にあり、既存キーと重ならない', () => {
-    expect(shortcutKeys('detail-favorite')).toBe('Shift+F')
+    expect(shortcutKeys('detail-favorite')).toBe('F')
+    expect(shortcutKeys('detail-fullscreen')).toBe('Shift+F')
     expect(shortcutKeys('detail-rate')).toBe('1〜5')
     expect(shortcutKeys('detail-unrated')).toBe('Shift+0')
     expect(shortcutKeys('detail-tags')).toBe('T')
     expect(shortcutKeys('detail-meta')).toBe('I')
     expect(shortcutKeys('detail-slideshow')).toBe('S')
 
-    expect(
-      matchesShortcut('detail-favorite', { key: 'F', shiftKey: true }),
-    ).toBe(true)
-    // `F` 単独は全画面のまま（お気に入りにはならない）
-    expect(matchesShortcut('detail-favorite', { key: 'F' })).toBe(false)
+    expect(matchesShortcut('detail-favorite', { key: 'F' })).toBe(true)
+    // Shift+F は全画面（お気に入りにはならない）
+    expect(matchesShortcut('detail-favorite', { key: 'F', shiftKey: true })).toBe(false)
+    expect(matchesShortcut('detail-fullscreen', { key: 'F', shiftKey: true })).toBe(true)
+    expect(matchesShortcut('detail-fullscreen', { key: 'F' })).toBe(false)
     // 評価の 1〜5 は Shift 付きでは反応しない
     expect(matchesShortcut('detail-rate', { key: '3' })).toBe(true)
     expect(matchesShortcut('detail-rate', { key: '3', shiftKey: true })).toBe(false)
@@ -102,9 +104,12 @@ describe('#8 上部バーとキーボード', () => {
     expect(matchesShortcut('detail-unrated', { code: 'Digit0', shiftKey: true })).toBe(true)
   })
 
-  it('Shift+F でお気に入り、1〜5 と Shift+0 で評価が保存される', async () => {
+  it('F で表示中ファイルのお気に入り、1〜5 と Shift+0 で評価が保存される', async () => {
     const fake = createFakeTagData()
     setTagData(fake.data)
+    const setFileFavorite = vi
+      .spyOn(api, 'setFileFavorite')
+      .mockResolvedValue(true)
     const changed = vi.fn()
     window.addEventListener(MARK_CHANGED, changed)
     renderLightbox()
@@ -115,7 +120,7 @@ describe('#8 上部バーとキーボード', () => {
         'false',
       ),
     )
-    // #13: マークの読み込みが終わるまでは操作できない
+    // #13: マークの読み込みが終わるまでは評価できない
     await waitFor(() =>
       expect(document.querySelector('[data-lightbox-marks]')).toHaveAttribute(
         'data-lightbox-marks-loaded',
@@ -123,14 +128,15 @@ describe('#8 上部バーとキーボード', () => {
       ),
     )
 
-    fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
+    fireEvent.keyDown(window, { key: 'F', code: 'KeyF' })
     await waitFor(() =>
       expect(document.querySelector('[data-lightbox-marks]')).toHaveAttribute(
         'data-lightbox-favorite',
         'true',
       ),
     )
-    expect(fake.saved.at(-1)).toMatchObject({ favorite: true })
+    // #51: 作品ではなく、いま見ているファイルに効く
+    expect(setFileFavorite).toHaveBeenCalledWith(11, true)
 
     fireEvent.keyDown(window, { key: '3', code: 'Digit3' })
     await waitFor(() =>
@@ -139,6 +145,7 @@ describe('#8 上部バーとキーボード', () => {
         '3',
       ),
     )
+    expect(fake.saved.at(-1)).toMatchObject({ rating: 3 })
 
     fireEvent.keyDown(window, { key: '0', code: 'Digit0', shiftKey: true })
     await waitFor(() =>

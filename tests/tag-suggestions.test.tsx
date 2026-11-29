@@ -44,6 +44,7 @@ function createData(options: { suggestions: TagSuggestion[]; tags?: Tag[] }) {
     getWorkMark: async (workId) => emptyMark(workId),
     setWorkMark: async (workId) => emptyMark(workId),
     recordOpen: async (workId) => emptyMark(workId),
+    setFileFavorite: async (_fileId, favorite) => favorite,
   }
   return { data, tags, setWorkTags, createTag, tagSuggestions }
 }

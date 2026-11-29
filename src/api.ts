@@ -52,8 +52,8 @@ export type WorkSummary = {
   thumb_pending: number
   /** #42: 作品内で生成に失敗した件数。 */
   thumb_failed: number
-  /** #49: お気に入りか（カードの★をホバーしていなくても出せるようにする）。 */
-  favorite: boolean
+  /** #51: この作品のお気に入りファイル数（カードの「★ N」バッジ用）。 */
+  favorite_files: number
 }
 
 export type FileEntry = {
@@ -335,6 +335,8 @@ export type FileSummary = {
   thumb_state: ThumbState
   /** #42: 失敗した理由（短い文字列）。成功・未生成なら null。 */
   thumb_error: string | null
+  /** #51: このファイルがお気に入りか（★はファイル単位）。 */
+  favorite: boolean
 }
 
 /** `list_files` / `get_work_files` に渡す条件。 */
@@ -350,7 +352,7 @@ export type FileQuery = {
   rootId?: number | null
   /** 作品 1 件に絞る（#5 の作品詳細ギャラリー）。 */
   workId?: number | null
-  /** #49: 所属作品がお気に入りのファイルだけ。 */
+  /** #51: このファイルがお気に入りかで絞る（作品単位ではない）。 */
   favorite?: boolean
   /** #60: 生成情報（プロンプト・モデル等）の検索語。 */
   metaQuery?: string
@@ -594,8 +596,6 @@ export type WorkQuery = {
   rootId?: number | null
   /** #6: このタグが付いている作品だけ。 */
   tagId?: number | null
-  /** #6: `true` でお気に入りのみ。 */
-  favorite?: boolean
   /** #6: `marks.rating >= minRating`。 */
   minRating?: number | null
   /** #60: 生成情報（プロンプト・モデル等）の検索語。 */
@@ -619,10 +619,9 @@ export type TagSuggestion = {
   count: number
 }
 
-/** 作品 1 件のお気に入り・評価・開封回数（#6）。 */
+/** 作品 1 件の評価・メモ・開封回数（#6 / #51）。お気に入りはファイル単位。 */
 export type WorkMark = {
   work_id: number
-  favorite: boolean
   /** 1〜5。未評価は null。 */
   rating: number | null
   note: string | null
@@ -690,13 +689,12 @@ export const api = {
   listRoots: () => invoke<RootInfo[]>('list_roots'),
   scanRoot: (rootId: number) => invoke<ScanSummary>('scan_root', { rootId }),
   cancelScan: () => invoke<boolean>('cancel_scan'),
-  listWorks: (limit: number, offset: number, sort: SortKey, filters?: Pick<WorkQuery, 'tagId' | 'favorite' | 'minRating'>) =>
+  listWorks: (limit: number, offset: number, sort: SortKey, filters?: Pick<WorkQuery, 'tagId' | 'minRating'>) =>
     invoke<WorkSummary[]>('list_works', {
       limit,
       offset,
       sort,
       tagId: filters?.tagId ?? null,
-      favorite: filters?.favorite ?? null,
       minRating: filters?.minRating ?? null,
     }),
   findWorks: (query: WorkQuery) =>
@@ -708,7 +706,6 @@ export const api = {
       kind: query.kind ?? null,
       rootId: query.rootId ?? null,
       tagId: query.tagId ?? null,
-      favorite: query.favorite ?? null,
       minRating: query.minRating ?? null,
       dir: query.dir ?? null,
       metaQuery: query.metaQuery ?? null,
@@ -723,18 +720,20 @@ export const api = {
   /** #79: 生成情報の頻出語からタグ候補（この作品だけ）。生成情報が無ければ空配列。 */
   tagSuggestions: (workId: number, limit = 20) =>
     invoke<TagSuggestion[]>('tag_suggestions', { workId, limit }),
-  /** #6: お気に入り・評価（1〜5 / null）・メモ。 */
+  /** #6: 評価（1〜5 / null）・メモ。お気に入りは `setFileFavorite`（#51）。 */
   getWorkMark: (workId: number) => invoke<WorkMark>('get_work_mark', { workId }),
   setWorkMark: (
     workId: number,
-    mark: { favorite: boolean; rating: number | null; note?: string | null },
+    mark: { rating: number | null; note?: string | null },
   ) =>
     invoke<WorkMark>('set_work_mark', {
       workId,
-      favorite: mark.favorite,
       rating: mark.rating,
       note: mark.note ?? null,
     }),
+  /** #51: ファイルのお気に入りを切り替える（保存後の値を返す）。 */
+  setFileFavorite: (fileId: number, favorite: boolean) =>
+    invoke<boolean>('set_file_favorite', { fileId, favorite }),
   /** #6: 作品詳細を開いた記録（`open_count += 1`）。 */
   recordOpen: (workId: number) => invoke<WorkMark>('record_open', { workId }),
   /** ファイルモード（#21）。`files` + `works` を JOIN して 600 件ずつ返す。 */

@@ -28,7 +28,6 @@ type Props = {
 }
 
 export function BulkMarkDialog({ open, onOpenChange, workIds, onApplied }: Props) {
-  const [favorite, setFavorite] = useState(false)
   const [rating, setRating] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -38,14 +37,12 @@ export function BulkMarkDialog({ open, onOpenChange, workIds, onApplied }: Props
   useEffect(() => {
     if (!open || ids.length === 0) return
     let alive = true
-    setFavorite(false)
     setRating(null)
     setError(null)
     void Promise.all(ids.map((workId) => tagData().getWorkMark(workId)))
       .then((marks) => {
         if (!alive) return
         if (marks.length === 0) return
-        setFavorite(marks.every((mark) => mark.favorite))
         const first = marks[0].rating
         setRating(
           marks.every((mark) => mark.rating === first) ? first : null,
@@ -60,17 +57,15 @@ export function BulkMarkDialog({ open, onOpenChange, workIds, onApplied }: Props
   }, [open, ids])
 
   const change = useCallback(
-    (next: { favorite: boolean; rating: number | null }) => {
+    (next: number | null) => {
       if (ids.length === 0) return
-      setFavorite(next.favorite)
-      setRating(next.rating)
+      setRating(next)
       setBusy(true)
       setError(null)
       void Promise.all(
         ids.map((workId) =>
           tagData().setWorkMark(workId, {
-            favorite: next.favorite,
-            rating: next.rating,
+            rating: next,
           }),
         ),
       )
@@ -102,7 +97,6 @@ export function BulkMarkDialog({ open, onOpenChange, workIds, onApplied }: Props
 
         <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2">
           <RatingStars
-            favorite={favorite}
             rating={rating}
             onChange={change}
             disabled={busy || ids.length === 0}

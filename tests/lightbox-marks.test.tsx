@@ -11,6 +11,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Tag, WorkMark } from '../src/api'
+import { api } from '../src/api'
 import { Lightbox } from '../src/library/Lightbox'
 import { WorkMarksBar } from '../src/library/WorkMarksBar'
 import {
@@ -57,11 +58,12 @@ function createTagData(options: {
     getWorkMark: options.getWorkMark ?? (async (workId) => markOf(workId)),
     setWorkMark: options.setWorkMark ?? (async (workId, next) => markOf(workId, next)),
     recordOpen: options.recordOpen ?? (async (workId) => markOf(workId)),
+    setFileFavorite: async (_fileId, favorite) => favorite,
   }
   return data
 }
 
-function renderLightbox() {
+function renderLightbox(overrides: Partial<Parameters<typeof Lightbox>[0]> = {}) {
   const props = {
     files: [makeFile({ id: 11, name: 'a.png' })],
     index: 0,
@@ -73,6 +75,7 @@ function renderLightbox() {
     bench: false,
     workId: 7,
     rootRealPath: 'D:\\Works\\root-1',
+    ...overrides,
   }
   render(<Lightbox {...props} />)
   return props
@@ -94,7 +97,7 @@ afterEach(() => {
 })
 
 describe('#13 ライトボックスのマーク', () => {
-  it('読み込み前は操作できず、既存の評価が消えない', async () => {
+  it('評価の読み込み前は評価できず、既存の評価が消えない', async () => {
     const load = deferred<WorkMark>()
     const setWorkMark = vi.fn(async (workId: number, next: Partial<WorkMark>) =>
       markOf(workId, next),
@@ -108,45 +111,38 @@ describe('#13 ライトボックスのマーク', () => {
     renderLightbox()
 
     expect(marks()).toHaveAttribute('data-lightbox-marks-loaded', 'false')
-    const toggle = document.querySelector('[data-lightbox-favorite-toggle]') as HTMLElement
-    expect(toggle).toBeDisabled()
-    expect(toggle.getAttribute('title')).toContain('読み込')
+    const star = screen.getByRole('button', { name: '4 段階で評価' })
+    expect(star).toBeDisabled()
 
-    // 読み込み前のキー操作は無効（古い値で上書きしない）
-    fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
+    // 読み込み前の評価キーは無効（古い値で上書きしない）
     fireEvent.keyDown(window, { key: '3', code: 'Digit3' })
     fireEvent.keyDown(window, { key: '0', code: 'Digit0', shiftKey: true })
     expect(setWorkMark).not.toHaveBeenCalled()
 
     await act(async () => {
-      load.resolve(markOf(7, { favorite: true, rating: 4 }))
+      load.resolve(markOf(7, { rating: 4 }))
     })
     await waitFor(() => expect(marks()).toHaveAttribute('data-lightbox-marks-loaded', 'true'))
-    expect(marks()).toHaveAttribute('data-lightbox-favorite', 'true')
     expect(marks()).toHaveAttribute('data-lightbox-rating', '4')
-    expect(toggle).toBeEnabled()
+    expect(star).toBeEnabled()
   })
 
-  it('保存に失敗したら楽観更新を戻して通知する', async () => {
-    const save = deferred<WorkMark>()
-    const setWorkMark = vi.fn(() => save.promise)
-    setTagData(
-      createTagData({
-        getWorkMark: async (workId) => markOf(workId, { favorite: true, rating: 4 }),
-        setWorkMark: setWorkMark as TagData['setWorkMark'],
-      }),
-    )
-    renderLightbox()
+  it('★の保存に失敗したら楽観更新を戻して通知する', async () => {
+    const save = deferred<boolean>()
+    vi.spyOn(api, 'setFileFavorite').mockImplementation(() => save.promise)
+    setTagData(createTagData())
+    const props = renderLightbox({ files: [makeFile({ id: 11, name: 'a.png', favorite: true })] })
     await waitFor(() => expect(marks()).toHaveAttribute('data-lightbox-marks-loaded', 'true'))
+    expect(marks()).toHaveAttribute('data-lightbox-favorite', 'true')
 
-    fireEvent.click(screen.getByLabelText('お気に入りから外す（Shift+F）'))
+    fireEvent.click(screen.getByLabelText('お気に入りから外す（F）'))
     expect(marks()).toHaveAttribute('data-lightbox-favorite', 'false')
 
     await act(async () => {
       save.reject(new Error('disk full'))
     })
     await waitFor(() => expect(marks()).toHaveAttribute('data-lightbox-favorite', 'true'))
-    expect(marks()).toHaveAttribute('data-lightbox-rating', '4')
+    expect(props.onFileFavoriteChange).toBeUndefined()
     await waitFor(() =>
       expect(document.querySelector('[data-lightbox-notice]')?.textContent).toContain(
         '保存できませんでした',
@@ -206,13 +202,13 @@ describe('#37 マーク読み込み直後のキー入力（#35 の再発検出�
     return listeners
   }
 
-  it('評価の保存完了前にお気に入りを押しても、古い mark（rating: null）で上書きしない', async () => {
+  it('評価の保存完了前に★を押しても、古い mark（rating: null）で上書きしない', async () => {
     const firstSave = deferred<WorkMark>()
-    const payloads: Array<{ favorite: boolean; rating: number | null }> = []
+    const payloads: Array<{ rating: number | null }> = []
     const setWorkMark = vi.fn(
-      async (workId: number, next: { favorite: boolean; rating: number | null }) => {
-        payloads.push({ favorite: next.favorite, rating: next.rating })
-        // 1 回目（評価）は保存完了を待たせる。2 回目（お気に入り）は即座に返す。
+      async (workId: number, next: { rating: number | null }) => {
+        payloads.push({ rating: next.rating })
+        // 1 回目（評価）は保存完了を待たせる。
         if (payloads.length === 1) return firstSave.promise
         return markOf(workId, next)
       },
@@ -223,6 +219,7 @@ describe('#37 マーク読み込み直後のキー入力（#35 の再発検出�
         setWorkMark: setWorkMark as TagData['setWorkMark'],
       }),
     )
+    const setFileFavorite = vi.spyOn(api, 'setFileFavorite').mockResolvedValue(true)
     const listeners = captureKeydownListeners()
     renderLightbox()
     await waitFor(() => expect(marks()).toHaveAttribute('data-lightbox-marks-loaded', 'true'))
@@ -232,16 +229,16 @@ describe('#37 マーク読み込み直後のキー入力（#35 の再発検出�
 
     // 3 で評価 → 保存はまだ終わらない
     fireEvent.keyDown(window, { key: '3', code: 'Digit3' })
-    expect(payloads[0]).toEqual({ favorite: false, rating: 3 })
+    expect(payloads[0]).toEqual({ rating: 3 })
 
-    // 保存完了前に Shift+F（お気に入り）。リスナー再登録前の 1 フレームを再現する。
+    // 保存完了前に F（★）。#51 で★はファイル単位なので mark を触らない。
     act(() => {
-      staleListener(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', shiftKey: true }))
+      staleListener(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF' }))
     })
 
-    expect(setWorkMark).toHaveBeenCalledTimes(2)
-    // #37: 2 回目が古い mark を掴んでいたら rating が null になり、評価 3 が消える
-    expect(payloads[1]).toEqual({ favorite: true, rating: 3 })
+    // 評価の書き込みは 1 回だけ。★は file 用コマンドへ行く。
+    expect(setWorkMark).toHaveBeenCalledTimes(1)
+    expect(setFileFavorite).toHaveBeenCalledWith(11, true)
 
     await act(async () => {
       firstSave.resolve(markOf(7, { rating: 3 }))
@@ -250,25 +247,28 @@ describe('#37 マーク読み込み直後のキー入力（#35 の再発検出�
     expect(marks()).toHaveAttribute('data-lightbox-favorite', 'true')
   })
 
-  it('work_id が一致しない mark では読み込み済みにせず、キー操作も保存しない', async () => {
+  it('work_id が一致しない mark では評価を読み込み済みにせず、評価キーも保存しない', async () => {
     const setWorkMark = vi.fn(async (workId: number, next: Partial<WorkMark>) =>
       markOf(workId, next),
     )
     setTagData(
       createTagData({
         // #37: 作品切替の取り違えを想定（別作品の mark が返る）
-        getWorkMark: async () => markOf(8, { favorite: true, rating: 5 }),
+        getWorkMark: async () => markOf(8, { rating: 5 }),
         setWorkMark: setWorkMark as TagData['setWorkMark'],
       }),
     )
+    const setFileFavorite = vi.spyOn(api, 'setFileFavorite').mockResolvedValue(true)
     renderLightbox()
 
     await act(async () => {})
     expect(marks()).toHaveAttribute('data-lightbox-marks-loaded', 'false')
 
     fireEvent.keyDown(window, { key: '3', code: 'Digit3' })
-    fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
     expect(setWorkMark).not.toHaveBeenCalled()
+    // #51: ★はファイル単位なので、評価の読み込み状態に関係なく効く。
+    fireEvent.keyDown(window, { key: 'F', code: 'KeyF' })
+    expect(setFileFavorite).toHaveBeenCalledWith(11, true)
   })
 })
 
@@ -350,16 +350,26 @@ describe('#13 作品詳細ヘッダ（WorkMarksBar）のマーク', () => {
     window.dispatchEvent(new CustomEvent(MARK_CHANGED_EVENT, { detail: { workId: 7 } }))
     expect(getCalls).toBe(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'お気に入りに追加' }))
-    await waitFor(() =>
-      expect(document.querySelector('[data-favorite="true"]')).not.toBeNull(),
-    )
+    fireEvent.click(screen.getByRole('button', { name: '5 段階で評価' }))
+    await waitFor(() => expect(screen.getByText('5 / 5')).toBeInTheDocument())
 
     // 書き込み開始後に古い値の GET が届いても、楽観更新を巻き戻さない
     await act(async () => {
-      stale.resolve(markOf(7, { rating: 1, favorite: false }))
+      stale.resolve(markOf(7, { rating: 1 }))
     })
-    expect(document.querySelector('[data-favorite="true"]')).not.toBeNull()
-    expect(screen.getByText('3 / 5')).toBeInTheDocument()
+    expect(screen.getByText('5 / 5')).toBeInTheDocument()
+  })
+
+  it('作品単位の★（お気に入り）ボタンは無い（#51）', async () => {
+    setTagData(createTagData({ recordOpen: async (workId) => markOf(workId, { rating: 3 }) }))
+    render(<WorkMarksBar workId={7} />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-work-marks]')).toHaveAttribute(
+        'data-mark-loaded',
+        'true',
+      ),
+    )
+    expect(screen.queryByRole('button', { name: /お気に入り/ })).toBeNull()
+    expect(document.querySelector('[data-favorite]')).toBeNull()
   })
 })

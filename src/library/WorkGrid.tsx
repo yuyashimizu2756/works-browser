@@ -25,8 +25,6 @@ type Props = {
   onLoadMore: () => void
   onOpen: (work: WorkSummary) => void
   onToggle: (work: WorkSummary, modifiers: WorkSelectModifiers) => void
-  /** #49: カードの★（保存とトーストは親が担当）。 */
-  onToggleFavorite?: (work: WorkSummary, next: boolean) => Promise<void>
   selectedIds: ReadonlySet<number>
   onMarqueeSelect: (works: WorkSummary[], additive: boolean) => void
   onClearSelection: () => void
@@ -75,7 +73,6 @@ export function WorkGrid({
   onLoadMore,
   onOpen,
   onToggle,
-  onToggleFavorite,
   selectedIds,
   onMarqueeSelect,
   onClearSelection,
@@ -311,7 +308,6 @@ export function WorkGrid({
                       coverHeight={metrics.coverHeight}
                       onToggle={onToggle}
                       onOpen={onOpen}
-                      onToggleFavorite={onToggleFavorite}
                       onDragStart={onDragWorkStart}
                       onDragEnd={onDragWorkEnd}
                     />

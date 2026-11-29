@@ -15,7 +15,6 @@ export type SmartFolderQuery = {
   tagId: number | null
   /** 最低評価（1〜5）。未指定は null。 */
   minRating: number | null
-  favorite: boolean
   /** 検索語を生成情報（プロンプト・モデル等）にも当てるか。 */
   metaSearch: boolean
   sort: SortKey
@@ -30,7 +29,6 @@ export type SmartFolderFilterInput = {
   rootId?: unknown
   tagId?: unknown
   minRating?: unknown
-  favorite?: unknown
   metaSearch?: unknown
   sort?: unknown
   dir?: unknown
@@ -80,7 +78,6 @@ export function buildSmartFolderQuery(input: SmartFolderFilterInput = {}): Smart
     rootId: normalizeId(input.rootId),
     tagId: normalizeId(input.tagId),
     minRating: normalizeMinRating(input.minRating),
-    favorite: input.favorite === true,
     metaSearch: input.metaSearch === true,
     sort,
     dir,
@@ -117,7 +114,6 @@ export function smartFolderKey(query: SmartFolderQuery): string {
     normalized.rootId ?? '',
     normalized.tagId ?? '',
     normalized.minRating ?? '',
-    normalized.favorite ? 'fav' : '',
     normalized.metaSearch ? 'meta' : '',
     normalized.sort,
     normalized.dir,

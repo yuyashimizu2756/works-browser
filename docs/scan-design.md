@@ -140,7 +140,7 @@ CREATE TABLE work_tags (
 
 CREATE TABLE marks (
   work_id        INTEGER PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
-  favorite       INTEGER NOT NULL DEFAULT 0,
+  favorite       INTEGER NOT NULL DEFAULT 0,  -- #51 以降は読まない・書かない（列だけ残す）
   rating         INTEGER,             -- 1〜5（未評価は NULL）
   note           TEXT,
   last_opened_at INTEGER,             -- 作品詳細を開いた最終時刻（ms）
@@ -148,9 +148,12 @@ CREATE TABLE marks (
 );
 ```
 
-- `find_works` / `list_works` は `tag_id`（`work_tags` の EXISTS）/ `favorite` /
-  `min_rating` で絞り込める。並び順に `last_opened` / `open_count` を追加した
-  （未開封は末尾）
+- #51 / スキーマ v13: お気に入りは `files.favorite INTEGER NOT NULL DEFAULT 0` に移した。
+  `favorite = 1` だけを引く部分索引 `idx_files_favorite` を張る。`marks.favorite` は使わない。
+- `find_works` / `list_works` は `tag_id`（`work_tags` の EXISTS）/ `min_rating` で
+  絞り込める。並び順に `last_opened` / `open_count` を追加した（未開封は末尾）。
+  `WorkSummary.favorite_files` は作品内の `files.favorite = 1` の件数。
+- `find_files` は `favorite` で `files.favorite` を絞り込む（作品単位ではない）。
 - `record_open(work_id)` が `open_count += 1` と `last_opened_at` を更新する。
   OS は開封回数を残さないためアプリ側で数える
 - タグ名の一意制約は `COLLATE NOCASE`。同じ名前の作成は色の更新として扱う

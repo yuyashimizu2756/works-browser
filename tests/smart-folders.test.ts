@@ -15,7 +15,6 @@ describe('#69 スマートフォルダの条件 JSON', () => {
       rootId: null,
       tagId: null,
       minRating: null,
-      favorite: false,
       metaSearch: false,
       sort: 'mtime',
       dir: 'desc',
@@ -23,14 +22,13 @@ describe('#69 スマートフォルダの条件 JSON', () => {
     expect(buildSmartFolderQuery({ search: '  海  ' }).search).toBe('海')
   })
 
-  it('すべての保存対象（検索語・種類・ルート・タグ・評価・お気に入り・生成情報・並び順・昇降）を持つ', () => {
+  it('すべての保存対象（検索語・種類・ルート・タグ・評価・生成情報・並び順・昇降）を持つ', () => {
     const query = buildSmartFolderQuery({
       search: 'night',
       kind: 'video',
       rootId: 3,
       tagId: 7,
       minRating: 4,
-      favorite: true,
       metaSearch: true,
       sort: 'title',
       dir: 'asc',
@@ -41,7 +39,6 @@ describe('#69 スマートフォルダの条件 JSON', () => {
       rootId: 3,
       tagId: 7,
       minRating: 4,
-      favorite: true,
       metaSearch: true,
       sort: 'title',
       dir: 'asc',
@@ -81,7 +78,6 @@ describe('#69 スマートフォルダの条件 JSON', () => {
       rootId: 2,
       tagId: 5,
       minRating: 3,
-      favorite: true,
       metaSearch: true,
       sort: 'size',
       dir: 'asc',

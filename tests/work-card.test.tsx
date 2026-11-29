@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { WorkSummary } from '../src/api'
 import { formatBytes, formatShortDate } from '../src/lib/format'
@@ -15,7 +15,6 @@ function renderCard(
     rootLabel: string
     onToggle: (work: WorkSummary, modifiers: { ctrl: boolean; shift: boolean }) => void
     onOpen: (work: WorkSummary) => void
-    onToggleFavorite: (work: WorkSummary, next: boolean) => Promise<void>
   }> = {},
 ) {
   const work = makeWork(overrides)
@@ -31,7 +30,6 @@ function renderCard(
       bench={false}
       onToggle={onToggle}
       onOpen={onOpen}
-      onToggleFavorite={props.onToggleFavorite}
     />,
   )
   return { work, onToggle, onOpen }
@@ -168,47 +166,41 @@ describe('WorkCard（#98）', () => {
     )
   })
 
-  it('★でお気に入りを保存し、カードを開かず選択も動かさない（#49）', () => {
+  it('作品単位の★ボタンは無い（#51）', () => {
+    renderCard({ id: 21, title: '静かな海', favorite_files: 2 })
+    const card = screen.getByRole('option')
+    expect(card.querySelector('[data-work-favorite]')).toBeNull()
+    expect(card.querySelector('[data-work-favorite-wrapper]')).toBeNull()
+    // カード上のボタンはチェックボックスだけ
+    expect(
+      screen.queryByRole('button', { name: /お気に入り/ }),
+    ).toBeNull()
+  })
+
+  it('お気に入りファイルがある作品は押せない「★ N」バッジを出す（#51）', () => {
     const onOpen = vi.fn()
-    const onToggle = vi.fn()
-    const onToggleFavorite = vi.fn().mockResolvedValue(undefined)
     renderCard(
-      { id: 21, title: '静かな海', favorite: false },
-      { onOpen, onToggle, onToggleFavorite },
+      { id: 22, title: 'お気に入り作品', favorite_files: 3 },
+      { onOpen },
     )
-
-    const star = screen.getByRole('button', { name: '静かな海 をお気に入りに追加' })
-    expect(star).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.click(star)
-
-    expect(onToggleFavorite).toHaveBeenCalledTimes(1)
-    expect(onToggleFavorite.mock.calls[0]?.[0]).toMatchObject({ id: 21 })
-    expect(onToggleFavorite.mock.calls[0]?.[1]).toBe(true)
-    expect(star).toHaveAttribute('aria-pressed', 'true')
-    expect(onOpen).not.toHaveBeenCalled()
-    expect(onToggle).not.toHaveBeenCalled()
+    const badge = screen.getByRole('option').querySelector('[data-work-favorite-badge]')
+    expect(badge).not.toBeNull()
+    expect(badge?.tagName).toBe('SPAN')
+    expect(badge).toHaveTextContent('3')
+    expect(badge).toHaveAttribute('aria-label', 'お気に入りファイル 3 件')
+    expect(badge?.querySelector('svg')).toHaveClass('fill-current')
+    // 押しても何も起きない（詳細を開かない）
+    fireEvent.click(badge as HTMLElement)
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(
+      screen.queryByRole('button', { name: /お気に入り/ }),
+    ).toBeNull()
   })
 
-  it('お気に入り済みの★はホバーしていなくても塗りつぶしで見える', () => {
-    renderCard({ id: 22, title: 'お気に入り作品', favorite: true })
-    const star = screen.getByRole('button', { name: 'お気に入り作品 をお気に入りから外す' })
-    expect(star).toHaveAttribute('aria-pressed', 'true')
-    expect(star).toHaveClass('opacity-100')
-    expect(star.querySelector('svg')).toHaveClass('fill-current')
-  })
-
-  it('未設定の★はホバー時だけ出し、保存失敗で元に戻す', async () => {
-    const onToggleFavorite = vi.fn().mockRejectedValue(new Error('保存失敗'))
-    renderCard(
-      { id: 23, title: '戻す作品', favorite: false },
-      { onToggleFavorite },
-    )
-    const star = screen.getByRole('button', { name: '戻す作品 をお気に入りに追加' })
-    expect(star).toHaveClass('opacity-0')
-    expect(star).toHaveClass('group-hover/card:opacity-100')
-
-    fireEvent.click(star)
-    expect(star).toHaveAttribute('aria-pressed', 'true')
-    await waitFor(() => expect(star).toHaveAttribute('aria-pressed', 'false'))
+  it('お気に入りファイルが 0 件ならバッジを出さない（#51）', () => {
+    renderCard({ id: 23, title: '通常の作品', favorite_files: 0 })
+    expect(
+      screen.getByRole('option').querySelector('[data-work-favorite-badge]'),
+    ).toBeNull()
   })
 })

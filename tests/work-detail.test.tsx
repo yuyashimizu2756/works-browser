@@ -74,13 +74,13 @@ function memoryTagData(): TagData {
     setWorkMark: async (workId, mark) => {
       const next: WorkMark = {
         ...(marks.get(workId) ?? emptyMark(workId)),
-        favorite: mark.favorite,
         rating: mark.rating,
         note: mark.note ?? null,
       }
       marks.set(workId, next)
       return next
     },
+    setFileFavorite: async (_fileId: number, favorite: boolean) => favorite,
     recordOpen: async (workId: number) => {
       const current = marks.get(workId) ?? emptyMark(workId)
       const next: WorkMark = {
@@ -157,8 +157,8 @@ describe('#99 作品詳細', () => {
     expect(meta?.textContent).toContain('24 ファイル')
     expect(meta?.textContent).toContain('100.7 MB')
     expect(meta?.textContent).toContain('2026/11/25')
-    // #108: お気に入り / 開封 / ルートも同じメタ行に統合する
-    expect(meta?.textContent).toContain('お気に入り')
+    // #108: 開封 / ルートも同じメタ行に統合する（#51: 作品単位の★は無い）
+    expect(meta?.textContent).not.toContain('お気に入り')
     expect(meta?.textContent).toContain('ベンチ')
     await waitFor(() => expect(meta?.textContent).toContain('開封 1 回'))
 

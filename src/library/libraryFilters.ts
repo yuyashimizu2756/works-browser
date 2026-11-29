@@ -17,7 +17,6 @@ export type LibraryFilters = {
   rootId: number | null
   tagId: number | null
   minRating: number | null
-  favorite: boolean
   metaSearch: boolean
   sort: SortKey
   sortDir: SortDir
@@ -34,7 +33,6 @@ export function defaultLibraryFilters(): LibraryFilters {
     rootId: null,
     tagId: null,
     minRating: null,
-    favorite: false,
     metaSearch: false,
     sort,
     sortDir: dir,
@@ -63,7 +61,6 @@ export function clearWorkFilters(filters: LibraryFilters): LibraryFilters {
     rootId: null,
     tagId: null,
     minRating: null,
-    favorite: false,
     metaSearch: false,
   }
 }
@@ -76,7 +73,6 @@ export function sameLibraryFilters(a: LibraryFilters, b: LibraryFilters): boolea
     a.rootId === b.rootId &&
     a.tagId === b.tagId &&
     a.minRating === b.minRating &&
-    a.favorite === b.favorite &&
     a.metaSearch === b.metaSearch &&
     a.sort === b.sort &&
     a.sortDir === b.sortDir &&

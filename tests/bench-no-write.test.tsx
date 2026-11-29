@@ -24,6 +24,7 @@ vi.mock('../src/api', async (importOriginal) => {
       getWorkSummary: vi.fn(),
       getWorkMark: vi.fn(),
       setWorkMark: vi.fn(),
+      setFileFavorite: vi.fn(),
       getWorkTags: vi.fn(),
       setWorkTags: vi.fn(),
       listTags: vi.fn(),
@@ -87,10 +88,10 @@ beforeEach(() => {
   vi.mocked(api.listTags).mockResolvedValue([])
   vi.mocked(api.setWorkMark).mockImplementation(async (workId, mark) => ({
     ...emptyMark(workId),
-    favorite: mark.favorite,
     rating: mark.rating,
     note: mark.note ?? null,
   }))
+  vi.mocked(api.setFileFavorite).mockResolvedValue(true)
 
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
     configurable: true,
@@ -112,27 +113,26 @@ afterEach(() => {
 })
 
 describe('#14 ベンチ / デモは実 DB に書き込まない', () => {
-  it('ハート・星・タグは固定表示で disabled になり、保存系を呼ばない', () => {
+  it('星・タグは固定表示で disabled になり、保存系を呼ばない（作品単位の★は無い）', () => {
     renderDetail(true)
 
     const marks = document.querySelector('[data-work-marks]') as HTMLElement
     expect(marks).toHaveAttribute('data-bench-locked', 'true')
     expect(marks).toHaveAttribute('title', BENCH_SAVE_HINT)
-    // 固定値（BENCH_MARK）を表示する: お気に入り / ★4 / 開封 3 回
+    // 固定値（BENCH_MARK）を表示する: ★4 / 開封 3 回
     expect(marks).toHaveAttribute('data-open-count', '3')
     expect(screen.getByText('4 / 5')).toBeInTheDocument()
     expect(screen.getByText('開封 3 回')).toBeInTheDocument()
 
-    const favorite = screen.getByRole('button', { name: 'お気に入りから外す' })
+    // #51: 作品単位の★ボタンは無い
+    expect(screen.queryByRole('button', { name: /お気に入り/ })).toBeNull()
+
     const star = screen.getByRole('button', { name: '3 段階で評価' })
     const tag = document.querySelector('[data-tag-open]') as HTMLElement
-    expect(favorite).toBeDisabled()
     expect(star).toBeDisabled()
     expect(tag).toBeDisabled()
-    expect(favorite).toHaveAttribute('title', BENCH_SAVE_HINT)
     expect(tag).toHaveAttribute('title', BENCH_SAVE_HINT)
 
-    fireEvent.click(favorite)
     fireEvent.click(star)
     fireEvent.click(tag)
     // キーボード（F / 1〜5）でも保存しない
@@ -140,20 +140,26 @@ describe('#14 ベンチ / デモは実 DB に書き込まない', () => {
     fireEvent.keyDown(window, { key: '3', code: 'Digit3' })
 
     expect(api.setWorkMark).not.toHaveBeenCalled()
+    expect(api.setFileFavorite).not.toHaveBeenCalled()
     expect(api.getWorkMark).not.toHaveBeenCalled()
     expect(api.recordOpen).not.toHaveBeenCalled()
     expect(api.setWorkTags).not.toHaveBeenCalled()
   })
 
-  it('ライトボックスにも作品 ID を渡さない（操作自体が出ない）', async () => {
+  it('ライトボックスにも作品 ID を渡さない（評価とタグは出ない / ★はファイル単位）', async () => {
     renderDetail(true)
     const open = screen.getByRole('button', { name: '開く' })
     await waitFor(() => expect(open).toBeEnabled())
     fireEvent.click(open)
 
     await waitFor(() => expect(document.querySelector('[data-lightbox]')).not.toBeNull())
-    expect(document.querySelector('[data-lightbox-marks]')).toBeNull()
+    const lightboxMarks = document.querySelector('[data-lightbox-marks]') as HTMLElement
+    expect(lightboxMarks).not.toBeNull()
+    // 評価は作品単位なので作品 ID が無いベンチでは出さない
+    expect(lightboxMarks.querySelector('[data-rating-stars]')).toBeNull()
     expect(screen.getByRole('button', { name: 'タグを編集（T）' })).toBeDisabled()
+    fireEvent.click(document.querySelector('[data-lightbox-favorite-toggle]') as HTMLElement)
+    expect(api.setFileFavorite).not.toHaveBeenCalled()
     expect(api.setWorkMark).not.toHaveBeenCalled()
     expect(api.recordOpen).not.toHaveBeenCalled()
   })
@@ -168,7 +174,7 @@ describe('#14 ベンチ / デモは実 DB に書き込まない', () => {
     await waitFor(() =>
       expect(api.setWorkMark).toHaveBeenCalledWith(
         WORK.id,
-        expect.objectContaining({ rating: 3, favorite: false }),
+        expect.objectContaining({ rating: 3 }),
       ),
     )
     await waitFor(() => expect(screen.getByText('3 / 5')).toBeInTheDocument())
