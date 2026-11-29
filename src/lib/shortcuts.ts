@@ -135,8 +135,16 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     group: 'list',
     keys: 'F',
     description: 'お気に入りを切り替え',
-    match: { key: ['f', 'F'] },
+    // #49: Shift+F は「お気に入りフィルタ」に譲る（F だけが作品の★切替）。
+    match: { key: ['f', 'F'], shift: false },
     list: { kind: 'favorite' },
+  },
+  {
+    id: 'favorite-filter',
+    group: 'list',
+    keys: 'Shift+F',
+    description: 'お気に入りフィルタを切り替え（一覧）',
+    match: { key: ['f', 'F'], shift: true },
   },
   {
     id: 'toggle-play',
@@ -568,6 +576,7 @@ export function resolveListShortcut(
 export type LibraryShortcutIntent =
   | { kind: 'view-mode'; mode: LibraryViewMode }
   | { kind: 'toggle-thumbnails' }
+  | { kind: 'toggle-favorite-filter' }
   | { kind: 'select-root'; index: number | null }
 
 export function resolveLibraryShortcut(event: KeyInput): LibraryShortcutIntent | null {
@@ -578,6 +587,8 @@ export function resolveLibraryShortcut(event: KeyInput): LibraryShortcutIntent |
   if (matchesShortcut('view-files', event)) return { kind: 'view-mode', mode: 'files' }
   if (matchesShortcut('view-timeline', event)) return { kind: 'view-mode', mode: 'timeline' }
   if (matchesShortcut('thumbnails', event)) return { kind: 'toggle-thumbnails' }
+  // #49: Shift+F は一覧系のお気に入りフィルタだけ（F は従来どおり作品の★）。
+  if (matchesShortcut('favorite-filter', event)) return { kind: 'toggle-favorite-filter' }
 
   if (matchesShortcut('roots', event)) {
     if (event.key === '0') return { kind: 'select-root', index: null }

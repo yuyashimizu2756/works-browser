@@ -108,6 +108,8 @@ function buildWorks(count: number, demo: DemoThumbs = null): WorkSummary[] {
       cover_thumb_state: useDemo ? 'ready' : 'pending',
       thumb_pending: useDemo ? 0 : 1 + (index % 37),
       thumb_failed: 0,
+      // ベンチのマーク（id % 4 === 0）をカードの★の初期表示に使う。
+      favorite: (index + 1) % 4 === 0,
     }
   })
 }
@@ -355,7 +357,10 @@ export function createBenchSource(count: number, demo: DemoThumbs = null): WorkP
     await waitFrame()
     return {
       total: sorted.length,
-      works: sorted.slice(query.offset, query.offset + query.limit),
+      // #49: メモリ上のマークを反映する（★の楽観更新後も一覧と一致させる）。
+      works: sorted
+        .slice(query.offset, query.offset + query.limit)
+        .map((work) => ({ ...work, favorite: tags.isFavorite(work.id) })),
     }
   }
 }
@@ -509,6 +514,7 @@ export function benchWorkSummary(
     cover_thumb_state: 'ready',
     thumb_pending: 0,
     thumb_failed: 0,
+    favorite: false,
   }
 }
 

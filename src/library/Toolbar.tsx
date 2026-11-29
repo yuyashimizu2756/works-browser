@@ -23,11 +23,14 @@ import {
   Loader2,
   Search,
   SlidersHorizontal,
+  Star,
   X,
 } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { formatCount } from '../lib/format'
+import { shortcutKeys } from '../lib/shortcuts'
 import type { ThumbnailScopeParent } from '../lib/thumbnailScope'
 import type { LibraryViewMode } from '../lib/viewMode'
 import {
@@ -500,6 +503,49 @@ export function ViewModeSegment({
         )
       })}
     </div>
+  )
+}
+
+/**
+ * #49: 一覧ツールバーの「お気に入り」フィルタ。常設し、オンで塗りつぶし + 件数。
+ * 作品一覧・ファイル一覧・タイムラインが同じ見た目を使う（`Shift+F` も同じ動作）。
+ */
+export function FavoriteToggle({
+  active,
+  onToggle,
+  count,
+}: {
+  active: boolean
+  onToggle: () => void
+  /** オンにしているときの絞り込み件数（ツールバーの総件数と同じ）。 */
+  count?: number
+}) {
+  const keys = shortcutKeys('favorite-filter')
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      aria-label={active ? 'お気に入り絞り込みを解除' : 'お気に入りのみ表示'}
+      title={`${active ? 'お気に入り絞り込みを解除' : 'お気に入りのみ表示'}${keys ? `（${keys}）` : ''}`}
+      onClick={onToggle}
+      data-favorite-toggle={active ? 'on' : 'off'}
+      className={cn(
+        'inline-flex h-8 flex-none items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[13px] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-standard)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]',
+        active
+          ? 'border-[var(--brand)] bg-[var(--brand)] font-medium text-[var(--brand-contrast)] hover:border-[var(--brand)] hover:bg-[var(--brand)]'
+          : 'border-[var(--line)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--line-strong)] hover:text-[var(--text-primary)]',
+      )}
+    >
+      <Star
+        className={cn('size-3.5', active && 'fill-current')}
+        aria-hidden="true"
+      />
+      {/* 幅が狭いとツールバーが溢れるため、文字は 1536px 以上でだけ出す。 */}
+      <span className="hidden min-[1536px]:inline">お気に入り</span>
+      {active && count !== undefined && (
+        <span className="text-xs font-semibold tabular-nums">{formatCount(count)}</span>
+      )}
+    </button>
   )
 }
 

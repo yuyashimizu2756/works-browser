@@ -52,6 +52,8 @@ export type WorkSummary = {
   thumb_pending: number
   /** #42: 作品内で生成に失敗した件数。 */
   thumb_failed: number
+  /** #49: お気に入りか（カードの★をホバーしていなくても出せるようにする）。 */
+  favorite: boolean
 }
 
 export type FileEntry = {
@@ -348,6 +350,8 @@ export type FileQuery = {
   rootId?: number | null
   /** 作品 1 件に絞る（#5 の作品詳細ギャラリー）。 */
   workId?: number | null
+  /** #49: 所属作品がお気に入りのファイルだけ。 */
+  favorite?: boolean
   /** #60: 生成情報（プロンプト・モデル等）の検索語。 */
   metaQuery?: string
 }
@@ -744,6 +748,7 @@ export const api = {
       query: query.search ?? null,
       dir: query.dir ?? null,
       metaQuery: query.metaQuery ?? null,
+      favorite: query.favorite ?? null,
     }),
   /** 表示設定（`config.json`）の読み書き（#21 / #22）。 */
   loadConfig: () => invoke<AppConfig>('load_config'),

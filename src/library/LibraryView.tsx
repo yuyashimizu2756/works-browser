@@ -59,6 +59,7 @@ import { clearWorkFilters, defaultLibraryFilters } from './libraryFilters'
 import { TagFilterChips } from './TagFilterChips'
 import type { ActiveFilterChip } from './Toolbar'
 import {
+  FavoriteToggle,
   FilterChipBar,
   FilterChoice,
   FilterMenu,
@@ -275,6 +276,8 @@ export function LibraryView({
     writeFileSortPreference(fileSort, fileSortDir)
   }, [fileSort, fileSortDir])
   const [fileMetaSearch, setFileMetaSearch] = useState(false)
+  // #49: ファイル一覧のお気に入りフィルタ（所属作品の marks.favorite）。
+  const [fileFavorite, setFileFavorite] = useState(false)
   const fileSearchRef = useRef<HTMLInputElement>(null)
 
   // #120: 作品詳細へ移動する直前に App が控えられるよう、最新の絞り込みを写す。
@@ -564,11 +567,44 @@ export function LibraryView({
       rating: mark.rating,
       note: mark.note,
     }))
-      .then(() => showToast('お気に入りを切り替えました'))
+      .then(() => {
+        // #49: お気に入り絞り込み中は、外した作品を一覧から消して件数を揃える。
+        if (favorite) setMarksVersion((value) => value + 1)
+        showToast('お気に入りを切り替えました')
+      })
       .catch((cause: unknown) =>
         showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`),
       )
-  }, [applyMarkChange, bench, keyboardTargetIds, showToast])
+  }, [applyMarkChange, bench, favorite, keyboardTargetIds, showToast])
+
+  /**
+   * #49: カードの★。押した瞬間の見た目は WorkCard が楽観更新し、ここで
+   * 評価・メモを保ったままお気に入りだけを保存する。お気に入り絞り込み中は
+   * 保存後に一覧を読み直して、外したカードと件数を更新する。
+   */
+  const handleToggleWorkFavorite = useCallback(
+    async (work: WorkSummary, next: boolean) => {
+      if (bench) {
+        showToast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        const mark = await tagData().getWorkMark(work.id)
+        await tagData().setWorkMark(work.id, {
+          favorite: next,
+          rating: mark.rating,
+          note: mark.note,
+        })
+        // 絞り込み中に外したカードを残さない（件数も読み直しで揃える）。
+        if (favorite) setMarksVersion((value) => value + 1)
+        showToast(next ? 'お気に入りに追加しました' : 'お気に入りから外しました')
+      } catch (cause) {
+        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [bench, favorite, showToast],
+  )
 
   const handleFocusMove = useCallback(
     (delta: 1 | -1) => {
@@ -740,6 +776,10 @@ export function LibraryView({
     enabled: true,
     onViewModeChange,
     onToggleThumbnails: toggleCurrentThumbnails,
+    onToggleFavoriteFilter: () => {
+      if (viewMode === 'files') setFileFavorite((value) => !value)
+      else setFavorite((value) => !value)
+    },
     onSelectRoot: (index) => {
       if (index === null) {
         selectRoot(null)
@@ -1185,13 +1225,16 @@ export function LibraryView({
             rootLabels={rootLabels}
             rootAccents={rootAccents}
             source={source}
-            refreshToken={refreshToken}
+            refreshToken={refreshToken + marksVersion}
             thumbnailsVisible={timelineThumbnailsVisible}
             onToggleThumbnails={toggleTimelineThumbnails}
             bench={bench}
             selectedIds={selectedIds}
             onOpenWork={onOpenWork}
             onToggle={handleToggle}
+            favorite={favorite}
+            onToggleFavoriteFilter={() => setFavorite((value) => !value)}
+            onToggleWorkFavorite={handleToggleWorkFavorite}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
             restoreScrollTop={scrollTops.current.timeline}
@@ -1209,7 +1252,7 @@ export function LibraryView({
             roots={roots}
             rootAccents={rootAccents}
             source={fileSource}
-            refreshToken={refreshToken}
+            refreshToken={refreshToken + marksVersion}
             thumbnailsVisible={filesThumbnailsVisible}
             onToggleThumbnails={toggleFilesThumbnails}
             bench={bench}
@@ -1226,6 +1269,8 @@ export function LibraryView({
             onToggleDir={toggleFileSortDir}
             metaSearch={fileMetaSearch}
             onMetaSearchChange={setFileMetaSearch}
+            favorite={fileFavorite}
+            onFavoriteChange={setFileFavorite}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
             onOpenFile={onOpenFile}
@@ -1425,6 +1470,11 @@ export function LibraryView({
         />
 
         <div className="ml-auto flex flex-none items-center gap-3">
+          <FavoriteToggle
+            active={favorite}
+            count={favorite ? feed.total : undefined}
+            onToggle={() => setFavorite((value) => !value)}
+          />
           <ToolbarCount total={feed.total} unit="作品" />
           <ThumbnailToggle
             visible={worksThumbnailsVisible}
@@ -1476,6 +1526,7 @@ export function LibraryView({
             onLoadMore={feed.loadMore}
             onOpen={onOpenWork}
             onToggle={handleToggle}
+            onToggleFavorite={handleToggleWorkFavorite}
             selectedIds={selectedIds}
             onMarqueeSelect={handleMarqueeSelect}
             onClearSelection={clearSelection}
