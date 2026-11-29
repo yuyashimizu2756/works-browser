@@ -265,30 +265,12 @@ export default function App() {
   const [viewMode, setViewMode] = useState<LibraryViewMode>(
     () => forcedMode ?? localPreferences?.viewMode ?? 'works',
   )
-  // #51: お気に入りファイルの一覧を開く要求。作品詳細から戻るときも、
-  // LibraryView がマウント後に検索語・ルート・favorite を適用できるよう App が持つ。
-  const [favoriteFilesRequest, setFavoriteFilesRequest] = useState<{
-    nonce: number
-    search: string
-    rootId: number | null
-  } | null>(null)
-  const favoriteRequestSeq = useRef(0)
-  const handleShowFavoriteFiles = useCallback(
-    (options?: { search?: string; rootId?: number | null }) => {
-      const base = libraryFiltersRef.current
-      favoriteRequestSeq.current += 1
-      setFavoriteFilesRequest({
-        nonce: favoriteRequestSeq.current,
-        search: options?.search ?? base?.search ?? '',
-        rootId:
-          options && 'rootId' in options ? (options.rootId ?? null) : (base?.rootId ?? null),
-      })
-      setViewMode('files')
-      // 作品詳細 / ライトボックスからはライブラリへ戻る（履歴の絞り込みを復元する）。
-      if (route.kind !== 'library') back()
-    },
-    [back, route.kind],
-  )
+  // #59: ツールバーの★ / Shift+F はお気に入りの管理画面を開く。
+  const handleShowFavoriteFiles = useCallback(() => {
+    setViewMode('favorites')
+    // 作品詳細 / ライトボックスからはライブラリへ戻る（履歴の絞り込みを復元する）。
+    if (route.kind !== 'library') back()
+  }, [back, route.kind])
   // #22: 起動時は必ずサムネ非表示から始める（前回の状態は保存も復元もしない）。
   // #41: 状態は「全体 → ルート → 作品」の 3 階層。未設定は継承する。
   // 例外は URL の `?thumbs=` とデモモード（`?bench&demo`）だけ。
@@ -488,10 +470,10 @@ export default function App() {
     [displayRoots],
   )
 
-  // ファイルモードを開いたときだけ 65,000 件の合成ファイルを作る
+  // ファイルモード / お気に入り管理画面を開いたときだけ合成ファイルを作る
   const benchFileSource = useMemo(
     () =>
-      benchCount === null || viewMode !== 'files'
+      benchCount === null || (viewMode !== 'files' && viewMode !== 'favorites')
         ? undefined
         : createBenchFileSource(benchCount, demoImages),
     [benchCount, demoImages, viewMode],
@@ -1410,8 +1392,6 @@ export default function App() {
               viewMode={viewMode}
               onViewModeChange={setViewMode}
               onToggleThumbnails={handleToggleThumbnails}
-              onShowFavoriteFiles={handleShowFavoriteFiles}
-              favoriteFilesRequest={favoriteFilesRequest}
               thumbnailsVisible={effectiveThumbnailsVisible}
               shielded={shielded}
               selectionResetToken={selectionResetToken}

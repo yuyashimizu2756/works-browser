@@ -60,9 +60,8 @@ type Props = {
   /** #60: 検索語を生成情報にも当てるか。 */
   metaSearch: boolean
   onMetaSearchChange: (value: boolean) => void
-  /** #51: このファイルがお気に入りかで絞り込む（作品単位ではない）。 */
-  favorite: boolean
-  onFavoriteChange: (value: boolean) => void
+  /** #59: ツールバーの★はお気に入りの管理画面を開く。 */
+  onShowFavorites?: () => void
   /** #51: ★の保存後に作品カードの「★ N」を読み直す。 */
   onFileFavoriteChanged?: () => void
   /** #96: ツールバー右端の表示切替。 */
@@ -111,8 +110,7 @@ export function FilesView({
   onToggleDir,
   metaSearch,
   onMetaSearchChange,
-  favorite,
-  onFavoriteChange,
+  onShowFavorites,
   onFileFavoriteChanged,
   viewMode,
   onViewModeChange,
@@ -132,7 +130,6 @@ export function FilesView({
       rootId,
       sort,
       dir,
-      favorite,
       metaQuery: metaSearch ? search : undefined,
     },
     source,
@@ -150,7 +147,6 @@ export function FilesView({
   /**
    * #51 / #57: ファイルの★。押した瞬間の見た目はタイルが楽観更新し、ここで保存する。
    * 未登録からの 1 クリックは、タイルが決めた「最後に使ったフォルダ」（無ければ未分類）。
-   * お気に入り絞り込み中に外したら、一覧を読み直してタイルと件数を揃える。
    */
   const handleToggleFavorite = useCallback(
     async (file: FileSummary, next: boolean, folderId: number | null) => {
@@ -172,13 +168,12 @@ export function FilesView({
             folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
           }),
         )
-        if (favorite && !next) feed.retry()
       } catch (cause) {
         showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
         throw cause
       }
     },
-    [bench, favorite, feed, onFileFavoriteChanged, showToast],
+    [bench, feed, onFileFavoriteChanged, showToast],
   )
 
   // #41: ルート絞り込み中はそのルート、絞り込みなしは全体のスコープを切り替える。
@@ -190,14 +185,12 @@ export function FilesView({
       ? null
       : (thumbnailVisibility?.inheritedFrom({ kind: 'root', rootId }) ?? null)
 
-  const hasFilters =
-    search.trim() !== '' || kind !== 'all' || rootId !== null || metaSearch || favorite
+  const hasFilters = search.trim() !== '' || kind !== 'all' || rootId !== null || metaSearch
   const resetFilters = () => {
     onSearchChange('')
     onKindChange('all')
     onRootIdChange(null)
     onMetaSearchChange(false)
-    onFavoriteChange(false)
   }
 
   // ファイルモードも選択はチェックボックスだけ（#27）。Ctrl / Shift はチェック上でのみ。
@@ -309,10 +302,7 @@ export function FilesView({
 
   const rootLabels = new Map(roots.map(({ root }) => [root.id, root.label]))
   const activeFilterCount =
-    (kind !== 'all' ? 1 : 0) +
-    (rootId !== null ? 1 : 0) +
-    (metaSearch ? 1 : 0) +
-    (favorite ? 1 : 0)
+    (kind !== 'all' ? 1 : 0) + (rootId !== null ? 1 : 0) + (metaSearch ? 1 : 0)
   const activeChips: ActiveFilterChip[] = []
   if (kind !== 'all') {
     activeChips.push({
@@ -333,13 +323,6 @@ export function FilesView({
       key: 'meta',
       label: '生成情報も検索',
       onRemove: () => onMetaSearchChange(false),
-    })
-  }
-  if (favorite) {
-    activeChips.push({
-      key: 'favorite',
-      label: 'お気に入り',
-      onRemove: () => onFavoriteChange(false),
     })
   }
 
@@ -389,7 +372,7 @@ export function FilesView({
     rootLabels,
     rootAccents,
     thumbnailVisible: thumbnailsVisible,
-    resetKey: `${search.trim()}\u0000${kind}\u0000${rootId ?? ''}\u0000${sort}\u0000${dir}\u0000${metaSearch ? 'meta' : ''}\u0000${favorite ? 'fav' : ''}`,
+    resetKey: `${search.trim()}\u0000${kind}\u0000${rootId ?? ''}\u0000${sort}\u0000${dir}\u0000${metaSearch ? 'meta' : ''}`,
     restoreScrollTop,
     bench,
     empty,
@@ -508,9 +491,8 @@ export function FilesView({
 
         <div className="ml-auto flex flex-none items-center gap-3">
           <FavoriteToggle
-            active={favorite}
-            count={favorite ? feed.total : undefined}
-            onToggle={() => onFavoriteChange(!favorite)}
+            active={false}
+            onToggle={() => onShowFavorites?.()}
           />
           <ToolbarCount total={feed.total} unit="ファイル" />
           <ThumbnailToggle

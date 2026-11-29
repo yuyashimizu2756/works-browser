@@ -26,9 +26,9 @@ export type LibraryPreferences = {
 
 const STORAGE_KEY = 'works-browser.library-prefs'
 
-/** 保存値を `works` / `files` / `timeline` のどれかに丸める（#81）。 */
+/** 保存値を `works` / `files` / `timeline` / `favorites` のどれかに丸める（#59 / #81）。 */
 function normalizeViewMode(value: unknown): LibraryViewMode {
-  return value === 'files' || value === 'timeline' ? value : 'works'
+  return value === 'files' || value === 'timeline' || value === 'favorites' ? value : 'works'
 }
 
 const DEFAULTS: LibraryPreferences = {

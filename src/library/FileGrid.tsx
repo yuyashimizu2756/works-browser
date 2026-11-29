@@ -1,5 +1,10 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import type {
+  CSSProperties,
+  DragEvent as ReactDragEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AlertTriangle, Eye, EyeOff, Film, ImageIcon, ImageOff, Copy, Loader2, Play, Star } from 'lucide-react'
@@ -88,6 +93,8 @@ type Props = {
   onClearSelection?: () => void
   /** #42: 失敗したサムネイルの再試行が終わったら一覧を読み直す。 */
   onThumbRetried?: () => void
+  /** #59: お気に入り管理画面で、ファイルをフォルダへドラッグする。 */
+  onFileDragStart?: (file: FileSummary, event: ReactDragEvent<HTMLElement>) => void
 }
 
 const KIND_TINT: Record<FileSummary['kind'], string> = {
@@ -124,6 +131,7 @@ function FileTile({
   onOpen,
   onToggleFavorite,
   onThumbRetried,
+  onFileDragStart,
 }: {
   file: FileSummary
   rootLabel: string
@@ -138,6 +146,7 @@ function FileTile({
   onOpen: (file: FileSummary) => void
   onToggleFavorite?: (file: FileSummary, next: boolean, folderId: number | null) => Promise<void>
   onThumbRetried?: () => void
+  onFileDragStart?: (file: FileSummary, event: ReactDragEvent<HTMLElement>) => void
 }) {
   const [imageFailed, setImageFailed] = useState(false)
   /** #51 / #57: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
@@ -312,6 +321,14 @@ function FileTile({
       data-selected={selected ? 'true' : undefined}
       data-video-previewing={videoPreview.playing ? 'true' : undefined}
       aria-selected={selected}
+      draggable={onFileDragStart ? true : undefined}
+      onDragStart={
+        onFileDragStart
+          ? (event) => {
+              onFileDragStart(file, event)
+            }
+          : undefined
+      }
       title={`${file.work_title} — ${file.rel_path}`}
       aria-label={`${file.name}（${file.work_title}、${formatBytes(file.bytes)}）`}
       onClick={(event) => {
@@ -706,6 +723,7 @@ export function FileGrid({
   onMarqueeSelect,
   onClearSelection,
   onThumbRetried,
+  onFileDragStart,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
@@ -958,6 +976,7 @@ export function FileGrid({
                       onOpen={onOpen}
                       onToggleFavorite={onToggleFavorite}
                       onThumbRetried={onThumbRetried}
+                      onFileDragStart={onFileDragStart}
                     />
                   ))}
                   {Array.from({ length: columns - rowFiles.length }, (_, index) => (

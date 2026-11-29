@@ -501,6 +501,8 @@ pub fn list_files(
     dir: Option<String>,
     meta_query: Option<String>,
     favorite: Option<bool>,
+    favorite_folder_id: Option<i64>,
+    favorite_uncategorized: Option<bool>,
 ) -> Result<FilePage, String> {
     let filter = FileFilter {
         search: query,
@@ -508,6 +510,8 @@ pub fn list_files(
         root_id,
         work_id: None,
         favorite,
+        favorite_folder_id,
+        favorite_uncategorized: favorite_uncategorized.unwrap_or(false),
         meta_query: meta_query.filter(|value| !value.trim().is_empty()),
         sort: sort.unwrap_or_else(|| "mtime".to_string()),
         dir,
@@ -683,6 +687,8 @@ pub fn get_work_files(
         root_id: None,
         work_id: Some(work_id),
         favorite: None,
+        favorite_folder_id: None,
+        favorite_uncategorized: false,
         meta_query: meta_query.filter(|value| !value.trim().is_empty()),
         sort: sort.unwrap_or_else(|| "name".to_string()),
         dir: None,

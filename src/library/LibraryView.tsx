@@ -93,6 +93,10 @@ const FilesView = lazy(() =>
 const TimelineView = lazy(() =>
   import('./TimelineView').then((module) => ({ default: module.TimelineView })),
 )
+/** #59: お気に入りの管理画面（フォルダツリー＋一覧）は開いたときだけ読み込む。 */
+const FavoritesView = lazy(() =>
+  import('./FavoritesView').then((module) => ({ default: module.FavoritesView })),
+)
 /** #71: 比較ビューは開いたときだけ読み込む。 */
 const CompareView = lazy(() =>
   import('./CompareView').then((module) => ({ default: module.CompareView })),
@@ -156,13 +160,6 @@ type Props = {
   onViewModeChange: (mode: LibraryViewMode) => void
   /** #21: `Ctrl+Shift+H` のサムネ表示トグル。対象スコープ（全体 / ルート）を渡す。 */
   onToggleThumbnails: (target?: ThumbnailScopeTarget) => void
-  /**
-   * #51: お気に入りファイルの一覧を開く。未指定ならこの画面内でファイルモードへ切り替える。
-   * 作品詳細など別画面からは App がファイルモードへ切り替える。
-   */
-  onShowFavoriteFiles?: (options?: { search?: string; rootId?: number | null }) => void
-  /** #51: App からの「お気に入りファイルの一覧」要求（画面をまたぐときに使う）。 */
-  favoriteFilesRequest?: { nonce: number; search: string; rootId: number | null } | null
   /** 全体スコープの値。ルート絞り込み中は各ビューが実効値へ読み替える。 */
   thumbnailsVisible: boolean
   /** #22: シールド中は比較ビューの画像・動画も描画しない。 */
@@ -199,8 +196,6 @@ export function LibraryView({
   viewMode,
   onViewModeChange,
   onToggleThumbnails,
-  onShowFavoriteFiles,
-  favoriteFilesRequest,
   thumbnailsVisible,
   shielded = false,
   selectionResetToken = 0,
@@ -286,21 +281,9 @@ export function LibraryView({
     writeFileSortPreference(fileSort, fileSortDir)
   }, [fileSort, fileSortDir])
   const [fileMetaSearch, setFileMetaSearch] = useState(false)
-  // #51: ファイル一覧のお気に入りフィルタ（★はファイル単位）。
-  const [fileFavorite, setFileFavorite] = useState(false)
   const fileSearchRef = useRef<HTMLInputElement>(null)
-
-  // #51: 作品詳細など別画面から「お気に入りファイルの一覧」を開いたとき、
-  // 引き継いだ検索語・ルートでファイルモードの絞り込みを ON にする。
-  const favoriteRequestNonce = favoriteFilesRequest?.nonce ?? 0
-  useEffect(() => {
-    if (!favoriteFilesRequest) return
-    setFileSearch(favoriteFilesRequest.search)
-    setFileRootId(favoriteFilesRequest.rootId)
-    setFileFavorite(true)
-    // nonce ごとに 1 回だけ適用する（同じ条件を再設定しても再取得しない）。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [favoriteRequestNonce])
+  // #59: お気に入り管理画面の検索欄（`/` は見ているビューの検索へフォーカスする）。
+  const favoriteSearchRef = useRef<HTMLInputElement>(null)
 
   // #120: 作品詳細へ移動する直前に App が控えられるよう、最新の絞り込みを写す。
   const filters = useMemo<LibraryFilters>(
@@ -402,7 +385,7 @@ export function LibraryView({
   /** `Ctrl+Shift+H` は「いま見ている画面」のスコープを切り替える（#41）。 */
   const toggleCurrentThumbnails = useCallback(() => {
     if (viewMode === 'files') toggleFilesThumbnails()
-    else if (viewMode === 'timeline') toggleTimelineThumbnails()
+    else if (viewMode === 'timeline' || viewMode === 'favorites') toggleTimelineThumbnails()
     else toggleWorksThumbnails()
   }, [
     toggleFilesThumbnails,
@@ -411,25 +394,12 @@ export function LibraryView({
     viewMode,
   ])
   /**
-   * #51: お気に入りファイルの一覧を表示する（`Shift+F` とツールバーの★が同じ動作）。
-   * - ファイル一覧で ON のときは OFF に戻す
-   * - 作品一覧・タイムラインでは検索語・ルートを引き継いでファイルモードへ切り替え、ON にする
+   * #51 / #59: ツールバーの★と `Shift+F` はお気に入りの管理画面を開く。
+   * 以前の「ファイルモード＋お気に入り絞り込み」は #59 でこのビューへ移した。
    */
   const showFavoriteFiles = useCallback(() => {
-    if (viewMode === 'files') {
-      setFileFavorite((value) => !value)
-      return
-    }
-    if (onShowFavoriteFiles) {
-      onShowFavoriteFiles({ search, rootId })
-      return
-    }
-    // 単体（テスト・埋め込み）では画面内で切り替える。
-    setFileSearch(search)
-    setFileRootId(rootId)
-    setFileFavorite(true)
-    onViewModeChange('files')
-  }, [onShowFavoriteFiles, onViewModeChange, rootId, search, viewMode])
+    onViewModeChange('favorites')
+  }, [onViewModeChange])
   const hasFilters =
     search.trim() !== '' ||
     kind !== 'all' ||
@@ -588,8 +558,8 @@ export function LibraryView({
   const handleFocusMove = useCallback(
     (delta: 1 | -1) => {
       focusAdjacentItem({
-        // タイムラインも作品カード（#81）
-        selector: viewMode === 'files' ? '[data-file-id]' : '[data-work-id]',
+        // タイムラインも作品カード（#81）。お気に入りはファイルタイル（#59）。
+        selector: viewMode === 'files' || viewMode === 'favorites' ? '[data-file-id]' : '[data-work-id]',
         delta,
         onBoundary: viewMode === 'works' ? feed.loadMore : undefined,
       })
@@ -600,7 +570,7 @@ export function LibraryView({
   /** Space: フォーカス中の動画を開いて再生する（詳細 → ライトボックスが自動再生）。 */
   const handleTogglePlay = useCallback(() => {
     const active = document.activeElement as HTMLElement | null
-    if (viewMode === 'files') {
+    if (viewMode === 'files' || viewMode === 'favorites') {
       const tile = active?.closest<HTMLElement>('[data-file-id]') ?? null
       if (!tile || tile.dataset.fileKind !== 'video') return
       tile.click()
@@ -1134,6 +1104,7 @@ export function LibraryView({
       if (typing) return
       event.preventDefault()
       if (viewMode === 'works') searchRef.current?.focus()
+      else if (viewMode === 'favorites') favoriteSearchRef.current?.focus()
       else fileSearchRef.current?.focus()
     }
     window.addEventListener('keydown', onKeyDown)
@@ -1212,6 +1183,45 @@ export function LibraryView({
     )
   }
 
+  if (viewMode === 'favorites') {
+    return (
+      <>
+        <Suspense fallback={null}>
+          <FavoritesView
+            roots={roots}
+            rootAccents={rootAccents}
+            source={fileSource}
+            refreshToken={refreshToken + marksVersion + worksVersion}
+            thumbnailsVisible={timelineThumbnailsVisible}
+            onToggleThumbnails={toggleTimelineThumbnails}
+            bench={bench}
+            benchCount={benchCount}
+            searchRef={favoriteSearchRef}
+            initialSearch={initialSearch}
+            viewMode={viewMode}
+            onViewModeChange={onViewModeChange}
+            onOpenFile={onOpenFile}
+            onOpenRoots={onOpenRoots}
+            selectionResetToken={selectionResetToken}
+            onCompareSelected={openCompareForFiles}
+            onFileFavoriteChanged={() => setWorksVersion((value) => value + 1)}
+            restoreScrollTop={scrollTops.current.favorites}
+          />
+        </Suspense>
+        {compareItems && (
+          <Suspense fallback={null}>
+            <CompareView
+              items={compareItems}
+              bench={bench}
+              shielded={shielded}
+              onClose={() => setCompareItems(null)}
+            />
+          </Suspense>
+        )}
+      </>
+    )
+  }
+
   if (viewMode === 'files') {
     return (
       <>
@@ -1237,9 +1247,8 @@ export function LibraryView({
             onToggleDir={toggleFileSortDir}
             metaSearch={fileMetaSearch}
             onMetaSearchChange={setFileMetaSearch}
-            favorite={fileFavorite}
-            onFavoriteChange={setFileFavorite}
             onFileFavoriteChanged={() => setWorksVersion((value) => value + 1)}
+            onShowFavorites={showFavoriteFiles}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
             onOpenFile={onOpenFile}

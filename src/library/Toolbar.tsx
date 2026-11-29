@@ -463,9 +463,10 @@ const VIEW_MODE_ICON: Record<LibraryViewMode, ReactNode> = {
   works: <LayoutGrid />,
   files: <Images />,
   timeline: <CalendarDays />,
+  favorites: <Star />,
 }
 
-/** 右端の表示切替セグメント（作品 / ファイル / タイムライン）。 */
+/** 右端の表示切替セグメント（作品 / ファイル / タイムライン / お気に入り）。 */
 export function ViewModeSegment({
   value,
   onChange,
@@ -479,7 +480,7 @@ export function ViewModeSegment({
       role="group"
       aria-label="表示モード"
     >
-      {(['works', 'files', 'timeline'] as const).map((mode) => {
+      {(['works', 'files', 'timeline', 'favorites'] as const).map((mode) => {
         const active = value === mode
         return (
           <button
@@ -507,9 +508,8 @@ export function ViewModeSegment({
 }
 
 /**
- * #49 / #51: ツールバーの「お気に入りファイルの一覧」ボタン。
- * どの画面でも同じ見た目で、オンで塗りつぶし + 件数。ファイル一覧では
- * お気に入りフィルタの ON / OFF、それ以外の画面ではファイルモードへ切り替えて ON にする。
+ * #49 / #51 / #59: ツールバーの「お気に入り」ボタン。
+ * どの画面でも同じ見た目。押すとお気に入りの管理画面（フォルダツリー＋一覧）を開く。
  * `Shift+F` も同じ動作。
  */
 export function FavoriteToggle({

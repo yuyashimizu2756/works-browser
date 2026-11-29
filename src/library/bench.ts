@@ -11,6 +11,7 @@
  * 「サムネイル未生成」の状態を再現するため、デモ（`?demo=1`）以外は画像を入れない。
  */
 import type {
+  FavoriteFolder,
   FilePage,
   FileSummary,
   RootInfo,
@@ -371,6 +372,11 @@ function buildFiles(count: number, demo: DemoThumbs = null): FileSummary[] {
     const video = index % 6 === 0
     const workId = Math.floor(index / 12) + 1
     const ext = video ? 'mp4' : 'png'
+    // #59: お気に入りはフォルダに散らし、1 件だけ未分類にする
+    //（管理画面のツリーと「未分類」の件数をスクショで確認できるようにする）。
+    const favorite = index % 5 === 0
+    const folderSlot = Math.floor(index / 5) % 5
+    const favoriteFolderId = !favorite ? null : folderSlot === 3 ? null : folderSlot + 1
     return {
       id: index + 1,
       work_id: workId,
@@ -392,8 +398,8 @@ function buildFiles(count: number, demo: DemoThumbs = null): FileSummary[] {
       has_meta: index % 3 === 0,
       thumb_state: withThumbs ? 'ready' : 'pending',
       thumb_error: null,
-      favorite: index % 5 === 0,
-      favorite_folder_id: null,
+      favorite,
+      favorite_folder_id: favoriteFolderId,
     }
   })
 }
@@ -412,9 +418,9 @@ function filePageSourceFor(files: FileSummary[]): FilePageSource {
 
   return async (query): Promise<FilePage> => {
     const needle = query.search?.trim().toLowerCase() ?? ''
-    const key = `${needle}\u0000${query.kind ?? ''}\u0000${query.rootId ?? ''}\u0000${query.workId ?? ''}\u0000${query.sort}\u0000${query.favorite ? 'fav' : ''}`
+    const key = `${needle}\u0000${query.kind ?? ''}\u0000${query.rootId ?? ''}\u0000${query.workId ?? ''}\u0000${query.sort}\u0000${query.favorite ? 'fav' : ''}\u0000${query.favoriteFolderId ?? ''}\u0000${query.favoriteUncategorized ? 'uncat' : ''}`
     const sorted = rowsFor(key, () => {
-      const rows = sortFiles(
+      let rows = sortFiles(
         filterFiles(files, {
           search: needle,
           kind: query.kind ?? 'all',
@@ -423,7 +429,15 @@ function filePageSourceFor(files: FileSummary[]): FilePageSource {
         }),
         query.sort,
       )
-      return query.favorite ? rows.filter((file) => file.favorite) : rows
+      if (query.favorite) rows = rows.filter((file) => file.favorite)
+      if (query.favoriteFolderId != null) {
+        rows = rows.filter(
+          (file) => file.favorite && file.favorite_folder_id === query.favoriteFolderId,
+        )
+      } else if (query.favoriteUncategorized) {
+        rows = rows.filter((file) => file.favorite && file.favorite_folder_id === null)
+      }
+      return rows
     })
     await waitFrame()
     return {
@@ -436,6 +450,31 @@ function filePageSourceFor(files: FileSummary[]): FilePageSource {
 /** `list_files` 互換のメモリ内ソース。 */
 export function createBenchFileSource(count: number, demo: DemoThumbs = null): FilePageSource {
   return filePageSourceFor(buildFiles(count, demo))
+}
+
+/** #59: ベンチのお気に入りフォルダ（管理画面のツリー確認用）。 */
+export function createBenchFavoriteFolders(count: number): FavoriteFolder[] {
+  const files = buildFiles(count)
+  const direct = (id: number) =>
+    files.filter((file) => file.favorite && file.favorite_folder_id === id).length
+  return [
+    { id: 1, parent_id: null, name: '参考', sort_order: 0, created_at: 0, count: direct(1) },
+    { id: 2, parent_id: 1, name: '人物', sort_order: 0, created_at: 0, count: direct(2) },
+    { id: 3, parent_id: 1, name: '背景', sort_order: 1, created_at: 0, count: direct(3) },
+    { id: 4, parent_id: null, name: '動画', sort_order: 1, created_at: 0, count: direct(4) },
+    { id: 5, parent_id: null, name: 'あとで見る', sort_order: 2, created_at: 0, count: direct(5) },
+  ]
+}
+
+/** #59: ベンチの「すべて」「未分類」件数。 */
+export function benchFavoriteCounts(count: number): { all: number; uncategorized: number } {
+  const files = buildFiles(count)
+  return {
+    all: files.filter((file) => file.favorite).length,
+    uncategorized: files.filter(
+      (file) => file.favorite && file.favorite_folder_id === null,
+    ).length,
+  }
 }
 
 function buildWorkFiles(workId: number, count: number, demo: DemoThumbs = null): FileSummary[] {

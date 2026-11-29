@@ -85,6 +85,8 @@ npm run test:watch  # 変更を監視
 | `src/lib/thumbState.ts` | サムネイル状態のラベル・内訳・ツールチップ（#42） | `tests/thumb-state-ui.test.tsx` |
 | `src/lib/favorite.ts` | お気に入りの 1 クリック・ツリー順・パス（#57） | `tests/favorite-folders.test.ts` |
 | `src/library/favoriteFolders.ts` | 最後に使ったフォルダ・フォルダ作成・保存の入口 | `tests/favorite-folder-popover.test.tsx` |
+| `src/lib/favorites.ts` | 管理画面のツリー構築・件数・D&D の移動先（#59） | `tests/favorites-tree.test.ts` |
+| `src/library/FavoritesView.tsx` | ツリー＋一覧・検索・空状態・削除・D&D（#59） | `tests/favorites-view.test.tsx` |
 
 ライトボックスの回帰（#16）は、純粋関数と実配線の両方を確認します。
 
@@ -162,6 +164,8 @@ npm run visual:check -- --strict
    - 作品詳細: `/?bench=24&detail=3`
    - ライブラリ（デモ画像つき）: `/?bench=24&demo=1`
    - 作品詳細（デモ画像つき）: `/?bench=24&demo=1&detail=3`
+   - お気に入りの管理画面（#59）: `/?bench=24&demo=1&mode=favorites&thumbs=shown`
+     （`data-favorites-view` が DOM にあることを確認してから撮影する）
    - ライトボックス（#8）: `/?bench=24&demo=1&detail=3&thumbs=shown&lightbox=1`
      （`&lightboxMenu=1` / `&lightboxMeta=1` でメニュー・生成情報パネルを開いた状態）
    - ライトボックス系（#16）は **1440×900 / 1280×800 / 800×600** の 3 サイズで撮影する。

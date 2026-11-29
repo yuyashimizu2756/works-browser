@@ -132,8 +132,10 @@ pub fn run() {
             commands::smart::delete_smart_folder,
             // #57: お気に入りフォルダ（データと保存操作）
             commands::favorite::list_favorite_folders,
+            commands::favorite::favorite_file_counts,
             commands::favorite::create_favorite_folder,
             commands::favorite::rename_favorite_folder,
+            commands::favorite::move_favorite_folder,
             commands::favorite::delete_favorite_folder,
             // #73: ComfyUI 連携
             comfy::comfy_check,

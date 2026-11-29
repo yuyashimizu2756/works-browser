@@ -3,7 +3,7 @@
 //! スキーマは `docs/scan-design.md` の 4 章が正。バージョンは `meta` テーブルの
 //! `version` キーで管理し、`SCHEMA_VERSION` を上げたときに差分マイグレーションを足す。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -746,6 +746,10 @@ pub struct FileFilter {
     pub work_id: Option<i64>,
     /// #51: このファイルがお気に入りかで絞る（`Some(true)` = お気に入りのみ）。
     pub favorite: Option<bool>,
+    /// #59: お気に入りフォルダ 1 件に絞る（管理画面のツリー選択）。
+    pub favorite_folder_id: Option<i64>,
+    /// #59: 未分類（`favorite = 1` かつ `favorite_folder_id IS NULL`）に絞る。
+    pub favorite_uncategorized: bool,
     /// #60: 生成メタデータ（プロンプト・モデル等）の検索語。FTS5 + LIKE。
     pub meta_query: Option<String>,
     /// `mtime` | `name` | `size` | `duration`。
@@ -771,6 +775,8 @@ impl Default for FileFilter {
             root_id: None,
             work_id: None,
             favorite: None,
+            favorite_folder_id: None,
+            favorite_uncategorized: false,
             meta_query: None,
             sort: "mtime".to_string(),
             dir: None,
@@ -1748,6 +1754,13 @@ fn file_filter_clause(filter: &FileFilter) -> (String, Vec<Value>) {
         Some(true) => clauses.push("f.favorite = 1".to_string()),
         Some(false) => clauses.push("f.favorite = 0".to_string()),
         None => {}
+    }
+    // #59: 管理画面のフォルダツリー。フォルダ指定は常にお気に入りだけを対象にする。
+    if let Some(folder_id) = filter.favorite_folder_id {
+        clauses.push("f.favorite = 1 AND f.favorite_folder_id = ?".to_string());
+        values.push(Value::Integer(folder_id));
+    } else if filter.favorite_uncategorized {
+        clauses.push("f.favorite = 1 AND f.favorite_folder_id IS NULL".to_string());
     }
     // ファイル名検索と生成情報検索はどちらかに当たれば採用（UI の「生成情報も検索」用）
     let search_clause = search_pattern(filter.search.as_deref()).map(|pattern| {
@@ -3625,6 +3638,115 @@ pub fn delete_favorite_folder(conn: &Connection, id: i64) -> Result<Vec<i64>> {
     )?;
     transaction.commit()?;
     Ok(ids)
+}
+
+/// #59: 管理画面の「すべて」「未分類」に出す件数。
+#[derive(Debug, Clone, Serialize)]
+pub struct FavoriteCounts {
+    /// お気に入りファイルの総数。
+    pub all: i64,
+    /// どのフォルダにも入っていないお気に入り。
+    pub uncategorized: i64,
+}
+
+/// #59: お気に入り全体と未分類の件数（フォルダ別は [`list_favorite_folders`] の `count`）。
+pub fn favorite_file_counts(conn: &Connection) -> Result<FavoriteCounts> {
+    let all = conn.query_row("SELECT COUNT(*) FROM files WHERE favorite = 1", [], |row| {
+        row.get(0)
+    })?;
+    let uncategorized = conn.query_row(
+        "SELECT COUNT(*) FROM files WHERE favorite = 1 AND favorite_folder_id IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(FavoriteCounts { all, uncategorized })
+}
+
+/// `candidate_id` が `ancestor_id` 自身またはその子孫か（#59 の循環防止）。
+fn favorite_folder_in_subtree(
+    conn: &Connection,
+    ancestor_id: i64,
+    candidate_id: i64,
+) -> Result<bool> {
+    let mut current = Some(candidate_id);
+    let mut seen = HashSet::new();
+    while let Some(id) = current {
+        if id == ancestor_id {
+            return Ok(true);
+        }
+        if !seen.insert(id) {
+            break;
+        }
+        current = conn
+            .query_row(
+                "SELECT parent_id FROM favorite_folders WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten();
+    }
+    Ok(false)
+}
+
+/// #59: フォルダを別の親へ移す（D&D）。`index` は移動先の兄弟の中での位置。
+///
+/// - 自分自身・自分の子孫を親にはできない（循環防止）
+/// - 移動先に同名（大文字小文字を無視）があるとエラー
+/// - 移動後は兄弟の `sort_order` を 0 から振り直す
+pub fn move_favorite_folder(
+    conn: &Connection,
+    id: i64,
+    parent_id: Option<i64>,
+    index: Option<i64>,
+) -> Result<FavoriteFolder> {
+    let folder = get_favorite_folder(conn, id)?;
+    if let Some(target) = parent_id {
+        if !favorite_folder_exists(conn, target)? {
+            return Err(IndexError::FavoriteFolderNotFound(target));
+        }
+        if favorite_folder_in_subtree(conn, id, target)? {
+            return Err(IndexError::InvalidFavoriteFolder(
+                "自分自身の子フォルダへは移動できません".to_string(),
+            ));
+        }
+    }
+    if parent_id != folder.parent_id
+        && favorite_folder_conflict(conn, parent_id, &folder.name, Some(id))?
+    {
+        return Err(IndexError::InvalidFavoriteFolder(format!(
+            "「{}」は移動先の階層に既にあります",
+            folder.name
+        )));
+    }
+
+    let mut siblings: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM favorite_folders
+             WHERE parent_id IS ?1 AND id <> ?2
+             ORDER BY sort_order, id",
+        )?;
+        let rows = stmt.query_map(params![parent_id, id], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let position = index
+        .unwrap_or(siblings.len() as i64)
+        .clamp(0, siblings.len() as i64) as usize;
+    siblings.insert(position, id);
+
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute(
+        "UPDATE favorite_folders SET parent_id = ?2 WHERE id = ?1",
+        params![id, parent_id],
+    )?;
+    for (order, sibling) in siblings.iter().enumerate() {
+        transaction.execute(
+            "UPDATE favorite_folders SET sort_order = ?2 WHERE id = ?1",
+            params![sibling, order as i64],
+        )?;
+    }
+    transaction.commit()?;
+    get_favorite_folder(conn, id)
 }
 
 #[cfg(test)]

@@ -67,6 +67,13 @@ const SHOTS = [
   { name: 'library-demo', path: '/?bench=24&demo=1', sizes: GRID_SIZES },
   { name: 'detail', path: '/?bench=24&detail=3&thumbs=shown', sizes: [DEFAULT_SIZE] },
   { name: 'detail-demo', path: '/?bench=24&demo=1&detail=3', sizes: [DEFAULT_SIZE] },
+  // #59: お気に入りの管理画面（フォルダツリー＋一覧）。DOM の目印も確認する。
+  {
+    name: 'favorites',
+    path: '/?bench=24&demo=1&mode=favorites&thumbs=shown',
+    sizes: [DEFAULT_SIZE],
+    needs: ['data-favorites-view'],
+  },
   // #8: ライトボックスの上部バー / `⋯` メニュー / 生成情報パネル（ベンチの URL 指定）
   // #15: 可読性は 1440×900 / 1280×800 / 800×600 の 3 サイズで確認する
   // #16: `needs` はスクショ前に DOM を確認する属性。無ければ撮影せずに失敗する

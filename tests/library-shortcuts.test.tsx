@@ -72,7 +72,7 @@ describe('resolveLibraryShortcut（1 キー = 1 意図）', () => {
     })
   })
 
-  it('Alt+2 / Alt+3 / Ctrl+Shift+T は表示モード', () => {
+  it('Alt+2 / Alt+3 / Alt+4 / Ctrl+Shift+T は表示モード', () => {
     expect(resolveLibraryShortcut(key({ key: '2', code: 'Digit2', altKey: true }))).toEqual({
       kind: 'view-mode',
       mode: 'files',
@@ -80,6 +80,10 @@ describe('resolveLibraryShortcut（1 キー = 1 意図）', () => {
     expect(resolveLibraryShortcut(key({ key: '3', code: 'Digit3', altKey: true }))).toEqual({
       kind: 'view-mode',
       mode: 'timeline',
+    })
+    expect(resolveLibraryShortcut(key({ key: '4', code: 'Digit4', altKey: true }))).toEqual({
+      kind: 'view-mode',
+      mode: 'favorites',
     })
     expect(
       resolveLibraryShortcut(key({ key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true })),
