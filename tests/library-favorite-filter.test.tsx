@@ -8,11 +8,13 @@
  * を確認する。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useRef, useState } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FilePage, FileQuery, FileSummary } from '../src/api'
 import { api } from '../src/api'
 import { LibraryView } from '../src/library/LibraryView'
 import type { FilePageSource } from '../src/library/useFileFeed'
+import type { LibraryViewMode } from '../src/lib/viewMode'
 import { makeFile, makeWork } from './fixtures'
 
 vi.mock('@tanstack/react-virtual', () => ({
@@ -108,9 +110,9 @@ describe('#51 ファイルのお気に入りフィルタ', () => {
 
     await waitFor(() => expect(tileCount()).toBe(2), { timeout: 5000 })
 
-    fireEvent.click(screen.getByRole('button', { name: 'お気に入りのみ表示' }))
+    fireEvent.click(screen.getByRole('button', { name: 'お気に入りファイルの一覧を表示' }))
     await waitFor(() => expect(tileCount()).toBe(1), { timeout: 5000 })
-    const onButton = screen.getByRole('button', { name: 'お気に入り絞り込みを解除' })
+    const onButton = screen.getByRole('button', { name: 'お気に入りファイルの一覧を解除' })
     expect(onButton).toHaveAttribute('aria-pressed', 'true')
     expect(onButton).toHaveTextContent('1')
 
@@ -122,15 +124,16 @@ describe('#51 ファイルのお気に入りフィルタ', () => {
     )
 
     await waitFor(() => expect(tileCount()).toBe(0), { timeout: 5000 })
-    expect(screen.getByRole('button', { name: 'お気に入り絞り込みを解除' })).toHaveTextContent('0')
+    expect(
+      screen.getByRole('button', { name: 'お気に入りファイルの一覧を解除' }),
+    ).toHaveTextContent('0')
 
     // Shift+F でフィルタを解除すると、外したファイルも含めて戻る
     fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
     await waitFor(() => expect(tileCount()).toBe(2), { timeout: 5000 })
-    expect(screen.getByRole('button', { name: 'お気に入りのみ表示' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
+    expect(
+      screen.getByRole('button', { name: 'お気に入りファイルの一覧を表示' }),
+    ).toHaveAttribute('aria-pressed', 'false')
 
     // #51: F はフォーカス中のファイルの★切替（Shift+F とは別）
     const second = document.querySelector<HTMLElement>('[data-file-id="2"]')
@@ -141,9 +144,33 @@ describe('#51 ファイルのお気に入りフィルタ', () => {
   })
 })
 
-describe('#51 作品一覧のスコープ', () => {
-  it('作品一覧には「★お気に入り」トグルが無い', async () => {
-    render(
+describe('#51 お気に入りファイルの一覧（作品一覧から）', () => {
+  function Harness() {
+    const [mode, setMode] = useState<LibraryViewMode>('works')
+    const [request, setRequest] = useState<{
+      nonce: number
+      search: string
+      rootId: number | null
+    } | null>(null)
+    const seq = useRef(0)
+    const favorites = new Set([1])
+    const files = [
+      makeFile({ id: 1, name: 'favorite.png', favorite: true }),
+      makeFile({ id: 2, name: 'normal.png', favorite: false }),
+    ]
+    vi.spyOn(api, 'setFileFavorite').mockImplementation(async (fileId, favorite) => {
+      if (favorite) favorites.add(fileId)
+      else favorites.delete(fileId)
+      return favorite
+    })
+    const fileSource: FilePageSource = async (query: FileQuery) => {
+      const rows = query.favorite ? files.filter((file) => favorites.has(file.id)) : files
+      return {
+        total: rows.length,
+        files: rows.map((file) => ({ ...file, favorite: favorites.has(file.id) })),
+      }
+    }
+    return (
       <LibraryView
         roots={[]}
         rootAccents={new Map()}
@@ -153,19 +180,62 @@ describe('#51 作品一覧のスコープ', () => {
         refreshToken={0}
         source={async () => ({
           total: 1,
-          works: [makeWork({ id: 1, title: '作品', favorite_files: 2 })],
+          works: [makeWork({ id: 1, title: '作品', favorite_files: 1 })],
         })}
+        fileSource={fileSource}
         bench={false}
         benchCount={0}
-        viewMode="works"
-        onViewModeChange={vi.fn()}
+        viewMode={mode}
+        onViewModeChange={setMode}
         onToggleThumbnails={vi.fn()}
         thumbnailsVisible={false}
-      />,
+        onShowFavoriteFiles={(options) => {
+          seq.current += 1
+          setRequest({
+            nonce: seq.current,
+            search: options?.search ?? '',
+            rootId: options?.rootId ?? null,
+          })
+          setMode('files')
+        }}
+        favoriteFilesRequest={request}
+      />
     )
+  }
+
+  it('★ボタンでファイルモードへ切り替わり、お気に入りだけが並ぶ（もう一度で解除）', async () => {
+    render(<Harness />)
     await waitFor(() => expect(document.querySelectorAll('[data-work-id]').length).toBe(1))
-    expect(screen.queryByRole('button', { name: /お気に入り/ })).toBeNull()
-    // カードには押せないバッジだけが出る
-    expect(document.querySelector('[data-work-favorite-badge]')).toHaveTextContent('2')
+    // 作品を絞り込むのではなく、ファイル一覧へ切り替える
+    expect(document.querySelector('[data-file-id]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'お気に入りファイルの一覧を表示' }))
+    await waitFor(() => expect(tileCount()).toBe(1), { timeout: 5000 })
+    expect(
+      screen.getByRole('button', { name: 'お気に入りファイルの一覧を解除' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'お気に入りファイルの一覧を解除' }))
+    await waitFor(() => expect(tileCount()).toBe(2), { timeout: 5000 })
+  })
+
+  it('Shift+F も同じ動作（作品一覧からファイルモード + お気に入り）', async () => {
+    render(<Harness />)
+    await waitFor(() => expect(document.querySelectorAll('[data-work-id]').length).toBe(1))
+
+    fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
+    await waitFor(() => expect(tileCount()).toBe(1), { timeout: 5000 })
+    expect(
+      screen.getByRole('button', { name: 'お気に入りファイルの一覧を解除' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('作品カードには押せない「★ N」バッジだけが出る', async () => {
+    render(<Harness />)
+    await waitFor(() => expect(document.querySelectorAll('[data-work-id]').length).toBe(1))
+    expect(document.querySelector('[data-work-favorite-badge]')).toHaveTextContent('1')
+    const card = document.querySelector('[data-work-id]') as HTMLElement
+    expect(card.querySelector('[data-work-favorite]')).toBeNull()
+    expect(card.querySelector('[data-work-favorite-wrapper]')).toBeNull()
   })
 })

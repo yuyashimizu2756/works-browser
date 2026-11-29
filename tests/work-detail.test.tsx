@@ -99,9 +99,11 @@ function renderDetail(overrides: {
   onDeleteWork?: (work: typeof WORK, intent: { permanent: boolean }) => void
   thumbnailVisible?: boolean
   bench?: boolean
+  onShowFavoriteFiles?: () => void
 } = {}) {
   const onBack = overrides.onBack ?? vi.fn()
   const onDeleteWork = overrides.onDeleteWork ?? vi.fn()
+  const onShowFavoriteFiles = overrides.onShowFavoriteFiles ?? vi.fn()
   const view = render(
     <WorkDetail
       work={WORK}
@@ -114,10 +116,11 @@ function renderDetail(overrides: {
       bench={overrides.bench ?? true}
       refreshToken={0}
       onDeleteWork={onDeleteWork}
+      onShowFavoriteFiles={onShowFavoriteFiles}
       onBack={onBack}
     />,
   )
-  return { ...view, onBack, onDeleteWork }
+  return { ...view, onBack, onDeleteWork, onShowFavoriteFiles }
 }
 
 beforeEach(() => {
@@ -145,6 +148,16 @@ afterEach(() => {
 })
 
 describe('#99 作品詳細', () => {
+  it('ツールバーの★と Shift+F でお気に入りファイルの一覧を開く（#51）', () => {
+    const { onShowFavoriteFiles } = renderDetail({ bench: true })
+
+    fireEvent.click(screen.getByRole('button', { name: 'お気に入りファイルの一覧を表示' }))
+    expect(onShowFavoriteFiles).toHaveBeenCalledTimes(1)
+
+    fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true })
+    expect(onShowFavoriteFiles).toHaveBeenCalledTimes(2)
+  })
+
   it('ヘッダは題名 32px / メタ 1 行 / 評価の独立行で、未評価は 1 箇所だけ', async () => {
     renderDetail({ bench: false })
 

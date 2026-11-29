@@ -59,6 +59,7 @@ import { clearWorkFilters, defaultLibraryFilters } from './libraryFilters'
 import { TagFilterChips } from './TagFilterChips'
 import type { ActiveFilterChip } from './Toolbar'
 import {
+  FavoriteToggle,
   FilterChipBar,
   FilterChoice,
   FilterMenu,
@@ -155,6 +156,13 @@ type Props = {
   onViewModeChange: (mode: LibraryViewMode) => void
   /** #21: `Ctrl+Shift+H` のサムネ表示トグル。対象スコープ（全体 / ルート）を渡す。 */
   onToggleThumbnails: (target?: ThumbnailScopeTarget) => void
+  /**
+   * #51: お気に入りファイルの一覧を開く。未指定ならこの画面内でファイルモードへ切り替える。
+   * 作品詳細など別画面からは App がファイルモードへ切り替える。
+   */
+  onShowFavoriteFiles?: (options?: { search?: string; rootId?: number | null }) => void
+  /** #51: App からの「お気に入りファイルの一覧」要求（画面をまたぐときに使う）。 */
+  favoriteFilesRequest?: { nonce: number; search: string; rootId: number | null } | null
   /** 全体スコープの値。ルート絞り込み中は各ビューが実効値へ読み替える。 */
   thumbnailsVisible: boolean
   /** #22: シールド中は比較ビューの画像・動画も描画しない。 */
@@ -191,6 +199,8 @@ export function LibraryView({
   viewMode,
   onViewModeChange,
   onToggleThumbnails,
+  onShowFavoriteFiles,
+  favoriteFilesRequest,
   thumbnailsVisible,
   shielded = false,
   selectionResetToken = 0,
@@ -235,6 +245,8 @@ export function LibraryView({
   const [smartFolders, setSmartFolders] = useState<SmartFolder[]>([])
   // #6: タグ・評価を変えたらグリッドを読み直す（件数と並び順に反映する）
   const [marksVersion, setMarksVersion] = useState(0)
+  // #51: ファイルの★変更で作品カードの「★ N」だけを読み直す（ファイル一覧は再取得しない）。
+  const [worksVersion, setWorksVersion] = useState(0)
   const [tagOpen, setTagOpen] = useState(false)
   const [markOpen, setMarkOpen] = useState(false)
   // #57: 作品カードをルートへドラッグ&ドロップして移動する。
@@ -277,6 +289,18 @@ export function LibraryView({
   // #51: ファイル一覧のお気に入りフィルタ（★はファイル単位）。
   const [fileFavorite, setFileFavorite] = useState(false)
   const fileSearchRef = useRef<HTMLInputElement>(null)
+
+  // #51: 作品詳細など別画面から「お気に入りファイルの一覧」を開いたとき、
+  // 引き継いだ検索語・ルートでファイルモードの絞り込みを ON にする。
+  const favoriteRequestNonce = favoriteFilesRequest?.nonce ?? 0
+  useEffect(() => {
+    if (!favoriteFilesRequest) return
+    setFileSearch(favoriteFilesRequest.search)
+    setFileRootId(favoriteFilesRequest.rootId)
+    setFileFavorite(true)
+    // nonce ごとに 1 回だけ適用する（同じ条件を再設定しても再取得しない）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [favoriteRequestNonce])
 
   // #120: 作品詳細へ移動する直前に App が控えられるよう、最新の絞り込みを写す。
   const filters = useMemo<LibraryFilters>(
@@ -334,7 +358,7 @@ export function LibraryView({
       metaQuery: metaSearch ? search : undefined,
     },
     source,
-    refreshToken: refreshToken + marksVersion,
+    refreshToken: refreshToken + marksVersion + worksVersion,
   })
 
   const rootLabels = useMemo(
@@ -386,6 +410,26 @@ export function LibraryView({
     toggleWorksThumbnails,
     viewMode,
   ])
+  /**
+   * #51: お気に入りファイルの一覧を表示する（`Shift+F` とツールバーの★が同じ動作）。
+   * - ファイル一覧で ON のときは OFF に戻す
+   * - 作品一覧・タイムラインでは検索語・ルートを引き継いでファイルモードへ切り替え、ON にする
+   */
+  const showFavoriteFiles = useCallback(() => {
+    if (viewMode === 'files') {
+      setFileFavorite((value) => !value)
+      return
+    }
+    if (onShowFavoriteFiles) {
+      onShowFavoriteFiles({ search, rootId })
+      return
+    }
+    // 単体（テスト・埋め込み）では画面内で切り替える。
+    setFileSearch(search)
+    setFileRootId(rootId)
+    setFileFavorite(true)
+    onViewModeChange('files')
+  }, [onShowFavoriteFiles, onViewModeChange, rootId, search, viewMode])
   const hasFilters =
     search.trim() !== '' ||
     kind !== 'all' ||
@@ -710,10 +754,7 @@ export function LibraryView({
     enabled: true,
     onViewModeChange,
     onToggleThumbnails: toggleCurrentThumbnails,
-    onToggleFavoriteFilter: () => {
-      // #51: Shift+F はファイル一覧だけ（作品一覧・タイムラインでは何もしない）。
-      if (viewMode === 'files') setFileFavorite((value) => !value)
-    },
+    onToggleFavoriteFilter: showFavoriteFiles,
     onSelectRoot: (index) => {
       if (index === null) {
         selectRoot(null)
@@ -1163,6 +1204,7 @@ export function LibraryView({
             onToggle={handleToggle}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
+            onShowFavoriteFiles={showFavoriteFiles}
             restoreScrollTop={scrollTops.current.timeline}
           />
         </Suspense>
@@ -1197,6 +1239,7 @@ export function LibraryView({
             onMetaSearchChange={setFileMetaSearch}
             favorite={fileFavorite}
             onFavoriteChange={setFileFavorite}
+            onFileFavoriteChanged={() => setWorksVersion((value) => value + 1)}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
             onOpenFile={onOpenFile}
@@ -1390,6 +1433,7 @@ export function LibraryView({
         />
 
         <div className="ml-auto flex flex-none items-center gap-3">
+          <FavoriteToggle active={false} onToggle={showFavoriteFiles} />
           <ToolbarCount total={feed.total} unit="作品" />
           <ThumbnailToggle
             visible={worksThumbnailsVisible}

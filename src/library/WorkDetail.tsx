@@ -24,7 +24,7 @@ import type {
 } from '../api'
 import { describeError, formatBytes, formatCount, formatShortDate } from '../lib/format'
 import { canCompare } from '../lib/compare'
-import { matchesShortcut } from '../lib/shortcuts'
+import { isEditableTarget, matchesShortcut } from '../lib/shortcuts'
 import { marqueeSelect, selectedBytes, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { compareItemsFromFiles } from './compareItems'
@@ -42,7 +42,7 @@ import {
   readWorkSortPreference,
   writeWorkSortPreference,
 } from './sortPrefs'
-import { SortMenu, ThumbnailToggle } from './Toolbar'
+import { FavoriteToggle, SortMenu, ThumbnailToggle } from './Toolbar'
 import type { FilePageSource } from './useFileFeed'
 import { dbWorkFileSource, useFileFeed, WORK_FILE_PAGE_SIZE } from './useFileFeed'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
@@ -110,6 +110,11 @@ type Props = {
   lightboxIndex?: number | null
   /** #33: ライトボックスの開閉・index 変更を履歴へ伝える。 */
   onLightboxIndexChange?: (index: number | null) => void
+  /**
+   * #51: お気に入りファイルの一覧（ファイルモード + favorite）を開く。
+   * 未指定ならツールバーの★と `Shift+F` は出さない / 効かない。
+   */
+  onShowFavoriteFiles?: () => void
 }
 
 /**
@@ -140,6 +145,7 @@ export function WorkDetail({
   onBack,
   lightboxIndex: controlledLightboxIndex,
   onLightboxIndexChange,
+  onShowFavoriteFiles,
 }: Props) {
   const [summary, setSummary] = useState<WorkSummary>(work)
   /** #8: 「パスをコピー」用（ルートの実パス）。ベンチ / 取得失敗では null。 */
@@ -345,6 +351,22 @@ export function WorkDetail({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onToggleThumbnails])
+
+  // #51: `Shift+F` は「お気に入りファイルの一覧」を開く（ライブラリと同じ動作）。
+  // ライトボックス / 比較ビュー表示中はそちらのキー操作を優先する。
+  useEffect(() => {
+    if (!onShowFavoriteFiles) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (lightboxIndex !== null || compareItems !== null) return
+      if (isEditableTarget(event.target)) return
+      if (!matchesShortcut('favorite-filter', event)) return
+      event.preventDefault()
+      onShowFavoriteFiles()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [compareItems, lightboxIndex, onShowFavoriteFiles])
 
   const handleToggle = useCallback(
     (file: FileSummary, modifiers: SelectModifiers) => {
@@ -786,6 +808,9 @@ export function WorkDetail({
         )}
 
         <div className="ml-auto flex flex-none items-center gap-3 text-xs text-[var(--text-secondary)] tabular-nums">
+          {onShowFavoriteFiles && (
+            <FavoriteToggle active={false} onToggle={onShowFavoriteFiles} />
+          )}
           {feed.status === 'loading' && feed.files.length === 0 && (
             <Loader2 className="size-3.5 animate-spin text-[var(--brand)]" aria-label="読み込み中" />
           )}

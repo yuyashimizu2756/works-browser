@@ -1230,7 +1230,8 @@ fn work_select() -> String {
      (SELECT COUNT(*) FROM files f3
        WHERE f3.work_id = w.id AND f3.thumb_error IS NOT NULL) AS thumb_failed,
      (SELECT COUNT(*) FROM files f4
-       WHERE f4.work_id = w.id AND f4.favorite = 1) AS favorite_files",
+       WHERE f4.work_id = w.id AND f4.favorite = 1
+         AND f4.is_intermediate = 0) AS favorite_files",
         WORK_COLUMNS
             .split(", ")
             .map(|column| format!("w.{column}"))
@@ -2049,6 +2050,8 @@ pub struct FileSnapshot {
     pub thumb_path: Option<String>,
     /// #46: `segments/` 配下の中間ファイルか（Undo で同じ状態に戻す）。
     pub is_intermediate: bool,
+    /// #51: ファイルのお気に入りか（Undo で★を失わないよう控える）。
+    pub favorite: bool,
 }
 
 /// `remove_file_rows` の結果。
@@ -2079,7 +2082,8 @@ pub fn file_snapshots(conn: &Connection, ids: &[i64]) -> Result<Vec<FileSnapshot
     let sql = format!(
         "SELECT f.id, f.work_id, w.root_id, r.real_path, w.rel_path, w.title, w.kind,
             f.rel_path, f.name, f.kind, f.bytes, f.width, f.height, f.duration_ms,
-            f.mtime, f.volume_serial, f.file_index, f.thumb_path, f.is_intermediate
+            f.mtime, f.volume_serial, f.file_index, f.thumb_path, f.is_intermediate,
+            f.favorite
      FROM files f
      JOIN works w ON w.id = f.work_id
      JOIN roots r ON r.id = w.root_id
@@ -2108,6 +2112,7 @@ pub fn file_snapshots(conn: &Connection, ids: &[i64]) -> Result<Vec<FileSnapshot
             file_index: row.get(16)?,
             thumb_path: row.get(17)?,
             is_intermediate: row.get::<_, i64>(18)? != 0,
+            favorite: row.get::<_, i64>(19)? != 0,
         })
     })?;
     let by_id: std::collections::HashMap<i64, FileSnapshot> = rows
@@ -2364,8 +2369,8 @@ pub fn restore_file_snapshots(conn: &mut Connection, snapshots: &[FileSnapshot])
 
         inserted += transaction.execute(
             "INSERT INTO files(work_id, rel_path, name, kind, bytes, width, height, duration_ms,
-                mtime, volume_serial, file_index, thumb_path, is_intermediate)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                mtime, volume_serial, file_index, thumb_path, is_intermediate, favorite)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(work_id, rel_path) DO NOTHING",
             params![
                 work_id,
@@ -2382,6 +2387,7 @@ pub fn restore_file_snapshots(conn: &mut Connection, snapshots: &[FileSnapshot])
                 // Undo 時はキャッシュを消しているので、次の生成で作り直す。
                 Option::<String>::None,
                 snapshot.is_intermediate as i64,
+                snapshot.favorite as i64,
             ],
         )? as u64;
     }

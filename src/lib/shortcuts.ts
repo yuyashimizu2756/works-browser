@@ -143,7 +143,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     id: 'favorite-filter',
     group: 'list',
     keys: 'Shift+F',
-    description: 'お気に入りフィルタを切り替え（ファイル一覧のみ）',
+    description: 'お気に入りファイルの一覧を表示',
     match: { key: ['f', 'F'], shift: true },
   },
   {

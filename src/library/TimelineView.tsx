@@ -10,7 +10,7 @@ import type { LibraryViewMode } from '../lib/viewMode'
 import { rootAccentFor } from './accents'
 import { GRID_GAP, gridMetricsFor, skeletonMetricsFor } from './gridMetrics'
 import { SkeletonCards } from './SkeletonCards'
-import { ThumbnailToggle, ToolbarShell, ViewModeSegment } from './Toolbar'
+import { FavoriteToggle, ThumbnailToggle, ToolbarShell, ViewModeSegment } from './Toolbar'
 import { useScrollRestore } from './useScrollRestore'
 import type { WorkPageSource } from './useWorkFeed'
 import { useWorkFeed } from './useWorkFeed'
@@ -57,6 +57,8 @@ type Props = {
   selectedIds: ReadonlySet<number>
   onOpenWork: (work: WorkSummary) => void
   onToggle: (work: WorkSummary, modifiers: WorkSelectModifiers) => void
+  /** #51: お気に入りファイルの一覧（ファイルモード + favorite）を開く。 */
+  onShowFavoriteFiles?: () => void
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
@@ -83,6 +85,7 @@ export function TimelineView({
   selectedIds,
   onOpenWork,
   onToggle,
+  onShowFavoriteFiles,
   viewMode,
   onViewModeChange,
   restoreScrollTop,
@@ -237,6 +240,7 @@ export function TimelineView({
           )}
         </p>
         <div className="ml-auto flex flex-none items-center gap-3">
+          <FavoriteToggle active={false} onToggle={() => onShowFavoriteFiles?.()} />
           <ThumbnailToggle
             visible={thumbnailsVisible}
             onToggle={onToggleThumbnails}

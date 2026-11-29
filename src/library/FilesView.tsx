@@ -59,9 +59,11 @@ type Props = {
   /** #60: 検索語を生成情報にも当てるか。 */
   metaSearch: boolean
   onMetaSearchChange: (value: boolean) => void
-  /** #51: 所属作品がお気に入りのファイルだけ表示する。 */
+  /** #51: このファイルがお気に入りかで絞り込む（作品単位ではない）。 */
   favorite: boolean
   onFavoriteChange: (value: boolean) => void
+  /** #51: ★の保存後に作品カードの「★ N」を読み直す。 */
+  onFileFavoriteChanged?: () => void
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
@@ -110,6 +112,7 @@ export function FilesView({
   onMetaSearchChange,
   favorite,
   onFavoriteChange,
+  onFileFavoriteChanged,
   viewMode,
   onViewModeChange,
   onOpenFile,
@@ -156,6 +159,7 @@ export function FilesView({
       try {
         await api.setFileFavorite(file.id, next)
         feed.updateFile(file.id, { favorite: next })
+        onFileFavoriteChanged?.()
         showToast(next ? 'お気に入りに追加しました' : 'お気に入りから外しました')
         if (favorite && !next) feed.retry()
       } catch (cause) {
@@ -163,7 +167,7 @@ export function FilesView({
         throw cause
       }
     },
-    [bench, favorite, feed, showToast],
+    [bench, favorite, feed, onFileFavoriteChanged, showToast],
   )
 
   // #41: ルート絞り込み中はそのルート、絞り込みなしは全体のスコープを切り替える。
