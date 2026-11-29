@@ -490,6 +490,8 @@ export type AppConfig = {
   thumb_quality: number
   /** #8: サムネイルキャッシュの上限（MB、0 は無制限）。 */
   thumb_cache_limit_mb: number
+  /** #45: 表示 OFF のままサムネイルを裏で生成するか（既定 true）。 */
+  thumb_background: boolean
   /** #8: 動画の音量を次回起動時に復元するか（既定 false = 毎回ミュート）。 */
   remember_volume: boolean
   /** #7: フォルダ監視（UI ではまだ編集しない。保存時は Rust が既存値を保つ）。 */
@@ -545,6 +547,8 @@ export type SettingsPatch = {
   ffmpeg_path?: string
   thumb_quality?: number
   thumb_cache_limit_mb?: number
+  /** #45: 表示 OFF のまま裏で生成するか。 */
+  thumb_background?: boolean
   remember_volume?: boolean
   /** #73: ComfyUI の URL / workflows フォルダ。 */
   comfy_url?: string

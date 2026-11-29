@@ -104,6 +104,27 @@ impl Fixture {
                 limit,
                 force,
                 file_id: None,
+                automatic: false,
+            },
+            &super::InFlight::default(),
+            &mut |_progress| {},
+        )
+        .expect("generate")
+    }
+
+    /// #45: 自動実行（バックグラウンド）。`thumb_error` のあるファイルは拾わない。
+    fn run_auto(&self, limit: usize) -> ThumbSummary {
+        let config = self.config();
+        generate(
+            &self.conn,
+            &config,
+            true,
+            &AtomicBool::new(false),
+            &GenerateOptions {
+                limit,
+                force: false,
+                file_id: None,
+                automatic: true,
             },
             &super::InFlight::default(),
             &mut |_progress| {},
@@ -536,6 +557,41 @@ fn thumb_error_is_saved_on_failure_and_cleared_on_success() {
 }
 
 #[test]
+fn automatic_generation_skips_files_with_thumb_error() {
+    // #45: 自動実行（バックグラウンド）は失敗済みを拾わない。
+    let fixture = Fixture::new();
+    fixture.write_bytes("作品/broken.png", b"this is not a png");
+    fixture.scan();
+
+    // 1 回失敗させて `thumb_error` を付ける
+    let first = fixture.run(10, false);
+    assert_eq!(first.failed, 1);
+    assert!(fixture.thumb_error_of("broken.png").is_some());
+
+    // 「サムネイルは無いが失敗の記録だけある」状態にして、未生成に戻す
+    {
+        let conn = fixture.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET thumb_path = NULL, thumb_mtime = NULL, thumb_bytes = NULL
+             WHERE name = 'broken.png'",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(fixture.pending(), 1, "通常の未生成としては残る");
+
+    let auto = fixture.run_auto(10);
+    assert_eq!(
+        auto.total, 0,
+        "自動実行は thumb_error のあるファイルを対象にしない（無限ループ防止）"
+    );
+
+    // 明示操作（force / retry_thumb 相当）なら再試行できる
+    let manual = fixture.run(10, true);
+    assert_eq!(manual.total, 1, "手動の力技は再試行する");
+}
+
+#[test]
 fn in_flight_tracks_only_processing_files() {
     // #42: enter している間だけ載り、ガードを drop すると外れる。
     let tracker = super::InFlight::default();
@@ -573,6 +629,7 @@ fn progress_in_flight_never_exceeds_parallelism() {
             limit: 10,
             force: false,
             file_id: None,
+            automatic: false,
         },
         &tracker,
         &mut |progress| {

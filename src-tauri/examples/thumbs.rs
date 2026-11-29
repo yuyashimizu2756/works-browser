@@ -164,6 +164,7 @@ fn bench(path: &Path, depth: i64, limit: i64) {
         limit: limit.max(1) as usize,
         force: false,
         file_id: None,
+        automatic: false,
     });
     println!(
         "run 1   : total={} generated={} failed={} cancelled={} in {} ms",
@@ -182,6 +183,7 @@ fn bench(path: &Path, depth: i64, limit: i64) {
         limit: limit.max(1) as usize,
         force: false,
         file_id: None,
+        automatic: false,
     });
     println!(
         "run 2   : total={} generated={} failed={} in {} ms（再起動相当・キャッシュヒット）",

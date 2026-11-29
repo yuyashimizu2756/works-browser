@@ -583,6 +583,7 @@ fn run_thumbs(options: &Options) -> BenchResult<Value> {
             limit,
             force,
             file_id: None,
+            automatic: false,
         },
         &thumbs::InFlight::default(),
         &mut |progress| {

@@ -66,6 +66,8 @@ pub struct SettingsPatch {
     pub ffmpeg_path: Option<String>,
     pub thumb_quality: Option<f32>,
     pub thumb_cache_limit_mb: Option<u32>,
+    /// #45: 表示 OFF のままサムネイルを裏で生成するか。
+    pub thumb_background: Option<bool>,
     pub remember_volume: Option<bool>,
     /// #73: ComfyUI の URL。空文字は既定（ローカル）に丸める。
     pub comfy_url: Option<String>,
@@ -133,6 +135,9 @@ pub fn update(
     if let Some(value) = patch.thumb_cache_limit_mb {
         app.thumb_cache_limit_mb = value;
     }
+    if let Some(value) = patch.thumb_background {
+        app.thumb_background = value;
+    }
     if let Some(value) = patch.remember_volume {
         app.remember_volume = value;
     }
@@ -153,6 +158,13 @@ pub fn update(
             ffmpeg_path: patch.ffmpeg_path.clone(),
             ..ThumbSettingsUpdate::default()
         },
+    )
+    .map_err(|error| error.to_string())?;
+    // #45: バックグラウンド生成の ON / OFF も `meta` に写す（`thumbs.background`）。
+    db::set_meta(
+        conn,
+        thumbs::META_BACKGROUND,
+        if app.thumb_background { "1" } else { "0" },
     )
     .map_err(|error| error.to_string())?;
 
@@ -301,6 +313,7 @@ mod tests {
                 exclude_patterns: Some(vec!["models".to_string(), "*.tmp".to_string()]),
                 thumb_quality: Some(83.0),
                 thumb_cache_limit_mb: Some(128),
+                thumb_background: Some(false),
                 remember_volume: Some(true),
                 shield_start_hidden: Some(true),
                 comfy_url: Some("http://127.0.0.1:9000/".to_string()),
@@ -313,6 +326,12 @@ mod tests {
         assert_eq!(settings.config.exclude_patterns, vec!["models", "*.tmp"]);
         assert_eq!(settings.config.thumb_quality, 83.0);
         assert_eq!(settings.config.thumb_cache_limit_mb, 128);
+        assert!(!settings.config.thumb_background, "OFF を保存する");
+        assert_eq!(
+            db::get_meta(&conn, thumbs::META_BACKGROUND).unwrap(),
+            Some("0".to_string()),
+            "`thumbs.background` も同じ値に同期する"
+        );
         assert!(settings.config.remember_volume);
         assert!(settings.config.shield_start_hidden);
         assert_eq!(settings.config.comfy_url, "http://127.0.0.1:9000");

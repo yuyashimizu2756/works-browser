@@ -76,6 +76,10 @@ pub struct AppConfig {
     pub thumb_quality: f32,
     /// #8: サムネイルキャッシュの上限（MB、0 は無制限）。
     pub thumb_cache_limit_mb: u32,
+    /// #45: 表示 OFF のままサムネイルを裏で生成するか（既定 ON）。
+    ///
+    /// 表示（#22 / #41）には影響しない。OFF にすると自動生成を止める。
+    pub thumb_background: bool,
     /// #8: 動画の音量を次回起動時に復元するか（既定 false = 毎回ミュート）。
     pub remember_volume: bool,
     /// #7: フォルダ監視を有効にするか（既定で有効）。
@@ -111,6 +115,7 @@ impl Default for AppConfig {
             ffmpeg_path: String::new(),
             thumb_quality: DEFAULT_THUMB_QUALITY,
             thumb_cache_limit_mb: DEFAULT_THUMB_CACHE_LIMIT_MB,
+            thumb_background: true,
             remember_volume: false,
             watch_enabled: true,
             watch_exclude: Vec::new(),
@@ -303,6 +308,7 @@ mod tests {
         assert_eq!(config.ffmpeg_path, "");
         assert_eq!(config.thumb_quality, 75.0);
         assert_eq!(config.thumb_cache_limit_mb, 512);
+        assert!(config.thumb_background, "バックグラウンド生成は既定 ON");
         assert!(!config.remember_volume);
         assert_eq!(config.comfy_url, DEFAULT_COMFY_URL);
         assert_eq!(config.comfy_workflows_dir, "");
@@ -323,6 +329,7 @@ mod tests {
             ffmpeg_path: r"C:\tools\ffmpeg.exe".to_string(),
             thumb_quality: 82.0,
             thumb_cache_limit_mb: 256,
+            thumb_background: false,
             remember_volume: true,
             watch_enabled: false,
             watch_exclude: vec!["*.tmp".to_string(), "cache/**".to_string()],
@@ -457,6 +464,27 @@ mod tests {
             AppConfig::default().thumb_cache_limit_bytes(),
             512 * 1024 * 1024
         );
+    }
+
+    #[test]
+    fn thumb_background_defaults_on_and_persists_off() {
+        // #45: 既定は ON。項目の無い古い設定も ON に丸める（マイグレーション不要）。
+        assert!(AppConfig::default().thumb_background);
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"view_mode":"files"}"#).unwrap();
+        assert!(load(&path).thumb_background);
+
+        // OFF は保存して再起動（再読み込み）しても OFF のまま
+        save(
+            &path,
+            &AppConfig {
+                thumb_background: false,
+                ..AppConfig::default()
+            },
+        )
+        .unwrap();
+        assert!(!load(&path).thumb_background);
     }
 
     #[test]

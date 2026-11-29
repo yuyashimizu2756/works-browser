@@ -6,6 +6,9 @@
 //!
 //! 生成は rayon の専用プール（既定: CPU コア数 - 2 並列）で行い、進捗は `thumbs://progress`
 //! （done / total）で流す。設計メモは `docs/thumb-design.md` を参照。
+//!
+//! #45: 表示 OFF のまま裏で生成するバックグラウンド生成がある（`commands::background`）。
+//! 表示（#22 / #41）は変えず、自動実行では `thumb_error` のあるファイルを拾わない。
 
 pub mod photo;
 pub mod serve;
@@ -64,6 +67,9 @@ pub const META_FFMPEG: &str = "thumbs.ffmpeg_path";
 const META_MAX_EDGE: &str = "thumbs.max_edge";
 const META_QUALITY: &str = "thumbs.quality";
 const META_PARALLELISM: &str = "thumbs.parallelism";
+/// #45: バックグラウンド生成の有効 / 無効。`config.json` の `thumb_background` を
+/// 正として同じ値を書く（古い経路から読んでも既定 ON として扱えるようにする）。
+pub const META_BACKGROUND: &str = "thumbs.background";
 
 /// サムネイル生成まわりのエラー。
 #[derive(Debug, thiserror::Error)]
@@ -344,6 +350,17 @@ const PENDING_FILTER: &str = "f.thumb_path IS NULL
    OR f.thumb_mtime IS NULL OR f.thumb_mtime <> f.mtime
    OR f.thumb_bytes IS NULL OR f.thumb_bytes <> f.bytes";
 
+/// #45: 自動実行（バックグラウンド）で対象にする条件。
+///
+/// 失敗済み（`thumb_error` あり）は自動では拾わない。表示 OFF のまま常時走るため、
+/// 壊れたファイルを毎回再試行する無限ループをここで止める。再試行は
+/// `retry_thumb`（`force` + `file_id`）で明示的に行う。
+const AUTO_PENDING_FILTER: &str = "(
+   f.thumb_path IS NULL
+   OR f.thumb_mtime IS NULL OR f.thumb_mtime <> f.mtime
+   OR f.thumb_bytes IS NULL OR f.thumb_bytes <> f.bytes
+ ) AND f.thumb_error IS NULL";
+
 /// 生成対象 1 件。
 #[derive(Debug, Clone)]
 pub struct PendingThumb {
@@ -369,8 +386,15 @@ fn query_jobs(
     limit: usize,
     force: bool,
     file_id: Option<i64>,
+    automatic: bool,
 ) -> Result<Vec<PendingThumb>, ThumbError> {
-    let filter = if force { "1 = 1" } else { PENDING_FILTER };
+    let filter = if force {
+        "1 = 1"
+    } else if automatic {
+        AUTO_PENDING_FILTER
+    } else {
+        PENDING_FILTER
+    };
     let id_clause = if file_id.is_some() {
         " AND f.id = ?2"
     } else {
@@ -498,6 +522,8 @@ pub struct GenerateOptions {
     pub force: bool,
     /// #42: この 1 件だけ処理する（`retry_thumb`）。`force` と併用する。
     pub file_id: Option<i64>,
+    /// #45: 自動実行（バックグラウンド）。`thumb_error` のあるファイルは拾わない。
+    pub automatic: bool,
 }
 
 /// 1 回の生成結果。
@@ -532,6 +558,10 @@ pub struct ThumbProgress {
 /// `visible` が false（#21 のサムネ非表示）のときは **1 枚も生成せず**、
 /// キャッシュにも書き込まない。設定の読み直しを待たずに呼ばれても、
 /// `%LOCALAPPDATA%\works-browser\thumbs` が増えないことをここで保証する。
+///
+/// #45: バックグラウンド生成は「表示は OFF のまま生成だけ進める」ため、
+/// 呼び出し側が `visible = true` を渡す。表示の制御は UI 側のままで、
+/// この引数は「生成してよいか」だけを決める。
 pub fn generate(
     conn: &Mutex<Connection>,
     config: &ThumbConfig,
@@ -547,7 +577,13 @@ pub fn generate(
     }
     let jobs = {
         let guard = conn.lock().map_err(|_| ThumbError::Lock)?;
-        query_jobs(&guard, options.limit, options.force, options.file_id)?
+        query_jobs(
+            &guard,
+            options.limit,
+            options.force,
+            options.file_id,
+            options.automatic,
+        )?
     };
 
     let total = jobs.len() as u64;

@@ -73,6 +73,7 @@ const FALLBACK_SETTINGS: AppSettings = {
     ffmpeg_path: '',
     thumb_quality: 75,
     thumb_cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
+    thumb_background: true,
     remember_volume: false,
     comfy_url: 'http://127.0.0.1:8188',
     comfy_workflows_dir: '',
@@ -150,6 +151,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [ffmpegChecked, setFfmpegChecked] = useState<FfmpegProbe | null>(null)
   const [quality, setQuality] = useState(75)
   const [cacheLimit, setCacheLimit] = useState(DEFAULT_CACHE_LIMIT_MB)
+  // #45: 表示 OFF のまま裏で生成するか（既定 ON）
+  const [backgroundThumbs, setBackgroundThumbs] = useState(true)
   const [startHidden, setStartHidden] = useState(false)
   const [rememberVolume, setRememberVolume] = useState(false)
   // #73: ComfyUI 連携
@@ -181,6 +184,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setFfmpegChecked(next.ffmpeg)
     setQuality(normalizeQuality(next.config.thumb_quality))
     setCacheLimit(normalizeCacheLimitMb(next.config.thumb_cache_limit_mb))
+    setBackgroundThumbs(next.config.thumb_background)
     setStartHidden(next.config.shield_start_hidden)
     setRememberVolume(next.config.remember_volume)
     setComfyUrl(next.config.comfy_url)
@@ -225,6 +229,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       normalizeQuality(quality) !== normalizeQuality(config.thumb_quality) ||
       normalizeCacheLimitMb(cacheLimit) !==
         normalizeCacheLimitMb(config.thumb_cache_limit_mb) ||
+      backgroundThumbs !== config.thumb_background ||
       startHidden !== config.shield_start_hidden ||
       rememberVolume !== config.remember_volume ||
       comfyUrl.trim() !== config.comfy_url ||
@@ -240,6 +245,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     rememberVolume,
     settings,
     startHidden,
+    backgroundThumbs,
   ])
 
   const save = useCallback(async () => {
@@ -254,6 +260,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         ffmpeg_path: ffmpegPath.trim(),
         thumb_quality: normalizeQuality(quality),
         thumb_cache_limit_mb: normalizeCacheLimitMb(cacheLimit),
+        thumb_background: backgroundThumbs,
         shield_start_hidden: startHidden,
         remember_volume: rememberVolume,
         ...comfySettingsPatch(comfyUrl, comfyWorkflowsDir),
@@ -275,6 +282,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     }
   }, [
     applySettings,
+    backgroundThumbs,
     cacheLimit,
     comfyUrl,
     comfyWorkflowsDir,
@@ -807,6 +815,21 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 onChange={(event) => setCacheLimit(Number(event.target.value))}
               />
               <span className="text-muted-foreground">MB（0 = 無制限）</span>
+            </label>
+
+            {/* #45: 表示 OFF のまま裏で生成する */}
+            <label className="flex items-start gap-2 text-xs">
+              <Checkbox
+                checked={backgroundThumbs}
+                aria-label="表示OFFのまま裏で生成する"
+                onCheckedChange={(value) => setBackgroundThumbs(value === true)}
+              />
+              <span>
+                表示 OFF のまま裏で生成する（#45）
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  画面にサムネイルは出しません。起動後・走査完了後・監視の新規検知後に、空き時間で少しずつ生成します。
+                </span>
+              </span>
             </label>
 
             <div className="rounded-lg border border-border bg-muted/25 px-2.5 py-2 text-xs">
