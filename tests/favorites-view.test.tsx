@@ -85,7 +85,7 @@ const source: FilePageSource = async (query: FileQuery): Promise<FilePage> => {
 }
 
 function renderView(overrides: { counts?: { all: number; uncategorized: number } } = {}) {
-  const onViewModeChange = vi.fn()
+  const onOpenFiles = vi.fn()
   const onOpenFile = vi.fn()
   const sourceSpy = vi.fn(source)
   const view = render(
@@ -99,13 +99,12 @@ function renderView(overrides: { counts?: { all: number; uncategorized: number }
       bench={false}
       benchCount={0}
       searchRef={{ current: null }}
-      viewMode="favorites"
-      onViewModeChange={onViewModeChange}
       onOpenFile={onOpenFile}
       onOpenRoots={vi.fn()}
+      onOpenFiles={onOpenFiles}
     />,
   )
-  return { view, onViewModeChange, onOpenFile, sourceSpy }
+  return { view, onOpenFiles, onOpenFile, sourceSpy }
 }
 
 function dataTransfer() {
@@ -217,10 +216,14 @@ describe('#59 ツリーと一覧', () => {
   it('お気に入りが 0 件なら空状態の案内を出す', async () => {
     files = []
     vi.mocked(api.favoriteFileCounts).mockResolvedValue({ all: 0, uncategorized: 0 })
-    renderView()
+    const { onOpenFiles } = renderView()
 
     expect(await screen.findByText('お気に入りはまだありません')).toBeInTheDocument()
     expect(screen.getByText(/★を押すと/)).toBeInTheDocument()
+
+    // #62: 案内のボタンはライブラリのファイル一覧（タブを跨ぐ）へ
+    fireEvent.click(screen.getByRole('button', { name: 'ファイル一覧を見る' }))
+    expect(onOpenFiles).toHaveBeenCalledTimes(1)
   })
 })
 

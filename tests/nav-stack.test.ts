@@ -16,6 +16,7 @@ import {
 type Snapshot = { scrollTop: number; selection: number[] }
 
 const LIBRARY = { kind: 'library' } as const
+const BOOKMARKS = { kind: 'bookmarks' } as const
 const work = (workId: number) => ({ kind: 'work', workId }) as const
 const lightbox = (workId: number, fileIndex: number) =>
   ({ kind: 'lightbox', workId, fileIndex }) as const
@@ -33,8 +34,41 @@ test('初期状態はライブラリで、戻る履歴は空', () => {
   expect(backNav(history)).toBe(history)
 })
 
-test('ライブラリ → 詳細 → ライトボックス の順に push でき、1 段ずつ戻れる', () => {
+// #62: 最上位タブ（ライブラリ / ブックマーク）も履歴に載る
+test('ライブラリとブックマークを push / 戻る / 進むで行き来できる', () => {
   let history = createNavHistory<Snapshot>()
+
+  history = pushNav(history, BOOKMARKS, { scrollTop: 120, selection: [] })
+  expect(currentRoute(history)).toEqual(BOOKMARKS)
+  // `snapshot` は「離れる画面」（ライブラリ）のもの
+  history = backNav(history)
+  expect(currentRoute(history)).toEqual(LIBRARY)
+  expect(currentEntry(history).snapshot).toEqual({ scrollTop: 120, selection: [] })
+  expect(canGoForward(history)).toBe(true)
+
+  history = forwardNav(history)
+  expect(currentRoute(history)).toEqual(BOOKMARKS)
+})
+
+test('同じタブを続けて push しても履歴は増えない', () => {
+  let history = createNavHistory<Snapshot>()
+  history = pushNav(history, BOOKMARKS)
+  history = pushNav(history, BOOKMARKS)
+  expect(history.entries).toHaveLength(2)
+  expect(currentEntry(history).route).toEqual(BOOKMARKS)
+})
+
+test('ブックマーク → ライトボックス → Esc でブックマークへ戻る', () => {
+  let history = createNavHistory<Snapshot>()
+  history = pushNav(history, BOOKMARKS)
+  history = pushNav(history, lightbox(4, 0))
+
+  expect(currentRoute(history)).toEqual(lightbox(4, 0))
+  history = backNav(history)
+  expect(currentRoute(history)).toEqual(BOOKMARKS)
+})
+
+test('ライブラリ → 詳細 → ライトボックス の順に push でき、1 段ずつ戻れる', () => {  let history = createNavHistory<Snapshot>()
   history = pushNav(history, work(7))
   history = pushNav(history, lightbox(7, 3))
 

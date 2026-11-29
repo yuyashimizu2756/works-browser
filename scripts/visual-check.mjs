@@ -67,10 +67,10 @@ const SHOTS = [
   { name: 'library-demo', path: '/?bench=24&demo=1', sizes: GRID_SIZES },
   { name: 'detail', path: '/?bench=24&detail=3&thumbs=shown', sizes: [DEFAULT_SIZE] },
   { name: 'detail-demo', path: '/?bench=24&demo=1&detail=3', sizes: [DEFAULT_SIZE] },
-  // #59: お気に入りの管理画面（フォルダツリー＋一覧）。DOM の目印も確認する。
+  // #59 / #62: ブックマークタブ（フォルダツリー＋一覧）。DOM の目印も確認する。
   {
     name: 'favorites',
-    path: '/?bench=24&demo=1&mode=favorites&thumbs=shown',
+    path: '/?bench=24&demo=1&tab=bookmarks&thumbs=shown',
     sizes: [DEFAULT_SIZE],
     needs: ['data-favorites-view'],
   },

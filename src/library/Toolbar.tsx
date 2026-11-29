@@ -463,10 +463,9 @@ const VIEW_MODE_ICON: Record<LibraryViewMode, ReactNode> = {
   works: <LayoutGrid />,
   files: <Images />,
   timeline: <CalendarDays />,
-  favorites: <Star />,
 }
 
-/** 右端の表示切替セグメント（作品 / ファイル / タイムライン / お気に入り）。 */
+/** 右端の表示切替セグメント（作品 / ファイル / タイムライン）。 */
 export function ViewModeSegment({
   value,
   onChange,
@@ -480,7 +479,7 @@ export function ViewModeSegment({
       role="group"
       aria-label="表示モード"
     >
-      {(['works', 'files', 'timeline', 'favorites'] as const).map((mode) => {
+      {(['works', 'files', 'timeline'] as const).map((mode) => {
         const active = value === mode
         return (
           <button
@@ -508,8 +507,8 @@ export function ViewModeSegment({
 }
 
 /**
- * #49 / #51 / #59: ツールバーの「お気に入り」ボタン。
- * どの画面でも同じ見た目。押すとお気に入りの管理画面（フォルダツリー＋一覧）を開く。
+ * #49 / #51 / #59 / #62: ツールバーの★ボタン。
+ * どの画面でも同じ見た目。押すと最上位の「ブックマーク」タブを開く。
  * `Shift+F` も同じ動作。
  */
 export function FavoriteToggle({
@@ -519,18 +518,17 @@ export function FavoriteToggle({
 }: {
   active: boolean
   onToggle: () => void
-  /** オンにしているときの絞り込み件数（ツールバーの総件数と同じ）。 */
+  /** オンにしているときの件数（ツールバーの総件数と同じ）。 */
   count?: number
 }) {
   const keys = shortcutKeys('favorite-filter')
+  const label = 'ブックマークタブを開く'
   return (
     <button
       type="button"
       aria-pressed={active}
-      aria-label={
-        active ? 'お気に入りファイルの一覧を解除' : 'お気に入りファイルの一覧を表示'
-      }
-      title={`${active ? 'お気に入りファイルの一覧を解除' : 'お気に入りファイルの一覧を表示'}${keys ? `（${keys}）` : ''}`}
+      aria-label={label}
+      title={`${label}${keys ? `（${keys}）` : ''}`}
       onClick={onToggle}
       data-favorite-toggle={active ? 'on' : 'off'}
       className={cn(

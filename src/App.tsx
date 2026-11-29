@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { CopyCheck, FolderPlus, FolderSearch, RotateCw, Shield, X } from 'lucide-react'
+import { CopyCheck, FolderPlus, FolderSearch, LayoutGrid, RotateCw, Shield, Star, X } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { ThumbBackgroundStatus } from '@/components/ThumbBackgroundStatus'
 import { ThumbStatus } from '@/components/ThumbStatus'
@@ -44,6 +44,8 @@ import {
 import { buildRootAccentMap, rootAccentFor } from './library/accents'
 import type { DeleteIntent, DeleteRequest } from './library/DeleteFlow'
 import { LibraryView } from './library/LibraryView'
+import type { CompareItem } from './library/compareItems'
+import { compareItemsFromFiles } from './library/compareItems'
 import type { LibraryFilters } from './library/libraryFilters'
 import { ThumbnailToggle } from './library/Toolbar'
 import { loadPreferences, readLocalPreferences, savePreferences } from './library/preferences'
@@ -75,6 +77,7 @@ import { usePrivacyShield } from './library/shield/usePrivacyShield'
 import type { LibraryViewMode } from './lib/viewMode'
 import {
   initialShieldFromUrl,
+  initialTabFromUrl,
   initialThumbnailsFromUrl,
   initialViewModeFromUrl,
   THUMBNAIL_SHORTCUT,
@@ -110,6 +113,14 @@ const UndoToast = lazy(() =>
 /** #67: 重複・類似の整理ダイアログも必要時のみ読み込む。 */
 const DupesDialog = lazy(() =>
   import('./library/DupesDialog').then((module) => ({ default: module.DupesDialog })),
+)
+/** #62: ブックマークタブ（フォルダツリー＋一覧）は開いたときだけ読み込む。 */
+const FavoritesView = lazy(() =>
+  import('./library/FavoritesView').then((module) => ({ default: module.FavoritesView })),
+)
+/** #71: ブックマークからの比較ビュー。 */
+const CompareView = lazy(() =>
+  import('./library/CompareView').then((module) => ({ default: module.CompareView })),
 )
 
 type SelectedWork = {
@@ -233,11 +244,14 @@ export default function App() {
     }
   })
   // #33: 画面階層（ライブラリ → 作品詳細 → ライトボックス）は履歴スタックを唯一の状態にする
+  // #62: 起動時のタブは従来どおりライブラリ。ベンチ / スクショは `?tab=bookmarks` で開ける。
   const initialRoute = useMemo<NavRoute>(
     () =>
-      benchDetailId === null
-        ? { kind: 'library' }
-        : { kind: 'work', workId: benchDetailId },
+      benchDetailId !== null
+        ? { kind: 'work', workId: benchDetailId }
+        : initialTabFromUrl() === 'bookmarks'
+          ? { kind: 'bookmarks' }
+          : { kind: 'library' },
     [benchDetailId],
   )
   const {
@@ -265,12 +279,8 @@ export default function App() {
   const [viewMode, setViewMode] = useState<LibraryViewMode>(
     () => forcedMode ?? localPreferences?.viewMode ?? 'works',
   )
-  // #59: ツールバーの★ / Shift+F はお気に入りの管理画面を開く。
-  const handleShowFavoriteFiles = useCallback(() => {
-    setViewMode('favorites')
-    // 作品詳細 / ライトボックスからはライブラリへ戻る（履歴の絞り込みを復元する）。
-    if (route.kind !== 'library') back()
-  }, [back, route.kind])
+  // #62: ブックマークの検索欄（`/` でフォーカスする）。
+  const bookmarksSearchRef = useRef<HTMLInputElement>(null)
   // #22: 起動時は必ずサムネ非表示から始める（前回の状態は保存も復元もしない）。
   // #41: 状態は「全体 → ルート → 作品」の 3 階層。未設定は継承する。
   // 例外は URL の `?thumbs=` とデモモード（`?bench&demo`）だけ。
@@ -443,6 +453,23 @@ export default function App() {
     }
   }, [])
 
+  // #59 / #62: ツールバーの★ / Shift+F / Alt+4 は最上位のブックマークタブを開く。
+  const handleShowBookmarks = useCallback(() => {
+    if (route.kind === 'bookmarks') return
+    // 履歴に積むので、戻る / 進むでタブを跨げる。
+    push({ kind: 'bookmarks' }, route.kind === 'library' ? readLibrarySnapshot() : undefined)
+  }, [push, readLibrarySnapshot, route.kind])
+  /** #62: ヘッダーの「ライブラリ」タブ（表示モードは保ったまま）。 */
+  const handleShowLibrary = useCallback(() => {
+    if (route.kind === 'library') return
+    push({ kind: 'library' })
+  }, [push, route.kind])
+  /** #62: ブックマークの空状態から「ファイル一覧を見る」。 */
+  const handleOpenLibraryFiles = useCallback(() => {
+    setViewMode('files')
+    push({ kind: 'library' })
+  }, [push])
+
   const restoredSnapshot = useRef<LibrarySnapshot | null>(null)
   useEffect(() => {
     if (route.kind !== 'library' || !routeSnapshot) return
@@ -470,13 +497,13 @@ export default function App() {
     [displayRoots],
   )
 
-  // ファイルモード / お気に入り管理画面を開いたときだけ合成ファイルを作る
+  // ファイルモード / ブックマークタブを開いたときだけ合成ファイルを作る
   const benchFileSource = useMemo(
     () =>
-      benchCount === null || (viewMode !== 'files' && viewMode !== 'favorites')
+      benchCount === null || (viewMode !== 'files' && route.kind !== 'bookmarks')
         ? undefined
         : createBenchFileSource(benchCount, demoImages),
-    [benchCount, demoImages, viewMode],
+    [benchCount, demoImages, route.kind, viewMode],
   )
   // 作品詳細（#5）用の合成ファイル。`?bench=1000&detail=7` で 1,000 ファイルの作品を開く
   const benchWorkSource = useMemo(
@@ -774,7 +801,7 @@ export default function App() {
    * ファイルモードのダブルクリック（#21）。まず合成した作品要約で詳細（#5 の仮画面）を
    * 即座に開き、実データでは作品の集計を非同期で取り直す。
    */
-  const handleOpenFile = useCallback(
+  const summarizeFileAsWork = useCallback(
     (file: FileSummary) => {
       const rootLabel = displayRoots.find((info) => info.root.id === file.root_id)?.root.label ?? ''
       const accent = rootAccentFor(rootAccents, file.root_id)
@@ -795,20 +822,17 @@ export default function App() {
         thumb_failed: file.thumb_state === 'failed' ? 1 : 0,
         favorite_files: file.favorite ? 1 : 0,
       }
-      setSelected({
-        work: summary,
-        rootLabel,
-        accent,
-        startFile: { id: file.id, name: file.name },
-      })
-      push(
-        { kind: 'work', workId: summary.id },
-        route.kind === 'library' ? readLibrarySnapshot() : undefined,
-      )
+      return { summary, rootLabel, accent }
+    },
+    [displayRoots, rootAccents],
+  )
 
+  /** 仮の作品要約で開いたあと、実データの集計に差し替える（ベンチでは何もしない）。 */
+  const refineSelectedWork = useCallback(
+    (workId: number) => {
       if (bench) return
       void api
-        .getWork(file.work_id)
+        .getWork(workId)
         .then((detail) => {
           setSelected((current) =>
             current !== null && current.work.id === detail.work.id
@@ -820,8 +844,52 @@ export default function App() {
           // 取得できなくても仮画面は開けているので何もしない
         })
     },
-    [bench, displayRoots, push, readLibrarySnapshot, rootAccents, route.kind],
+    [bench],
   )
+
+  const handleOpenFile = useCallback(
+    (file: FileSummary) => {
+      const { summary, rootLabel, accent } = summarizeFileAsWork(file)
+      setSelected({
+        work: summary,
+        rootLabel,
+        accent,
+        startFile: { id: file.id, name: file.name },
+      })
+      push(
+        { kind: 'work', workId: summary.id },
+        route.kind === 'library' ? readLibrarySnapshot() : undefined,
+      )
+      refineSelectedWork(file.work_id)
+    },
+    [push, readLibrarySnapshot, refineSelectedWork, route.kind, summarizeFileAsWork],
+  )
+
+  /**
+   * #62: ブックマークの一覧から 1 件を開く。詳細をはさまず、ライトボックスを直接履歴へ積む。
+   * `Esc` で 1 段戻るとブックマークタブへ戻る。
+   */
+  const handleOpenBookmarkFile = useCallback(
+    (file: FileSummary) => {
+      const { summary, rootLabel, accent } = summarizeFileAsWork(file)
+      setSelected({
+        work: summary,
+        rootLabel,
+        accent,
+        startFile: { id: file.id, name: file.name },
+      })
+      // index は WorkDetail が開始ファイル（id）から引き直して `replace` する。
+      push({ kind: 'lightbox', workId: summary.id, fileIndex: 0 })
+      refineSelectedWork(file.work_id)
+    },
+    [push, refineSelectedWork, summarizeFileAsWork],
+  )
+
+  // #62: ブックマークの比較ビュー（お気に入り一覧から 2〜4 件）。
+  const [bookmarkCompare, setBookmarkCompare] = useState<CompareItem[] | null>(null)
+  const handleCompareBookmarks = useCallback((files: FileSummary[]) => {
+    setBookmarkCompare(compareItemsFromFiles(files))
+  }, [])
 
   // #22: シールド中は #21 のサムネ非表示をそのまま被せる（新しい表示状態は作らない）。
   // 作品/ファイルモードの状態・絞り込み・選択は保ったまま、`<img>` を 0 件にする。
@@ -1130,13 +1198,29 @@ export default function App() {
     >
     <TooltipProvider>
       <div className="flex h-dvh flex-col overflow-hidden">
-        <header className="flex h-14 flex-none items-center gap-6 border-b border-[var(--line)] bg-[var(--bg)] px-6">
+        <header className="flex h-14 flex-none items-center gap-4 border-b border-[var(--line)] bg-[var(--bg)] px-6">
           <div className="flex min-w-0 flex-none items-center gap-2.5">
             <BrandMark />
-            <h1 className="type-display m-0 text-[21px] leading-[1.3] font-semibold text-[var(--text-primary)]">
-              ライブラリ
-            </h1>
           </div>
+
+          {/* #62: 最上位のタブ。ブラウザのように、選択中は下線＋強調（--brand）。 */}
+          <nav
+            className="flex min-w-0 flex-none items-stretch gap-1 self-stretch"
+            aria-label="画面"
+          >
+            <HeaderTab
+              label="ライブラリ"
+              icon={<LayoutGrid className="size-4" aria-hidden="true" />}
+              active={route.kind !== 'bookmarks'}
+              onClick={handleShowLibrary}
+            />
+            <HeaderTab
+              label="ブックマーク"
+              icon={<Star className="size-4" aria-hidden="true" />}
+              active={route.kind === 'bookmarks'}
+              onClick={handleShowBookmarks}
+            />
+          </nav>
 
           {/* #96: 統計は 12px tabular の 1 行（· 区切り）。 */}
           <dl
@@ -1349,27 +1433,53 @@ export default function App() {
         )}
 
         <main className="flex min-h-0 flex-1 flex-col">
-          {route.kind !== 'library' && selected ? (
+          {route.kind === 'work' || route.kind === 'lightbox' ? (
+            selected ? (
+              <Suspense fallback={null}>
+                <WorkDetail
+                  work={selected.work}
+                  rootLabel={selected.rootLabel}
+                  accent={selected.accent}
+                  thumbnailVisible={selectedWorkThumbnailVisible}
+                  onToggleThumbnails={handleToggleSelectedWorkThumbnails}
+                  thumbnailInheritedFrom={selectedWorkThumbnailInheritedFrom}
+                  shielded={shielded}
+                  startFileId={selected.startFile?.id}
+                  source={bench ? benchWorkSource : undefined}
+                  bench={bench}
+                  refreshToken={refreshToken}
+                  selectionResetToken={selectionResetToken}
+                  onDeleteSelected={handleDeleteFiles}
+                  onDeleteWork={handleDeleteWork}
+                  lightboxIndex={route.kind === 'lightbox' ? route.fileIndex : null}
+                  onLightboxIndexChange={handleLightboxIndexChange}
+                  onShowFavoriteFiles={handleShowBookmarks}
+                  onBack={handleNavBack}
+                />
+              </Suspense>
+            ) : null
+          ) : route.kind === 'bookmarks' ? (
+            /* #62: 旧 FavoritesView をそのまま最上位タブの中身として使う。 */
             <Suspense fallback={null}>
-              <WorkDetail
-                work={selected.work}
-                rootLabel={selected.rootLabel}
-                accent={selected.accent}
-                thumbnailVisible={selectedWorkThumbnailVisible}
-                onToggleThumbnails={handleToggleSelectedWorkThumbnails}
-                thumbnailInheritedFrom={selectedWorkThumbnailInheritedFrom}
-                shielded={shielded}
-                startFileId={selected.startFile?.id}
-                source={bench ? benchWorkSource : undefined}
-                bench={bench}
+              <FavoritesView
+                roots={displayRoots}
+                rootAccents={rootAccents}
+                source={bench ? benchFileSource : undefined}
                 refreshToken={refreshToken}
+                thumbnailsVisible={effectiveThumbnailsVisible}
+                onToggleThumbnails={handleToggleThumbnails}
+                bench={bench}
+                benchCount={benchCount ?? 0}
+                searchRef={bookmarksSearchRef}
+                initialSearch={initialSearch ?? undefined}
+                onOpenFile={handleOpenBookmarkFile}
+                onOpenRoots={() => {
+                  setRootsLoaded(true)
+                  setRootsOpen(true)
+                }}
+                onOpenFiles={handleOpenLibraryFiles}
                 selectionResetToken={selectionResetToken}
-                onDeleteSelected={handleDeleteFiles}
-                onDeleteWork={handleDeleteWork}
-                lightboxIndex={route.kind === 'lightbox' ? route.fileIndex : null}
-                onLightboxIndexChange={handleLightboxIndexChange}
-                onShowFavoriteFiles={handleShowFavoriteFiles}
-                onBack={handleNavBack}
+                onCompareSelected={handleCompareBookmarks}
               />
             </Suspense>
           ) : (
@@ -1391,6 +1501,7 @@ export default function App() {
               benchCount={benchCount ?? 0}
               viewMode={viewMode}
               onViewModeChange={setViewMode}
+              onOpenBookmarks={handleShowBookmarks}
               onToggleThumbnails={handleToggleThumbnails}
               thumbnailsVisible={effectiveThumbnailsVisible}
               shielded={shielded}
@@ -1407,6 +1518,18 @@ export default function App() {
             />
           )}
         </main>
+
+        {/* #62: ブックマーク一覧から選んだ 2〜4 件の比較。 */}
+        {bookmarkCompare && (
+          <Suspense fallback={null}>
+            <CompareView
+              items={bookmarkCompare}
+              bench={bench}
+              shielded={shielded}
+              onClose={() => setBookmarkCompare(null)}
+            />
+          </Suspense>
+        )}
 
         {rootsLoaded && (
           <Suspense fallback={null}>
@@ -1519,9 +1642,46 @@ export default function App() {
   )
 }
 
-/** #96: ヘッダーの 32px アイコンボタン用ツールチップ（ツールチップ必須）。 */
-function IconTooltip({
+/**
+ * #62: ヘッダーの最上位タブ（ライブラリ / ブックマーク）。
+ * 選択中は下線＋強調（既存トークン `--brand` / `--line`）。幅が狭くてもラベルは残し、
+ * アイコンは補助として添える。
+ */
+function HeaderTab({
   label,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string
+  icon: ReactNode
+  active: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-current={active ? 'page' : undefined}
+      data-header-tab={label}
+      onClick={onClick}
+      className={[
+        'relative inline-flex h-full items-center gap-1.5 px-2 text-[15px] whitespace-nowrap transition-colors duration-[var(--duration-fast)]',
+        'after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full',
+        active
+          ? 'font-semibold text-[var(--text-primary)] after:bg-[var(--brand)]'
+          : 'text-[var(--text-secondary)] after:bg-transparent hover:text-[var(--text-primary)]',
+      ].join(' ')}
+    >
+      <span className="text-[var(--text-tertiary)]" aria-hidden="true">
+        {icon}
+      </span>
+      {label}
+    </button>
+  )
+}
+
+/** #96: ヘッダーの 32px アイコンボタン用ツールチップ（ツールチップ必須）。 */
+function IconTooltip({  label,
   hint,
   children,
 }: {

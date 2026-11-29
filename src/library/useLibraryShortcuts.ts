@@ -7,8 +7,8 @@ type Options = {
   enabled: boolean
   onViewModeChange: (mode: LibraryViewMode) => void
   onToggleThumbnails: () => void
-  /** #49: `Shift+F` で一覧のお気に入りフィルタを切り替える。 */
-  onToggleFavoriteFilter: () => void
+  /** #62: `Alt+4` / `Shift+F` でブックマークタブを開く。 */
+  onOpenBookmarks: () => void
   /** `Ctrl+1..9` は 0 始まりのルート位置、`Ctrl+0` は `null`（すべて）。 */
   onSelectRoot: (index: number | null) => void
 }
@@ -18,6 +18,7 @@ type Options = {
  *
  * - `Alt+1` / `Alt+2` / `Alt+3` … 作品 / ファイル / タイムライン
  * - `Ctrl+Shift+T` … タイムライン（#81。`Alt+3` と同じ動作）
+ * - `Alt+4` / `Shift+F` … ブックマークタブ（#62）
  * - `Ctrl+Shift+H` … サムネ表示の切り替え
  * - `Ctrl+1..9` / `Ctrl+0` … ルートの絞り込み（#55。`0` はすべて）
  *
@@ -33,19 +34,19 @@ export function useLibraryShortcuts({
   enabled,
   onViewModeChange,
   onToggleThumbnails,
-  onToggleFavoriteFilter,
+  onOpenBookmarks,
   onSelectRoot,
 }: Options) {
   const handlersRef = useRef({
     onViewModeChange,
     onToggleThumbnails,
-    onToggleFavoriteFilter,
+    onOpenBookmarks,
     onSelectRoot,
   })
   handlersRef.current = {
     onViewModeChange,
     onToggleThumbnails,
-    onToggleFavoriteFilter,
+    onOpenBookmarks,
     onSelectRoot,
   }
 
@@ -73,12 +74,12 @@ export function useLibraryShortcuts({
         return
       }
 
-      // #49: お気に入りフィルタも入力中・ダイアログ表示中は動かさない。
-      if (intent.kind === 'toggle-favorite-filter') {
+      // #62: ブックマークタブは入力中・ダイアログ表示中は動かさない。
+      if (intent.kind === 'open-bookmarks') {
         if (isEditableTarget(event.target)) return
         if (document.querySelector('[role="dialog"]')) return
         event.preventDefault()
-        current.onToggleFavoriteFilter()
+        current.onOpenBookmarks()
         return
       }
 

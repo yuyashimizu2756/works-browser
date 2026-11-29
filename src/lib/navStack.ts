@@ -2,8 +2,11 @@
  * #33: 画面階層の履歴スタック（純粋な状態遷移）。
  *
  * ```
- * ライブラリ → 作品詳細 → ライトボックス
+ * ライブラリ ⇄ ブックマーク → 作品詳細 → ライトボックス
  * ```
+ *
+ * #62: 「ライブラリ」「ブックマーク」は最上位のタブ。タブの切り替えも履歴に積むので、
+ * 戻る / 進むでタブを跨げる。
  *
  * React に依存しないので、単体テスト（`tests/nav-stack.test.ts`）から直接叩ける。
  * 実際に画面へ配線するのは `useNavStack`。
@@ -11,6 +14,7 @@
 
 export type NavRoute =
   | { kind: 'library' }
+  | { kind: 'bookmarks' }
   | { kind: 'work'; workId: number }
   | { kind: 'lightbox'; workId: number; fileIndex: number }
 
@@ -31,6 +35,9 @@ export type NavHistory<S = unknown> = {
 }
 
 export const LIBRARY_ROUTE: NavRoute = { kind: 'library' }
+
+/** #62: ブックマークタブの初期ルート（起動時はライブラリのまま）。 */
+export const BOOKMARKS_ROUTE: NavRoute = { kind: 'bookmarks' }
 
 /** 戻りすぎでメモリを食わないよう、履歴はこの件数までにする。 */
 export const NAV_HISTORY_LIMIT = 64
@@ -63,7 +70,8 @@ export function canGoForward<S>(history: NavHistory<S>): boolean {
 
 export function sameRoute(a: NavRoute, b: NavRoute): boolean {
   if (a.kind !== b.kind) return false
-  if (a.kind === 'library') return true
+  // #62: ライブラリ / ブックマークはそれぞれ 1 画面だけ（引数を持たない）。
+  if (a.kind === 'library' || a.kind === 'bookmarks') return true
   if (a.kind === 'work') return b.kind === 'work' && a.workId === b.workId
   return b.kind === 'lightbox' && a.workId === b.workId && a.fileIndex === b.fileIndex
 }

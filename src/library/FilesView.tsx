@@ -60,7 +60,7 @@ type Props = {
   /** #60: 検索語を生成情報にも当てるか。 */
   metaSearch: boolean
   onMetaSearchChange: (value: boolean) => void
-  /** #59: ツールバーの★はお気に入りの管理画面を開く。 */
+  /** #59 / #62: ツールバーの★はブックマークタブを開く。 */
   onShowFavorites?: () => void
   /** #51 / #61: ★の保存後に、該当作品の「★ N」バッジだけを更新する。 */
   onFileFavoriteChanged?: (file: FileSummary, next: boolean) => void
