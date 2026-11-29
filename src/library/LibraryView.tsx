@@ -29,6 +29,8 @@ import {
   defaultDirFor,
   defaultFileDirFor,
   flipDir,
+  readFileSortPreference,
+  writeFileSortPreference,
   writeSortPreference,
 } from './sortPrefs'
 import type { SortDir } from './sortPrefs'
@@ -255,9 +257,10 @@ export function LibraryView({
   const [fileSearch, setFileSearch] = useState('')
   const [fileKind, setFileKind] = useState<FileKindFilter>('all')
   const [fileRootId, setFileRootId] = useState<number | null>(initial.fileRootId)
-  const [fileSort, setFileSort] = useState<FileSortKey>('mtime')
+  // #39: ファイルモードの並び順も保存値から始める（既定は更新日の新しい順）
+  const [fileSort, setFileSort] = useState<FileSortKey>(() => readFileSortPreference().sort)
   // #87: ファイルモードの昇順/降順（キーごとの既定から始める）
-  const [fileSortDir, setFileSortDir] = useState<SortDir>(() => defaultFileDirFor('mtime'))
+  const [fileSortDir, setFileSortDir] = useState<SortDir>(() => readFileSortPreference().dir)
   const changeFileSort = useCallback((key: FileSortKey) => {
     setFileSort(key)
     setFileSortDir(defaultFileDirFor(key))
@@ -265,6 +268,10 @@ export function LibraryView({
   const toggleFileSortDir = useCallback(() => {
     setFileSortDir((current) => flipDir(current))
   }, [])
+  // #39: ファイルモードの並び順を画面をまたいで覚える
+  useEffect(() => {
+    writeFileSortPreference(fileSort, fileSortDir)
+  }, [fileSort, fileSortDir])
   const [fileMetaSearch, setFileMetaSearch] = useState(false)
   const fileSearchRef = useRef<HTMLInputElement>(null)
 
