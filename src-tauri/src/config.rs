@@ -102,6 +102,11 @@ pub struct AppConfig {
     /// #73: ComfyUI の workflows フォルダ（`ComfyUI/user/default/workflows`）。
     /// 空なら「ComfyUI へ」で workflow を保存できない。
     pub comfy_workflows_dir: String,
+    /// #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。
+    ///
+    /// `None` は未分類。存在しないフォルダが残っていても、読み込み時に
+    /// [`AppConfig::normalized`] は消さない（DB 側の一覧と突き合わせて UI が未分類へ倒す）。
+    pub last_favorite_folder: Option<i64>,
 }
 
 impl Default for AppConfig {
@@ -130,6 +135,7 @@ impl Default for AppConfig {
             show_intermediate_files: false,
             comfy_url: DEFAULT_COMFY_URL.to_string(),
             comfy_workflows_dir: String::new(),
+            last_favorite_folder: None,
         }
     }
 }
@@ -203,6 +209,8 @@ impl AppConfig {
             self.comfy_url = DEFAULT_COMFY_URL.to_string();
         }
         self.comfy_workflows_dir = self.comfy_workflows_dir.trim().to_string();
+        // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
+        self.last_favorite_folder = self.last_favorite_folder.filter(|id| *id > 0);
         self
     }
 
@@ -323,6 +331,7 @@ mod tests {
         );
         assert_eq!(config.comfy_url, DEFAULT_COMFY_URL);
         assert_eq!(config.comfy_workflows_dir, "");
+        assert_eq!(config.last_favorite_folder, None);
     }
 
     #[test]
@@ -349,6 +358,7 @@ mod tests {
             show_intermediate_files: true,
             comfy_url: "http://127.0.0.1:9000".to_string(),
             comfy_workflows_dir: r"D:\ComfyUI\user\default\workflows".to_string(),
+            last_favorite_folder: Some(42),
         };
         save(&path, &config).unwrap();
         assert_eq!(load(&path), config);
@@ -591,6 +601,31 @@ mod tests {
 
         fs::write(&path, br#"{"comfy_url":"   "}"#).unwrap();
         assert_eq!(load(&path).comfy_url, DEFAULT_COMFY_URL);
+    }
+
+    #[test]
+    fn last_favorite_folder_defaults_to_none_and_rejects_invalid_ids() {
+        // #57: 古い設定（項目なし）は未分類から始まる。
+        assert_eq!(AppConfig::default().last_favorite_folder, None);
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"view_mode":"files"}"#).unwrap();
+        assert_eq!(load(&path).last_favorite_folder, None);
+
+        // 保存した id は再起動しても残る。
+        save(
+            &path,
+            &AppConfig {
+                last_favorite_folder: Some(7),
+                ..AppConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(load(&path).last_favorite_folder, Some(7));
+
+        // 0 以下は未分類に丸める。
+        fs::write(&path, br#"{"last_favorite_folder":-3}"#).unwrap();
+        assert_eq!(load(&path).last_favorite_folder, None);
     }
 
     #[test]

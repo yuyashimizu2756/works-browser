@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -350,6 +350,33 @@ const SCHEMA_V14: &str = r#"
 ALTER TABLE scan_runs ADD COLUMN missing_removed INTEGER NOT NULL DEFAULT 0;
 "#;
 
+/// お気に入りのフォルダ分け（#57、スキーマ v15）。
+///
+/// - `favorite_folders` … ブラウザのブックマークと同じ親子構造。`parent_id` が
+///   `NULL` なら最上位。親を消すと子も消える（`ON DELETE CASCADE`）が、ファイルは
+///   `favorite_folder_id` を `NULL` に戻すだけで消さない（[`delete_favorite_folder`]）。
+/// - `files.favorite_folder_id` … 所属フォルダ。`favorite = 1` かつ `NULL` は
+///   **未分類**。`favorite = 0` のときは常に `NULL`（[`set_file_favorite`] が守る）。
+///
+/// 既存のお気に入り（v13 の `files.favorite = 1`）はそのまま未分類として扱えるので
+/// データのバックフィルは不要。
+const SCHEMA_V15: &str = r#"
+CREATE TABLE IF NOT EXISTS favorite_folders (
+  id         INTEGER PRIMARY KEY,
+  parent_id  INTEGER REFERENCES favorite_folders(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorite_folders_parent
+  ON favorite_folders(parent_id, sort_order, id);
+
+ALTER TABLE files ADD COLUMN favorite_folder_id INTEGER
+  REFERENCES favorite_folders(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_files_favorite_folder ON files(favorite_folder_id);
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -512,6 +539,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 
     if current < 14 {
         conn.execute_batch(SCHEMA_V14)?;
+    }
+
+    if current < 15 {
+        conn.execute_batch(SCHEMA_V15)?;
     }
 
     if current < SCHEMA_VERSION {
@@ -699,6 +730,8 @@ pub struct FileRow {
     pub thumb_error: Option<String>,
     /// #51: このファイルがお気に入りか（★はファイル単位）。
     pub favorite: bool,
+    /// #57: 所属するお気に入りフォルダ。`favorite = 1` かつ `NULL` は未分類。
+    pub favorite_folder_id: Option<i64>,
 }
 
 /// `find_files` の絞り込み条件。UI のファイルモードのツールバーと対応する。
@@ -917,6 +950,23 @@ pub struct SmartFolder {
 
 /// スマートフォルダ名の上限（タグ名と揃える）。
 pub const SMART_FOLDER_NAME_MAX: usize = 40;
+
+/// お気に入りフォルダ（#57、スキーマ v15）。ブラウザのブックマークと同じ親子構造。
+#[derive(Debug, Clone, Serialize)]
+pub struct FavoriteFolder {
+    pub id: i64,
+    /// `NULL` は最上位。
+    pub parent_id: Option<i64>,
+    pub name: String,
+    /// 同じ親の中での並び順（小さいほど上）。
+    pub sort_order: i64,
+    pub created_at: i64,
+    /// このフォルダに直接入っているお気に入りファイル数（子フォルダは含めない）。
+    pub count: i64,
+}
+
+/// お気に入りフォルダ名の上限。
+pub const FAVORITE_FOLDER_NAME_MAX: usize = 60;
 
 // ---------------------------------------------------------------------------
 // roots
@@ -1664,6 +1714,7 @@ fn map_file(row: &Row<'_>) -> rusqlite::Result<FileRow> {
         thumb_state: row.get(16)?,
         thumb_error: row.get(17)?,
         favorite: row.get::<_, i64>(18)? != 0,
+        favorite_folder_id: row.get(19)?,
     })
 }
 
@@ -1815,7 +1866,7 @@ fn file_page_sql(where_sql: &str, order: &str, index: Option<&str>) -> String {
         "SELECT f.id, f.work_id, f.rel_path, f.name, f.kind, f.bytes, f.width, f.height,
             f.duration_ms, f.mtime, f.thumb_path, w.title, w.rel_path, w.root_id,
             fp.position_ms, (f.meta_json IS NOT NULL AND f.meta_json <> '') AS has_meta,
-            {} AS thumb_state, f.thumb_error, f.favorite
+            {} AS thumb_state, f.thumb_error, f.favorite, f.favorite_folder_id
      FROM files f{hint} JOIN works w ON w.id = f.work_id
      LEFT JOIN file_positions fp ON fp.file_id = f.id
      WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -3226,13 +3277,26 @@ pub fn set_work_mark(
     get_work_mark(conn, work_id)
 }
 
-/// #51: ファイルのお気に入りを切り替える（`marks` とは別）。
+/// #51 / #57: ファイルのお気に入りを切り替える（`marks` とは別）。
 ///
-/// 保存後の値を返す。存在しない `file_id` は [`IndexError::FileNotFound`]。
-pub fn set_file_favorite(conn: &Connection, file_id: i64, favorite: bool) -> Result<bool> {
+/// `folder_id` は `favorite = true` のときだけ使う。`None` は未分類。
+/// 存在しないフォルダは [`IndexError::FavoriteFolderNotFound`]（Tauri コマンド側で
+/// 未分類に倒す）。解除時は `favorite_folder_id` も必ず `NULL` に戻す。
+pub fn set_file_favorite(
+    conn: &Connection,
+    file_id: i64,
+    favorite: bool,
+    folder_id: Option<i64>,
+) -> Result<bool> {
+    let folder_id = if favorite { folder_id } else { None };
+    if let Some(id) = folder_id {
+        if !favorite_folder_exists(conn, id)? {
+            return Err(IndexError::FavoriteFolderNotFound(id));
+        }
+    }
     let changed = conn.execute(
-        "UPDATE files SET favorite = ?2 WHERE id = ?1",
-        params![file_id, if favorite { 1_i64 } else { 0_i64 }],
+        "UPDATE files SET favorite = ?2, favorite_folder_id = ?3 WHERE id = ?1",
+        params![file_id, if favorite { 1_i64 } else { 0_i64 }, folder_id],
     )?;
     if changed == 0 {
         return Err(IndexError::FileNotFound(file_id));
@@ -3388,6 +3452,179 @@ pub fn delete_smart_folder(conn: &Connection, id: i64) -> Result<()> {
         return Err(IndexError::SmartFolderNotFound(id));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// お気に入りフォルダ（#57）
+// ---------------------------------------------------------------------------
+
+fn map_favorite_folder(row: &Row<'_>) -> rusqlite::Result<FavoriteFolder> {
+    Ok(FavoriteFolder {
+        id: row.get(0)?,
+        parent_id: row.get(1)?,
+        name: row.get(2)?,
+        sort_order: row.get(3)?,
+        created_at: row.get(4)?,
+        count: row.get(5)?,
+    })
+}
+
+/// フォルダが存在するか（`set_file_favorite` の検証と Tauri コマンドで使う）。
+pub fn favorite_folder_exists(conn: &Connection, id: i64) -> Result<bool> {
+    let found: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM favorite_folders WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok(found > 0)
+}
+
+fn get_favorite_folder(conn: &Connection, id: i64) -> Result<FavoriteFolder> {
+    conn.query_row(
+        "SELECT fo.id, fo.parent_id, fo.name, fo.sort_order, fo.created_at,
+           (SELECT COUNT(*) FROM files f
+             WHERE f.favorite_folder_id = fo.id AND f.favorite = 1)
+         FROM favorite_folders fo WHERE fo.id = ?1",
+        [id],
+        map_favorite_folder,
+    )
+    .optional()?
+    .ok_or(IndexError::FavoriteFolderNotFound(id))
+}
+
+fn normalize_favorite_folder_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(IndexError::InvalidFavoriteFolder(
+            "名前を入力してください".to_string(),
+        ));
+    }
+    if name.chars().count() > FAVORITE_FOLDER_NAME_MAX {
+        return Err(IndexError::InvalidFavoriteFolder(format!(
+            "名前は {FAVORITE_FOLDER_NAME_MAX} 文字までです"
+        )));
+    }
+    Ok(name.to_string())
+}
+
+/// 同じ親に同じ名前（大文字小文字を無視）があるか。`exclude` は名前変更用。
+fn favorite_folder_conflict(
+    conn: &Connection,
+    parent_id: Option<i64>,
+    name: &str,
+    exclude: Option<i64>,
+) -> Result<bool> {
+    let found: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM favorite_folders
+         WHERE parent_id IS ?1 AND name = ?2 COLLATE NOCASE
+           AND (?3 IS NULL OR id <> ?3)",
+        params![parent_id, name, exclude],
+        |row| row.get(0),
+    )?;
+    Ok(found > 0)
+}
+
+/// お気に入りフォルダの一覧（ツリー順: 親 → 子、兄弟は並び順 → id）。
+/// `count` は直下のファイル数（子フォルダの分は含めない）。
+pub fn list_favorite_folders(conn: &Connection) -> Result<Vec<FavoriteFolder>> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE ordered(id, parent_id, name, sort_order, created_at, path) AS (
+           SELECT id, parent_id, name, sort_order, created_at,
+             printf('%08d/%08d', sort_order, id)
+           FROM favorite_folders WHERE parent_id IS NULL
+           UNION ALL
+           SELECT fo.id, fo.parent_id, fo.name, fo.sort_order, fo.created_at,
+             ordered.path || '/' || printf('%08d/%08d', fo.sort_order, fo.id)
+           FROM favorite_folders fo JOIN ordered ON fo.parent_id = ordered.id
+         )
+         SELECT o.id, o.parent_id, o.name, o.sort_order, o.created_at,
+           (SELECT COUNT(*) FROM files f
+             WHERE f.favorite_folder_id = o.id AND f.favorite = 1)
+         FROM ordered o ORDER BY o.path",
+    )?;
+    let rows = stmt.query_map([], map_favorite_folder)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// フォルダを作る。同じ親に同名（大文字小文字を無視）があればエラー。
+pub fn create_favorite_folder(
+    conn: &Connection,
+    parent_id: Option<i64>,
+    name: &str,
+) -> Result<FavoriteFolder> {
+    let name = normalize_favorite_folder_name(name)?;
+    if let Some(id) = parent_id {
+        if !favorite_folder_exists(conn, id)? {
+            return Err(IndexError::FavoriteFolderNotFound(id));
+        }
+    }
+    if favorite_folder_conflict(conn, parent_id, &name, None)? {
+        return Err(IndexError::InvalidFavoriteFolder(format!(
+            "「{name}」は同じ階層に既にあります"
+        )));
+    }
+    let sort_order: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM favorite_folders WHERE parent_id IS ?1",
+        params![parent_id],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO favorite_folders(parent_id, name, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![parent_id, name, sort_order, now_ms()],
+    )?;
+    get_favorite_folder(conn, conn.last_insert_rowid())
+}
+
+/// 名前を変える。同じ親に同名があればエラー（並び順・所属は変えない）。
+pub fn rename_favorite_folder(conn: &Connection, id: i64, name: &str) -> Result<FavoriteFolder> {
+    let name = normalize_favorite_folder_name(name)?;
+    let folder = get_favorite_folder(conn, id)?;
+    if favorite_folder_conflict(conn, folder.parent_id, &name, Some(id))? {
+        return Err(IndexError::InvalidFavoriteFolder(format!(
+            "「{name}」は同じ階層に既にあります"
+        )));
+    }
+    conn.execute(
+        "UPDATE favorite_folders SET name = ?1 WHERE id = ?2",
+        params![name, id],
+    )?;
+    get_favorite_folder(conn, id)
+}
+
+/// フォルダと子孫フォルダの id（CTE）。削除前に集める。
+fn favorite_folder_subtree_ids(conn: &Connection, id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE subtree(id) AS (
+           SELECT ?1
+           UNION ALL
+           SELECT fo.id FROM favorite_folders fo JOIN subtree s ON fo.parent_id = s.id
+         )
+         SELECT id FROM subtree",
+    )?;
+    let rows = stmt.query_map([id], |row| row.get::<_, i64>(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// フォルダを消す。**中身（ファイル）は未分類へ移し、ファイル自体は消さない。**
+///
+/// 子孫フォルダも一緒に消える（親を消したら子も消えるブラウザと同じ）。消した
+/// フォルダ id を返し、呼び出し側が `config.json` の最後のフォルダを直せるようにする。
+pub fn delete_favorite_folder(conn: &Connection, id: i64) -> Result<Vec<i64>> {
+    get_favorite_folder(conn, id)?;
+    let ids = favorite_folder_subtree_ids(conn, id)?;
+    let transaction = conn.unchecked_transaction()?;
+    let placeholders = placeholders(ids.len());
+    transaction.execute(
+        &format!("UPDATE files SET favorite_folder_id = NULL WHERE favorite_folder_id IN ({placeholders})"),
+        params_from_iter(ids.iter()),
+    )?;
+    transaction.execute(
+        &format!("DELETE FROM favorite_folders WHERE id IN ({placeholders})"),
+        params_from_iter(ids.iter()),
+    )?;
+    transaction.commit()?;
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -3566,5 +3803,81 @@ mod migration_tests {
         assert_eq!(count, 1, "中間ファイルを除いた本数");
         assert_eq!(bytes, 100, "中間ファイルを除いたサイズ");
         assert_eq!(cover, "final_long.mp4", "カバーは完成品を優先する");
+    }
+
+    /// #57: v14 の DB を v15 に上げると、お気に入りフォルダのテーブルと
+    /// `files.favorite_folder_id` が足される。既存の `favorite = 1` は
+    /// そのまま未分類（`favorite_folder_id IS NULL`）として扱える。
+    #[test]
+    fn v14_database_gains_favorite_folders_without_touching_existing_favorites() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '14')", [])
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+       VALUES ('r', 'r', 'r', 1, 1, 0);
+       INSERT INTO works(root_id, rel_path, title, kind, cover_file_id, file_count, total_bytes, mtime, created_at, updated_at)
+       VALUES (1, 'w', 'w', 'image', NULL, 2, 2, 0, 0, 0);
+       INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+       VALUES (1, 'w/a.png', 'a.png', 'image', 1, 0, 1);
+       INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+       VALUES (1, 'w/b.png', 'b.png', 'image', 1, 0, 0);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 15);
+
+        let table: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'favorite_folders'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(table, 1, "favorite_folders が作られていません");
+
+        let mut stmt = conn.prepare("PRAGMA table_info(files)").unwrap();
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            columns.iter().any(|column| column == "favorite_folder_id"),
+            "files.favorite_folder_id がありません"
+        );
+
+        let (favorite, folder): (i64, Option<i64>) = conn
+            .query_row(
+                "SELECT favorite, favorite_folder_id FROM files WHERE name = 'a.png'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(favorite, 1, "既存のお気に入りは残る");
+        assert_eq!(folder, None, "既存のお気に入りは未分類");
+
+        // 子孫を辿る索引と外部キー（親を消すと子も消える）が効く
+        let index_names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        for expected in ["idx_favorite_folders_parent", "idx_files_favorite_folder"] {
+            assert!(
+                index_names.iter().any(|name| name == expected),
+                "{expected} がありません: {index_names:?}"
+            );
+        }
     }
 }

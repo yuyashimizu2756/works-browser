@@ -393,6 +393,7 @@ function buildFiles(count: number, demo: DemoThumbs = null): FileSummary[] {
       thumb_state: withThumbs ? 'ready' : 'pending',
       thumb_error: null,
       favorite: index % 5 === 0,
+      favorite_folder_id: null,
     }
   })
 }
@@ -468,6 +469,7 @@ function buildWorkFiles(workId: number, count: number, demo: DemoThumbs = null):
       thumb_state: 'ready',
       thumb_error: null,
       favorite: index % 4 === 0,
+      favorite_folder_id: null,
     }
   })
 }

@@ -256,6 +256,36 @@ Blender / 動画生成の出力は 1 つの作品フォルダに完成品と素�
   `seg00` がカバーにならないようにするため（#3 の「動画優先」より完成品を優先）
 - プレビュー用サムネ（ホバーのモザイク）も中間ファイルを除いた先頭 4 枚
 
+### お気に入りフォルダ（#57 / スキーマ v15）
+
+お気に入りをブラウザのブックマークと同じ親子構造で分ける。段階 1 はデータと保存操作まで。
+
+```sql
+CREATE TABLE favorite_folders (
+  id         INTEGER PRIMARY KEY,
+  parent_id  INTEGER REFERENCES favorite_folders(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,               -- 同じ親の中だけ一意（COLLATE NOCASE で比較）
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_favorite_folders_parent ON favorite_folders(parent_id, sort_order, id);
+
+ALTER TABLE files ADD COLUMN favorite_folder_id INTEGER
+  REFERENCES favorite_folders(id) ON DELETE SET NULL; -- フォルダ削除で未分類へ
+CREATE INDEX idx_files_favorite_folder ON files(favorite_folder_id);
+```
+
+- `favorite = 1` かつ `favorite_folder_id IS NULL` = **未分類**。既存のお気に入りは
+  そのまま未分類になるのでバックフィル不要
+- `favorite = 0` のときは `favorite_folder_id` を必ず `NULL` にする（コードで守る）
+- 同じ親に同名フォルダは作れない（大文字小文字を無視）。別の親なら同名でよい
+- `delete_favorite_folder` は**先に**子孫フォルダ配下の `favorite_folder_id` を `NULL` に
+  してから削除する。ファイルは消さず未分類へ移る（子フォルダも一緒に消える）
+- `list_favorite_folders` は親 → 子のツリー順（兄弟は `sort_order` → `id`）で平坦に返し、
+  `count` は直下の `favorite = 1` の件数（子フォルダは含めない）
+- 最後に使ったフォルダは `config.json` の `last_favorite_folder`（整数 / `null` = 未分類）。
+  フォルダを削除したら `null` に戻す
+
 ## 5. 書き込み手順
 
 1. `roots` を upsert

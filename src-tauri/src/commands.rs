@@ -4,6 +4,7 @@
 //! イベントで UI に流す。
 
 pub mod background;
+pub mod favorite;
 pub mod meta;
 pub mod smart;
 
@@ -428,15 +429,47 @@ pub fn set_work_mark(
     db::set_work_mark(&conn, work_id, rating, note).map_err(|error| error_message(&error))
 }
 
-/// #51: ファイルのお気に入りを切り替える（作品単位の `set_work_mark` とは別）。
+/// #51 / #57: ファイルのお気に入りを切り替える（作品単位の `set_work_mark` とは別）。
+///
+/// `folder_id` は追加・移動のときの保存先。`None` は未分類。保存できたら
+/// `config.json` の `last_favorite_folder` を更新し、次回の 1 クリックで使う。
+/// 削除済みのフォルダが渡されたら（古い「最後のフォルダ」）未分類に倒す。
 #[tauri::command]
 pub fn set_file_favorite(
     state: State<'_, AppState>,
     file_id: i64,
     favorite: bool,
+    folder_id: Option<i64>,
 ) -> Result<bool, String> {
     let conn = open(&state)?;
-    db::set_file_favorite(&conn, file_id, favorite).map_err(|error| error_message(&error))
+    let folder_id = match (favorite, folder_id) {
+        (true, Some(id)) => db::favorite_folder_exists(&conn, id)
+            .map_err(|error| error_message(&error))?
+            .then_some(id),
+        _ => None,
+    };
+    let saved = db::set_file_favorite(&conn, file_id, favorite, folder_id)
+        .map_err(|error| error_message(&error))?;
+    // #57: 追加したときだけ「最後のフォルダ」を覚える（解除では変えない）。
+    // 設定の保存に失敗しても★自体は保存済みなので、コマンドは成功として返す。
+    if saved {
+        remember_last_favorite_folder(&state, folder_id);
+    }
+    Ok(saved)
+}
+
+/// #57: `config.json` の最後に使ったお気に入りフォルダを書き換える。
+///
+/// 失敗しても画面は止めない（次回の 1 クリックが未分類になるだけ）。
+fn remember_last_favorite_folder(state: &State<'_, AppState>, folder_id: Option<i64>) {
+    let mut config = config::load(&state.config_path);
+    if config.last_favorite_folder == folder_id {
+        return;
+    }
+    config.last_favorite_folder = folder_id;
+    if let Err(error) = config::save(&state.config_path, &config) {
+        eprintln!("最後のお気に入りフォルダを保存できませんでした: {error}");
+    }
 }
 
 /// 作品詳細を開いたことを記録する（`open_count += 1` / `last_opened_at` 更新）。
