@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ToastMessage, pushToast } from '@/components/ToastStack'
 import type { FileKindFilter, FileSortKey, FileSummary, RootInfo } from '../api'
+import { api } from '../api'
 import { canCompare } from '../lib/compare'
-import { formatBytes, formatCount } from '../lib/format'
+import { describeError, formatBytes, formatCount } from '../lib/format'
 import { selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
@@ -13,6 +15,7 @@ import type { DeleteIntent } from './DeleteFlow'
 import { FileGrid } from './FileGrid'
 import type { SortDir } from './sortPrefs'
 import { useThumbnailVisibility } from './thumbnailVisibility'
+import { useListShortcuts } from './useListShortcuts'
 import type { ActiveFilterChip } from './Toolbar'
 import {
   FavoriteToggle,
@@ -56,9 +59,11 @@ type Props = {
   /** #60: 検索語を生成情報にも当てるか。 */
   metaSearch: boolean
   onMetaSearchChange: (value: boolean) => void
-  /** #49: 所属作品がお気に入りのファイルだけ表示する。 */
+  /** #51: このファイルがお気に入りかで絞り込む（作品単位ではない）。 */
   favorite: boolean
   onFavoriteChange: (value: boolean) => void
+  /** #51: ★の保存後に作品カードの「★ N」を読み直す。 */
+  onFileFavoriteChanged?: () => void
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
@@ -107,6 +112,7 @@ export function FilesView({
   onMetaSearchChange,
   favorite,
   onFavoriteChange,
+  onFileFavoriteChanged,
   viewMode,
   onViewModeChange,
   onOpenFile,
@@ -131,6 +137,38 @@ export function FilesView({
     source,
     refreshToken,
   })
+
+  const showToast = useCallback((message: string) => {
+    pushToast({
+      key: 'files-toast',
+      content: <ToastMessage message={message} />,
+      duration: 2800,
+    })
+  }, [])
+
+  /**
+   * #51: ファイルの★。押した瞬間の見た目はタイルが楽観更新し、ここで保存する。
+   * お気に入り絞り込み中に外したら、一覧を読み直してタイルと件数を揃える。
+   */
+  const handleToggleFavorite = useCallback(
+    async (file: FileSummary, next: boolean) => {
+      if (bench) {
+        showToast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        await api.setFileFavorite(file.id, next)
+        feed.updateFile(file.id, { favorite: next })
+        onFileFavoriteChanged?.()
+        showToast(next ? 'お気に入りに追加しました' : 'お気に入りから外しました')
+        if (favorite && !next) feed.retry()
+      } catch (cause) {
+        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [bench, favorite, feed, onFileFavoriteChanged, showToast],
+  )
 
   // #41: ルート絞り込み中はそのルート、絞り込みなしは全体のスコープを切り替える。
   const thumbnailVisibility = useThumbnailVisibility()
@@ -193,6 +231,27 @@ export function FilesView({
     },
     [feed.files, selection],
   )
+
+  /** F: フォーカス中（1 件だけ選択中ならそのファイル）の★を切り替える。 */
+  const handleKeyboardFavorite = useCallback(() => {
+    const active = document.activeElement as HTMLElement | null
+    const tile = active?.closest<HTMLElement>('[data-file-id]') ?? null
+    const id = Number(tile?.dataset.fileId)
+    const focused = feed.files.find((file) => file.id === id) ?? null
+    const target = focused ?? (selection.size === 1 ? selectedFiles[0] : null)
+    if (!target) {
+      showToast('★を切り替えるファイルにフォーカスしてください（j / k）')
+      return
+    }
+    void handleToggleFavorite(target, !target.favorite).catch(() => {
+      // 失敗はハンドラ側でトースト済み
+    })
+  }, [feed.files, handleToggleFavorite, selectedFiles, selection.size, showToast])
+
+  useListShortcuts({
+    onFavorite: handleKeyboardFavorite,
+  })
+
 
   // Esc でファイルの選択を解除、Delete で削除（入力中は奪わない）
   useEffect(() => {
@@ -297,6 +356,7 @@ export function FilesView({
     onLoadMore: feed.loadMore,
     onOpen: onOpenFile,
     onToggle: handleToggle,
+    onToggleFavorite: handleToggleFavorite,
     selectedIds,
     rootLabels,
     rootAccents,

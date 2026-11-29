@@ -2,7 +2,7 @@
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AlertTriangle, Eye, EyeOff, Film, ImageIcon, ImageOff, Copy, Loader2, Play } from 'lucide-react'
+import { AlertTriangle, Eye, EyeOff, Film, ImageIcon, ImageOff, Copy, Loader2, Play, Star } from 'lucide-react'
 import { cn } from 'cn'
 import { ToastMessage, pushToast } from '@/components/ToastStack'
 import { rowsPerScreen, wantsNextPage } from '../lib/prefetch'
@@ -62,6 +62,8 @@ type Props = {
   onLoadMore: () => void
   onOpen: (file: FileSummary) => void
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
+  /** #51: ファイルの★。楽観更新はタイル、保存とトーストは親が担当する。 */
+  onToggleFavorite?: (file: FileSummary, next: boolean) => Promise<void>
   selectedIds: ReadonlySet<number>
   rootLabels: Map<number, string>
   rootAccents: Map<number, string>
@@ -116,6 +118,7 @@ function FileTile({
   showWorkTitle,
   onToggle,
   onOpen,
+  onToggleFavorite,
   onThumbRetried,
 }: {
   file: FileSummary
@@ -129,9 +132,16 @@ function FileTile({
   showWorkTitle: boolean
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
   onOpen: (file: FileSummary) => void
+  onToggleFavorite?: (file: FileSummary, next: boolean) => Promise<void>
   onThumbRetried?: () => void
 }) {
   const [imageFailed, setImageFailed] = useState(false)
+  /** #51: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
+  const [favorite, setFavorite] = useState(file.favorite)
+  const [favoriteBusy, setFavoriteBusy] = useState(false)
+  useEffect(() => {
+    setFavorite(file.favorite)
+  }, [file.id, file.favorite])
   /** #42: 再試行の間はスピナーを出し、成功したら URL を変えて読み直す。 */
   const [retrying, setRetrying] = useState(false)
   const thumbVersion = useThumbVersion(file.id)
@@ -172,6 +182,21 @@ function FileTile({
     onOpen(file)
   }
   const resumeAt = file.kind === 'video' && (file.position_ms ?? 0) > 1_000 ? file.position_ms : null
+  /** #51: ★の楽観更新。保存に失敗したら元の値へ戻す（トーストは親）。 */
+  const toggleFavorite = async () => {
+    if (!onToggleFavorite || favoriteBusy) return
+    const previous = favorite
+    setFavorite(!previous)
+    setFavoriteBusy(true)
+    try {
+      await onToggleFavorite(file, !previous)
+    } catch {
+      setFavorite(previous)
+    } finally {
+      setFavoriteBusy(false)
+    }
+  }
+  const favoriteLabel = favorite ? 'お気に入りから外す' : 'お気に入りに追加'
   /**
    * #24: カードのコピーアイコン。パスは Rust の `file_path` で解決し、
    * UI では組み立てない。結果は既存のトーストへ出す。
@@ -408,6 +433,37 @@ function FileTile({
           </button>
         )}
 
+        {/* #51: ファイルのお気に入り。押した瞬間に保存し、favorite は常時塗りつぶす。 */}
+        {onToggleFavorite && (
+          <button
+            type="button"
+            data-file-favorite
+            aria-pressed={favorite}
+            aria-label={`${file.name} を${favoriteLabel}`}
+            title={favoriteLabel}
+            disabled={favoriteBusy}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation()
+              void toggleFavorite()
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
+            }}
+            className={cn(
+              'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
+              // 右から 6px（チェック）+ 24 + 8 = 38（コピー）。★はさらに 32px 左。
+              globalHidden ? 'right-[102px]' : 'right-[70px]',
+              favorite
+                ? 'text-[var(--highlight)] opacity-100'
+                : 'pointer-events-none opacity-0 group-hover/file:pointer-events-auto group-hover/file:opacity-100 group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
+            )}
+          >
+            <Star className={cn('size-3.5', favorite && 'fill-current')} aria-hidden="true" />
+          </button>
+        )}
+
         {/* #24: ホバーでフルパスをコピー（目アイコンの隣。非表示中はさらに左） */}
         <button
           type="button"
@@ -568,6 +624,7 @@ export function FileGrid({
   onLoadMore,
   onOpen,
   onToggle,
+  onToggleFavorite,
   selectedIds,
   rootLabels,
   rootAccents,
@@ -826,6 +883,7 @@ export function FileGrid({
                       showWorkTitle={showWorkTitle}
                       onToggle={onToggle}
                       onOpen={onOpen}
+                      onToggleFavorite={onToggleFavorite}
                       onThumbRetried={onThumbRetried}
                     />
                   ))}

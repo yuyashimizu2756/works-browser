@@ -144,7 +144,7 @@ fn work_tags_are_replaced_and_deduplicated() {
 }
 
 #[test]
-fn works_filter_by_tag_favorite_and_rating() {
+fn works_filter_by_tag_and_rating() {
     let (conn, _, works) = scanned_library();
     let alpha = work_id(&works, "alpha");
     let beta = work_id(&works, "beta");
@@ -153,8 +153,8 @@ fn works_filter_by_tag_favorite_and_rating() {
 
     db::set_work_tags(&conn, alpha, &[tag.id]).unwrap();
     db::set_work_tags(&conn, beta, &[tag.id]).unwrap();
-    db::set_work_mark(&conn, beta, true, Some(5), None).unwrap();
-    db::set_work_mark(&conn, gamma, false, Some(3), Some("メモ".to_string())).unwrap();
+    db::set_work_mark(&conn, beta, Some(5), None).unwrap();
+    db::set_work_mark(&conn, gamma, Some(3), Some("メモ".to_string())).unwrap();
 
     let by_tag = db::find_works(
         &conn,
@@ -174,29 +174,6 @@ fn works_filter_by_tag_favorite_and_rating() {
         vec!["alpha", "beta"]
     );
 
-    let favorites = db::find_works(
-        &conn,
-        &db::WorkFilter {
-            favorite: Some(true),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(favorites.total, 1);
-    assert_eq!(favorites.works[0].id, beta);
-    // #49: カードの★を初期表示できるよう、一覧の行もお気に入りを持つ。
-    assert!(favorites.works[0].favorite);
-
-    let unrated = db::find_works(
-        &conn,
-        &db::WorkFilter {
-            favorite: Some(false),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(unrated.total, 2);
-
     let rated = db::find_works(
         &conn,
         &db::WorkFilter {
@@ -207,19 +184,6 @@ fn works_filter_by_tag_favorite_and_rating() {
     .unwrap();
     assert_eq!(rated.total, 1);
     assert_eq!(rated.works[0].id, beta);
-
-    // 条件の組み合わせ（タグ + お気に入り）
-    let combined = db::find_works(
-        &conn,
-        &db::WorkFilter {
-            tag_id: Some(tag.id),
-            favorite: Some(true),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(combined.total, 1);
-    assert_eq!(combined.works[0].id, beta);
 }
 
 #[test]
@@ -230,36 +194,32 @@ fn record_open_counts_and_keeps_mark_fields() {
     let first = db::record_open(&conn, alpha).unwrap();
     assert_eq!(first.open_count, 1);
     assert!(first.last_opened_at.is_some());
-    assert!(!first.favorite);
 
     let second = db::record_open(&conn, alpha).unwrap();
     assert_eq!(second.open_count, 2);
     assert!(second.last_opened_at >= first.last_opened_at);
 
     // 評価を付けても開封回数・最終閲覧は消えない
-    let marked =
-        db::set_work_mark(&conn, alpha, true, Some(4), Some(" 良い ".to_string())).unwrap();
-    assert!(marked.favorite);
+    let marked = db::set_work_mark(&conn, alpha, Some(4), Some(" 良い ".to_string())).unwrap();
     assert_eq!(marked.rating, Some(4));
     assert_eq!(marked.note.as_deref(), Some("良い"));
     assert_eq!(marked.open_count, 2);
     assert_eq!(marked.last_opened_at, second.last_opened_at);
 
     // 評価を外す（null）と未評価に戻る
-    let cleared = db::set_work_mark(&conn, alpha, false, None, None).unwrap();
+    let cleared = db::set_work_mark(&conn, alpha, None, None).unwrap();
     assert_eq!(cleared.rating, None);
     assert_eq!(cleared.note, None);
     assert_eq!(cleared.open_count, 2);
 
     assert!(matches!(
-        db::set_work_mark(&conn, alpha, false, Some(9), None),
+        db::set_work_mark(&conn, alpha, Some(9), None),
         Err(super::IndexError::InvalidRating(9))
     ));
 
     // 未設定の作品は既定値
     let untouched = db::get_work_mark(&conn, work_id(&works, "beta")).unwrap();
     assert_eq!(untouched.open_count, 0);
-    assert!(!untouched.favorite);
     assert_eq!(untouched.rating, None);
 }
 
@@ -355,7 +315,7 @@ fn rescan_keeps_tags_marks_and_open_counts() {
         .unwrap();
     let tag = db::create_tag(&conn, "残る", Some("#10b981")).unwrap();
     db::set_work_tags(&conn, alpha, &[tag.id]).unwrap();
-    db::set_work_mark(&conn, alpha, true, Some(5), None).unwrap();
+    db::set_work_mark(&conn, alpha, Some(5), None).unwrap();
     db::record_open(&conn, alpha).unwrap();
 
     // ファイルを 1 枚足して再走査（works 行は upsert されるだけ）
@@ -374,7 +334,6 @@ fn rescan_keeps_tags_marks_and_open_counts() {
     assert_eq!(tags[0].name, "残る");
 
     let mark = db::get_work_mark(&conn, alpha).unwrap();
-    assert!(mark.favorite);
     assert_eq!(mark.rating, Some(5));
     assert_eq!(mark.open_count, 1);
 
@@ -398,7 +357,7 @@ fn deleting_work_or_tag_cascades_links_and_marks() {
     let blue = db::create_tag(&conn, "青", Some("#0000ff")).unwrap();
     db::set_work_tags(&conn, alpha, &[red.id, blue.id]).unwrap();
     db::set_work_tags(&conn, beta, &[red.id, blue.id]).unwrap();
-    db::set_work_mark(&conn, alpha, true, Some(3), None).unwrap();
+    db::set_work_mark(&conn, alpha, Some(3), None).unwrap();
 
     // タグを消すと付与だけが消える（作品は残る）
     db::delete_tag(&conn, red.id).unwrap();

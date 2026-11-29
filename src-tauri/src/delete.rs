@@ -820,6 +820,14 @@ mod tests {
         let work = fixture.work("w");
         let first = fixture.file(work, r"w\1.png", 10);
         let second = fixture.file(work, r"w\2.png", 20);
+        // #51: お気に入りは Undo で失わない（スナップショットに含める）。
+        fixture
+            .conn
+            .execute(
+                "UPDATE files SET favorite = 1 WHERE id = ?1",
+                params![first],
+            )
+            .unwrap();
 
         let outcome = run_on(
             &mut fixture.conn,
@@ -845,6 +853,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!((count, bytes), (2, 30));
+
+        let favorite: i64 = fixture
+            .conn
+            .query_row(
+                "SELECT favorite FROM files WHERE rel_path = ?1",
+                [r"w\1.png"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(favorite, 1);
     }
 
     #[test]

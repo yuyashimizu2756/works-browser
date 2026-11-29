@@ -174,6 +174,15 @@ export function useFileFeed(options: {
     setRetryToken((value) => value + 1)
   }, [])
 
+  /** #51: 1 件の表示だけを差し替える（お気に入りの楽観更新を一覧と揃える）。 */
+  const updateFile = useCallback((id: number, patch: Partial<FileSummary>) => {
+    const next = filesRef.current.map((file) =>
+      file.id === id ? { ...file, ...patch } : file,
+    )
+    filesRef.current = next
+    setFiles(next)
+  }, [])
+
   return {
     files,
     total,
@@ -184,6 +193,7 @@ export function useFileFeed(options: {
     hasMore: files.length < total,
     loadMore,
     retry,
+    updateFile,
   }
 }
 

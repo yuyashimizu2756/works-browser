@@ -16,7 +16,7 @@ import { makeFile } from './fixtures'
 function createFakeTagData() {
   const marks = new Map<number, WorkMark>()
   const tags: Tag[] = [{ id: 1, name: '猫', color: '#22d3ee', created_at: 0, works: 0 }]
-  const saved: { favorite: boolean; rating: number | null; note?: string | null }[] = []
+  const saved: { rating: number | null; note?: string | null }[] = []
   const data: TagData = {
     listTags: async () => tags,
     createTag: async (name, color) => {
@@ -36,6 +36,7 @@ function createFakeTagData() {
       return next
     },
     recordOpen: async (workId) => marks.get(workId) ?? emptyMark(workId),
+    setFileFavorite: async (_fileId, favorite) => favorite,
   }
   return { data, saved }
 }

@@ -156,6 +156,13 @@ type Props = {
   onViewModeChange: (mode: LibraryViewMode) => void
   /** #21: `Ctrl+Shift+H` のサムネ表示トグル。対象スコープ（全体 / ルート）を渡す。 */
   onToggleThumbnails: (target?: ThumbnailScopeTarget) => void
+  /**
+   * #51: お気に入りファイルの一覧を開く。未指定ならこの画面内でファイルモードへ切り替える。
+   * 作品詳細など別画面からは App がファイルモードへ切り替える。
+   */
+  onShowFavoriteFiles?: (options?: { search?: string; rootId?: number | null }) => void
+  /** #51: App からの「お気に入りファイルの一覧」要求（画面をまたぐときに使う）。 */
+  favoriteFilesRequest?: { nonce: number; search: string; rootId: number | null } | null
   /** 全体スコープの値。ルート絞り込み中は各ビューが実効値へ読み替える。 */
   thumbnailsVisible: boolean
   /** #22: シールド中は比較ビューの画像・動画も描画しない。 */
@@ -192,6 +199,8 @@ export function LibraryView({
   viewMode,
   onViewModeChange,
   onToggleThumbnails,
+  onShowFavoriteFiles,
+  favoriteFilesRequest,
   thumbnailsVisible,
   shielded = false,
   selectionResetToken = 0,
@@ -226,8 +235,7 @@ export function LibraryView({
   useEffect(() => {
     writeSortPreference(sort, sortDir)
   }, [sort, sortDir])
-  // #6: お気に入り・タグの絞り込み
-  const [favorite, setFavorite] = useState(initial.favorite)
+  // #6: タグの絞り込み
   const [tagId, setTagId] = useState<number | null>(initial.tagId)
   // #96: 適用中チップにタグ名を出すため、TagFilterChips が読んだ一覧を控える
   const [tags, setTags] = useState<Tag[]>([])
@@ -237,6 +245,8 @@ export function LibraryView({
   const [smartFolders, setSmartFolders] = useState<SmartFolder[]>([])
   // #6: タグ・評価を変えたらグリッドを読み直す（件数と並び順に反映する）
   const [marksVersion, setMarksVersion] = useState(0)
+  // #51: ファイルの★変更で作品カードの「★ N」だけを読み直す（ファイル一覧は再取得しない）。
+  const [worksVersion, setWorksVersion] = useState(0)
   const [tagOpen, setTagOpen] = useState(false)
   const [markOpen, setMarkOpen] = useState(false)
   // #57: 作品カードをルートへドラッグ&ドロップして移動する。
@@ -276,9 +286,21 @@ export function LibraryView({
     writeFileSortPreference(fileSort, fileSortDir)
   }, [fileSort, fileSortDir])
   const [fileMetaSearch, setFileMetaSearch] = useState(false)
-  // #49: ファイル一覧のお気に入りフィルタ（所属作品の marks.favorite）。
+  // #51: ファイル一覧のお気に入りフィルタ（★はファイル単位）。
   const [fileFavorite, setFileFavorite] = useState(false)
   const fileSearchRef = useRef<HTMLInputElement>(null)
+
+  // #51: 作品詳細など別画面から「お気に入りファイルの一覧」を開いたとき、
+  // 引き継いだ検索語・ルートでファイルモードの絞り込みを ON にする。
+  const favoriteRequestNonce = favoriteFilesRequest?.nonce ?? 0
+  useEffect(() => {
+    if (!favoriteFilesRequest) return
+    setFileSearch(favoriteFilesRequest.search)
+    setFileRootId(favoriteFilesRequest.rootId)
+    setFileFavorite(true)
+    // nonce ごとに 1 回だけ適用する（同じ条件を再設定しても再取得しない）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [favoriteRequestNonce])
 
   // #120: 作品詳細へ移動する直前に App が控えられるよう、最新の絞り込みを写す。
   const filters = useMemo<LibraryFilters>(
@@ -288,13 +310,12 @@ export function LibraryView({
       rootId,
       tagId,
       minRating,
-      favorite,
       metaSearch,
       sort,
       sortDir,
       fileRootId,
     }),
-    [search, kind, rootId, tagId, minRating, favorite, metaSearch, sort, sortDir, fileRootId],
+    [search, kind, rootId, tagId, minRating, metaSearch, sort, sortDir, fileRootId],
   )
   useEffect(() => {
     onFiltersChange?.(filters)
@@ -332,13 +353,12 @@ export function LibraryView({
       rootId,
       sort,
       dir: sortDir,
-      favorite,
       tagId,
       minRating,
       metaQuery: metaSearch ? search : undefined,
     },
     source,
-    refreshToken: refreshToken + marksVersion,
+    refreshToken: refreshToken + marksVersion + worksVersion,
   })
 
   const rootLabels = useMemo(
@@ -390,11 +410,30 @@ export function LibraryView({
     toggleWorksThumbnails,
     viewMode,
   ])
+  /**
+   * #51: お気に入りファイルの一覧を表示する（`Shift+F` とツールバーの★が同じ動作）。
+   * - ファイル一覧で ON のときは OFF に戻す
+   * - 作品一覧・タイムラインでは検索語・ルートを引き継いでファイルモードへ切り替え、ON にする
+   */
+  const showFavoriteFiles = useCallback(() => {
+    if (viewMode === 'files') {
+      setFileFavorite((value) => !value)
+      return
+    }
+    if (onShowFavoriteFiles) {
+      onShowFavoriteFiles({ search, rootId })
+      return
+    }
+    // 単体（テスト・埋め込み）では画面内で切り替える。
+    setFileSearch(search)
+    setFileRootId(rootId)
+    setFileFavorite(true)
+    onViewModeChange('files')
+  }, [onShowFavoriteFiles, onViewModeChange, rootId, search, viewMode])
   const hasFilters =
     search.trim() !== '' ||
     kind !== 'all' ||
     rootId !== null ||
-    favorite ||
     tagId !== null ||
     minRating !== null ||
     metaSearch
@@ -405,7 +444,6 @@ export function LibraryView({
     (rootId !== null ? 1 : 0) +
     (tagId !== null ? 1 : 0) +
     (minRating !== null ? 1 : 0) +
-    (favorite ? 1 : 0) +
     (metaSearch ? 1 : 0)
   const activeTagName = tags.find((tag) => tag.id === tagId)?.name ?? null
   const activeChips: ActiveFilterChip[] = []
@@ -432,9 +470,6 @@ export function LibraryView({
       label: `★${minRating} 以上`,
       onRemove: () => setMinRating(null),
     })
-  }
-  if (favorite) {
-    activeChips.push({ key: 'favorite', label: 'お気に入り', onRemove: () => setFavorite(false) })
   }
   if (metaSearch) {
     activeChips.push({
@@ -495,7 +530,7 @@ export function LibraryView({
     [showToast],
   )
 
-  /** キーボード評価 / お気に入りの対象（フォーカス中の作品 → 選択 1〜4 件）。 */
+  /** キーボード評価の対象（フォーカス中の作品 → 選択 1〜4 件）。 */
   const keyboardTargetIds = useCallback((): number[] => {
     const focused = focusedWorkId()
     if (focused !== null) return [focused]
@@ -508,7 +543,7 @@ export function LibraryView({
   const applyMarkChange = useCallback(
     async (
       workIds: number[],
-      change: (mark: WorkMark) => { favorite: boolean; rating: number | null; note?: string | null },
+      change: (mark: WorkMark) => { rating: number | null; note?: string | null },
     ) => {
       await Promise.all(
         workIds.map(async (workId) => {
@@ -533,7 +568,6 @@ export function LibraryView({
         return
       }
       void applyMarkChange(ids, (mark) => ({
-        favorite: mark.favorite,
         rating,
         note: mark.note,
       }))
@@ -549,61 +583,6 @@ export function LibraryView({
         )
     },
     [applyMarkChange, bench, keyboardTargetIds, showToast],
-  )
-
-  const handleKeyboardFavorite = useCallback(() => {
-    const ids = keyboardTargetIds()
-    if (ids.length === 0) {
-      showToast('お気に入りを切り替える作品にフォーカスしてください（j / k）')
-      return
-    }
-    // #14: ベンチ / デモは実在する作品 ID へ保存しない
-    if (bench) {
-      showToast('ベンチモードでは保存されません')
-      return
-    }
-    void applyMarkChange(ids, (mark) => ({
-      favorite: !mark.favorite,
-      rating: mark.rating,
-      note: mark.note,
-    }))
-      .then(() => {
-        // #49: お気に入り絞り込み中は、外した作品を一覧から消して件数を揃える。
-        if (favorite) setMarksVersion((value) => value + 1)
-        showToast('お気に入りを切り替えました')
-      })
-      .catch((cause: unknown) =>
-        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`),
-      )
-  }, [applyMarkChange, bench, favorite, keyboardTargetIds, showToast])
-
-  /**
-   * #49: カードの★。押した瞬間の見た目は WorkCard が楽観更新し、ここで
-   * 評価・メモを保ったままお気に入りだけを保存する。お気に入り絞り込み中は
-   * 保存後に一覧を読み直して、外したカードと件数を更新する。
-   */
-  const handleToggleWorkFavorite = useCallback(
-    async (work: WorkSummary, next: boolean) => {
-      if (bench) {
-        showToast('ベンチモードでは保存されません')
-        throw new Error('bench')
-      }
-      try {
-        const mark = await tagData().getWorkMark(work.id)
-        await tagData().setWorkMark(work.id, {
-          favorite: next,
-          rating: mark.rating,
-          note: mark.note,
-        })
-        // 絞り込み中に外したカードを残さない（件数も読み直しで揃える）。
-        if (favorite) setMarksVersion((value) => value + 1)
-        showToast(next ? 'お気に入りに追加しました' : 'お気に入りから外しました')
-      } catch (cause) {
-        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
-        throw cause
-      }
-    },
-    [bench, favorite, showToast],
   )
 
   const handleFocusMove = useCallback(
@@ -643,7 +622,6 @@ export function LibraryView({
   useListShortcuts({
     onFocusMove: handleFocusMove,
     onRate: handleKeyboardRate,
-    onFavorite: handleKeyboardFavorite,
     onTogglePlay: handleTogglePlay,
     onOpen: handleShortcutOpen,
   })
@@ -776,10 +754,7 @@ export function LibraryView({
     enabled: true,
     onViewModeChange,
     onToggleThumbnails: toggleCurrentThumbnails,
-    onToggleFavoriteFilter: () => {
-      if (viewMode === 'files') setFileFavorite((value) => !value)
-      else setFavorite((value) => !value)
-    },
+    onToggleFavoriteFilter: showFavoriteFiles,
     onSelectRoot: (index) => {
       if (index === null) {
         selectRoot(null)
@@ -816,12 +791,11 @@ export function LibraryView({
         rootId,
         tagId,
         minRating,
-        favorite,
         metaSearch,
         sort,
         dir: sortDir,
       }),
-    [search, kind, rootId, tagId, minRating, favorite, metaSearch, sort, sortDir],
+    [search, kind, rootId, tagId, minRating, metaSearch, sort, sortDir],
   )
 
   /** いまの条件と完全に一致するスマートフォルダ（サイドバーの強調に使う）。 */
@@ -842,7 +816,6 @@ export function LibraryView({
       selectRoot(query.rootId)
       setTagId(query.tagId)
       setMinRating(query.minRating)
-      setFavorite(query.favorite)
       setMetaSearch(query.metaSearch)
       setSort(query.sort)
       setSortDir(query.dir)
@@ -1117,7 +1090,6 @@ export function LibraryView({
     setSearch(next.search)
     setKind(next.kind)
     setRootId(next.rootId)
-    setFavorite(next.favorite)
     setTagId(next.tagId)
     setMinRating(next.minRating)
     setMetaSearch(next.metaSearch)
@@ -1213,9 +1185,7 @@ export function LibraryView({
       )
   }, [bench, onRootsChanged, showToast])
 
-  const resetKey = `${search.trim()}\u0000${kind}\u0000${rootId ?? ''}\u0000${sort}\u0000${sortDir}\u0000${
-    favorite ? 'fav' : ''
-  }\u0000${tagId ?? ''}\u0000${minRating ?? ''}\u0000${metaSearch ? 'meta' : ''}`
+  const resetKey = `${search.trim()}\u0000${kind}\u0000${rootId ?? ''}\u0000${sort}\u0000${sortDir}\u0000${tagId ?? ''}\u0000${minRating ?? ''}\u0000${metaSearch ? 'meta' : ''}`
 
   if (viewMode === 'timeline') {
     return (
@@ -1232,11 +1202,9 @@ export function LibraryView({
             selectedIds={selectedIds}
             onOpenWork={onOpenWork}
             onToggle={handleToggle}
-            favorite={favorite}
-            onToggleFavoriteFilter={() => setFavorite((value) => !value)}
-            onToggleWorkFavorite={handleToggleWorkFavorite}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
+            onShowFavoriteFiles={showFavoriteFiles}
             restoreScrollTop={scrollTops.current.timeline}
           />
         </Suspense>
@@ -1271,6 +1239,7 @@ export function LibraryView({
             onMetaSearchChange={setFileMetaSearch}
             favorite={fileFavorite}
             onFavoriteChange={setFileFavorite}
+            onFileFavoriteChanged={() => setWorksVersion((value) => value + 1)}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
             onOpenFile={onOpenFile}
@@ -1445,12 +1414,6 @@ export function LibraryView({
 
               <FilterSection label="状態">
                 <FilterToggle
-                  active={favorite}
-                  onClick={() => setFavorite((value) => !value)}
-                  label="お気に入り"
-                  description="お気に入りの作品だけ表示"
-                />
-                <FilterToggle
                   active={metaSearch}
                   onClick={() => setMetaSearch((value) => !value)}
                   label="生成情報も検索"
@@ -1470,11 +1433,7 @@ export function LibraryView({
         />
 
         <div className="ml-auto flex flex-none items-center gap-3">
-          <FavoriteToggle
-            active={favorite}
-            count={favorite ? feed.total : undefined}
-            onToggle={() => setFavorite((value) => !value)}
-          />
+          <FavoriteToggle active={false} onToggle={showFavoriteFiles} />
           <ToolbarCount total={feed.total} unit="作品" />
           <ThumbnailToggle
             visible={worksThumbnailsVisible}
@@ -1526,7 +1485,6 @@ export function LibraryView({
             onLoadMore={feed.loadMore}
             onOpen={onOpenWork}
             onToggle={handleToggle}
-            onToggleFavorite={handleToggleWorkFavorite}
             selectedIds={selectedIds}
             onMarqueeSelect={handleMarqueeSelect}
             onClearSelection={clearSelection}

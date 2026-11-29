@@ -25,6 +25,7 @@ function memoryTagData(): TagData {
     getWorkMark: async (workId) => emptyMark(workId),
     setWorkMark: async (workId, mark) => ({ ...emptyMark(workId), ...mark }),
     recordOpen: async (workId) => emptyMark(workId),
+    setFileFavorite: async (_fileId, favorite) => favorite,
   }
 }
 

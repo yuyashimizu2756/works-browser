@@ -16,7 +16,7 @@ export function makeWork(overrides: Partial<WorkSummary> & { id: number }): Work
     cover_thumb_state: 'ready',
     thumb_pending: 0,
     thumb_failed: 0,
-    favorite: false,
+    favorite_files: 0,
     ...overrides,
   }
 }
@@ -63,6 +63,7 @@ export function makeFile(overrides: Partial<FileSummary> & { id: number }): File
     position_ms: null,
     thumb_state: 'ready',
     thumb_error: null,
+    favorite: false,
     ...overrides,
   }
 }

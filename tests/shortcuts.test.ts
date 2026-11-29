@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   isActivatableTarget,
   isEditableTarget,
+  matchesShortcut,
   ratingForKey,
   resolveListShortcut,
 } from '../src/lib/shortcuts'
@@ -44,6 +45,13 @@ describe('resolveListShortcut', () => {
     expect(resolveListShortcut(press(' ', { code: 'Space' }))).toEqual({ kind: 'toggle-play' })
     expect(resolveListShortcut(press('Enter'))).toEqual({ kind: 'open' })
     expect(resolveListShortcut(press('Escape'))).toEqual({ kind: 'close' })
+  })
+
+  it('ライトボックスは F = 全画面 / Shift+F = 表示中ファイルの★（#51）', () => {
+    expect(matchesShortcut('detail-fullscreen', press('F'))).toBe(true)
+    expect(matchesShortcut('detail-fullscreen', press('F', { shiftKey: true }))).toBe(false)
+    expect(matchesShortcut('detail-favorite', press('F', { shiftKey: true }))).toBe(true)
+    expect(matchesShortcut('detail-favorite', press('F'))).toBe(false)
   })
 
   it('入力欄・選択欄・contenteditable では無効', () => {

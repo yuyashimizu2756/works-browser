@@ -108,8 +108,8 @@ function buildWorks(count: number, demo: DemoThumbs = null): WorkSummary[] {
       cover_thumb_state: useDemo ? 'ready' : 'pending',
       thumb_pending: useDemo ? 0 : 1 + (index % 37),
       thumb_failed: 0,
-      // ベンチのマーク（id % 4 === 0）をカードの★の初期表示に使う。
-      favorite: (index + 1) % 4 === 0,
+      // #51: 作品カードはファイル単位の★件数だけを表示する。
+      favorite_files: (index + 1) % 4 === 0 ? 1 + (index % 3) : 0,
     }
   })
 }
@@ -157,7 +157,6 @@ export function createBenchRoots(count: number): RootInfo[] {
 export type BenchTagData = TagData & {
   /** 付与・評価が変わるたびに増える（`find_works` のキャッシュ無効化に使う）。 */
   version: number
-  isFavorite: (workId: number) => boolean
   hasTag: (workId: number, tagId: number) => boolean
   openCount: (workId: number) => number
   lastOpened: (workId: number) => number | null
@@ -220,7 +219,6 @@ export function createBenchTagData(count: number): BenchTagData {
       if (id % seed.every === 0) tagsFor(id).add(index + 1)
     })
     const mark = markFor(id)
-    mark.favorite = id % 4 === 0
     mark.rating = id % 6 === 0 ? 5 : id % 9 === 0 ? 3 : null
     mark.open_count = id % 11 === 0 ? (id % 5) + 1 : 0
     mark.last_opened_at =
@@ -272,10 +270,9 @@ export function createBenchTagData(count: number): BenchTagData {
     getWorkMark: async (workId: number) => ({ ...markFor(workId) }),
     setWorkMark: async (
       workId: number,
-      mark: { favorite: boolean; rating: number | null },
+      mark: { rating: number | null },
     ) => {
       const current = markFor(workId)
-      current.favorite = mark.favorite
       current.rating = mark.rating
       bump()
       return { ...current }
@@ -287,7 +284,7 @@ export function createBenchTagData(count: number): BenchTagData {
       bump()
       return { ...current }
     },
-    isFavorite: (workId: number) => markFor(workId).favorite,
+    setFileFavorite: async (_fileId: number, favorite: boolean) => favorite,
     hasTag: (workId: number, tagId: number) => tagsFor(workId).has(tagId),
     openCount: (workId: number) => markFor(workId).open_count,
     lastOpened: (workId: number) => markFor(workId).last_opened_at,
@@ -334,9 +331,7 @@ export function createBenchSource(count: number, demo: DemoThumbs = null): WorkP
     const needle = query.search?.trim().toLowerCase() ?? ''
     const key = `${needle}\u0000${query.kind ?? ''}\u0000${query.rootId ?? ''}\u0000${
       query.tagId ?? ''
-    }\u0000${query.favorite === true ? 'fav' : ''}\u0000${query.minRating ?? ''}\u0000${
-      query.sort
-    }\u0000${tags.version}`
+    }\u0000${query.minRating ?? ''}\u0000${query.sort}\u0000${tags.version}`
     const sorted = rowsFor(key, () => {
       let rows = filterWorks(works, {
         search: needle,
@@ -346,9 +341,6 @@ export function createBenchSource(count: number, demo: DemoThumbs = null): WorkP
       if (query.tagId != null) {
         rows = rows.filter((work) => tags.hasTag(work.id, query.tagId as number))
       }
-      if (query.favorite === true) {
-        rows = rows.filter((work) => tags.isFavorite(work.id))
-      }
       if (query.minRating != null) {
         rows = rows.filter((work) => (tags.rating(work.id) ?? 0) >= (query.minRating as number))
       }
@@ -357,10 +349,7 @@ export function createBenchSource(count: number, demo: DemoThumbs = null): WorkP
     await waitFrame()
     return {
       total: sorted.length,
-      // #49: メモリ上のマークを反映する（★の楽観更新後も一覧と一致させる）。
-      works: sorted
-        .slice(query.offset, query.offset + query.limit)
-        .map((work) => ({ ...work, favorite: tags.isFavorite(work.id) })),
+      works: sorted.slice(query.offset, query.offset + query.limit),
     }
   }
 }
@@ -403,6 +392,7 @@ function buildFiles(count: number, demo: DemoThumbs = null): FileSummary[] {
       has_meta: index % 3 === 0,
       thumb_state: withThumbs ? 'ready' : 'pending',
       thumb_error: null,
+      favorite: index % 5 === 0,
     }
   })
 }
@@ -421,9 +411,9 @@ function filePageSourceFor(files: FileSummary[]): FilePageSource {
 
   return async (query): Promise<FilePage> => {
     const needle = query.search?.trim().toLowerCase() ?? ''
-    const key = `${needle}\u0000${query.kind ?? ''}\u0000${query.rootId ?? ''}\u0000${query.workId ?? ''}\u0000${query.sort}`
-    const sorted = rowsFor(key, () =>
-      sortFiles(
+    const key = `${needle}\u0000${query.kind ?? ''}\u0000${query.rootId ?? ''}\u0000${query.workId ?? ''}\u0000${query.sort}\u0000${query.favorite ? 'fav' : ''}`
+    const sorted = rowsFor(key, () => {
+      const rows = sortFiles(
         filterFiles(files, {
           search: needle,
           kind: query.kind ?? 'all',
@@ -431,8 +421,9 @@ function filePageSourceFor(files: FileSummary[]): FilePageSource {
           workId: query.workId,
         }),
         query.sort,
-      ),
-    )
+      )
+      return query.favorite ? rows.filter((file) => file.favorite) : rows
+    })
     await waitFrame()
     return {
       total: sorted.length,
@@ -476,6 +467,7 @@ function buildWorkFiles(workId: number, count: number, demo: DemoThumbs = null):
       has_meta: index % 3 === 0,
       thumb_state: 'ready',
       thumb_error: null,
+      favorite: index % 4 === 0,
     }
   })
 }
@@ -514,7 +506,7 @@ export function benchWorkSummary(
     cover_thumb_state: 'ready',
     thumb_pending: 0,
     thumb_failed: 0,
-    favorite: false,
+    favorite_files: files.filter((file) => file.favorite).length,
   }
 }
 

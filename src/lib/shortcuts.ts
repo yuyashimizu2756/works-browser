@@ -134,8 +134,8 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     id: 'favorite',
     group: 'list',
     keys: 'F',
-    description: 'お気に入りを切り替え',
-    // #49: Shift+F は「お気に入りフィルタ」に譲る（F だけが作品の★切替）。
+    description: 'フォーカス中のファイルのお気に入りを切り替え（ファイル一覧・作品詳細）',
+    // #51: ★はファイル単位。作品一覧では何もしない。
     match: { key: ['f', 'F'], shift: false },
     list: { kind: 'favorite' },
   },
@@ -143,7 +143,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     id: 'favorite-filter',
     group: 'list',
     keys: 'Shift+F',
-    description: 'お気に入りフィルタを切り替え（一覧）',
+    description: 'お気に入りファイルの一覧を表示',
     match: { key: ['f', 'F'], shift: true },
   },
   {
@@ -262,6 +262,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     group: 'detail',
     keys: 'F',
     description: '全画面の切り替え',
+    match: { key: ['f', 'F'], shift: false },
   },
   {
     id: 'detail-reset',
@@ -282,7 +283,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     id: 'detail-favorite',
     group: 'detail',
     keys: 'Shift+F',
-    description: 'お気に入りを切り替え（F は全画面）',
+    description: '表示中のファイルのお気に入りを切り替え（F は全画面）',
     match: { key: ['f', 'F'], shift: true },
   },
   {

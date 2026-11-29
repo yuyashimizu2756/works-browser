@@ -57,11 +57,8 @@ type Props = {
   selectedIds: ReadonlySet<number>
   onOpenWork: (work: WorkSummary) => void
   onToggle: (work: WorkSummary, modifiers: WorkSelectModifiers) => void
-  /** #49: ツールバーのお気に入りフィルタ（作品一覧と共有）。 */
-  favorite: boolean
-  onToggleFavoriteFilter: () => void
-  /** #49: カードの★。 */
-  onToggleWorkFavorite: (work: WorkSummary, next: boolean) => Promise<void>
+  /** #51: お気に入りファイルの一覧（ファイルモード + favorite）を開く。 */
+  onShowFavoriteFiles?: () => void
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
@@ -88,9 +85,7 @@ export function TimelineView({
   selectedIds,
   onOpenWork,
   onToggle,
-  favorite,
-  onToggleFavoriteFilter,
-  onToggleWorkFavorite,
+  onShowFavoriteFiles,
   viewMode,
   onViewModeChange,
   restoreScrollTop,
@@ -103,7 +98,6 @@ export function TimelineView({
       rootId: null,
       sort: 'mtime',
       dir: 'desc',
-      favorite,
     },
     source,
     refreshToken,
@@ -246,11 +240,7 @@ export function TimelineView({
           )}
         </p>
         <div className="ml-auto flex flex-none items-center gap-3">
-          <FavoriteToggle
-            active={favorite}
-            count={favorite ? feed.total : undefined}
-            onToggle={onToggleFavoriteFilter}
-          />
+          <FavoriteToggle active={false} onToggle={() => onShowFavoriteFiles?.()} />
           <ThumbnailToggle
             visible={thumbnailsVisible}
             onToggle={onToggleThumbnails}
@@ -344,7 +334,6 @@ export function TimelineView({
                               coverHeight={metrics.coverHeight}
                               onToggle={onToggle}
                               onOpen={onOpenWork}
-                              onToggleFavorite={onToggleWorkFavorite}
                             />
                           </div>
                         ))}

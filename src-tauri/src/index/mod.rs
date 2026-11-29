@@ -71,6 +71,9 @@ pub enum IndexError {
     #[error("未対応の種別フィルタです: {0}")]
     InvalidKind(String),
 
+    #[error("ファイル {0} は索引にありません")]
+    FileNotFound(i64),
+
     #[error("作品 {0} は索引にありません")]
     WorkNotFound(i64),
 

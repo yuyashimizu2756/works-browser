@@ -24,7 +24,7 @@ import type {
 } from '../api'
 import { describeError, formatBytes, formatCount, formatShortDate } from '../lib/format'
 import { canCompare } from '../lib/compare'
-import { matchesShortcut } from '../lib/shortcuts'
+import { isEditableTarget, matchesShortcut } from '../lib/shortcuts'
 import { marqueeSelect, selectedBytes, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { compareItemsFromFiles } from './compareItems'
@@ -42,7 +42,7 @@ import {
   readWorkSortPreference,
   writeWorkSortPreference,
 } from './sortPrefs'
-import { SortMenu, ThumbnailToggle } from './Toolbar'
+import { FavoriteToggle, SortMenu, ThumbnailToggle } from './Toolbar'
 import type { FilePageSource } from './useFileFeed'
 import { dbWorkFileSource, useFileFeed, WORK_FILE_PAGE_SIZE } from './useFileFeed'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
@@ -110,6 +110,11 @@ type Props = {
   lightboxIndex?: number | null
   /** #33: ライトボックスの開閉・index 変更を履歴へ伝える。 */
   onLightboxIndexChange?: (index: number | null) => void
+  /**
+   * #51: お気に入りファイルの一覧（ファイルモード + favorite）を開く。
+   * 未指定ならツールバーの★と `Shift+F` は出さない / 効かない。
+   */
+  onShowFavoriteFiles?: () => void
 }
 
 /**
@@ -140,6 +145,7 @@ export function WorkDetail({
   onBack,
   lightboxIndex: controlledLightboxIndex,
   onLightboxIndexChange,
+  onShowFavoriteFiles,
 }: Props) {
   const [summary, setSummary] = useState<WorkSummary>(work)
   /** #8: 「パスをコピー」用（ルートの実パス）。ベンチ / 取得失敗では null。 */
@@ -346,6 +352,22 @@ export function WorkDetail({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onToggleThumbnails])
 
+  // #51: `Shift+F` は「お気に入りファイルの一覧」を開く（ライブラリと同じ動作）。
+  // ライトボックス / 比較ビュー表示中はそちらのキー操作を優先する。
+  useEffect(() => {
+    if (!onShowFavoriteFiles) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (lightboxIndex !== null || compareItems !== null) return
+      if (isEditableTarget(event.target)) return
+      if (!matchesShortcut('favorite-filter', event)) return
+      event.preventDefault()
+      onShowFavoriteFiles()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [compareItems, lightboxIndex, onShowFavoriteFiles])
+
   const handleToggle = useCallback(
     (file: FileSummary, modifiers: SelectModifiers) => {
       const next = selectWorks(selection, file, modifiers, feed.files, anchorRef.current)
@@ -384,10 +406,9 @@ export function WorkDetail({
     return feed.files.find((file) => file.id === id) ?? null
   }, [feed.files])
 
-  /** 評価・お気に入りは作品 1 件（詳細画面のヘッダと同じ）に効かせる。 */
+  /** 評価は作品 1 件（詳細画面のヘッダと同じ）に効かせる。 */
   const applyWorkMark = useCallback(
     async (change: (mark: WorkMark) => {
-      favorite: boolean
       rating: number | null
       note?: string | null
     }) => {
@@ -395,7 +416,7 @@ export function WorkDetail({
       if (bench) return
       const mark = await tagData().getWorkMark(work.id)
       await tagData().setWorkMark(work.id, change(mark))
-      // ヘッダの星 / ハート（WorkMarksBar）を読み直す
+      // ヘッダの星（WorkMarksBar）を読み直す
       notifyMarkChanged(work.id)
     },
     [bench, work.id],
@@ -409,7 +430,6 @@ export function WorkDetail({
         return
       }
       void applyWorkMark((mark) => ({
-        favorite: mark.favorite,
         rating,
         note: mark.note ?? null,
       }))
@@ -419,22 +439,36 @@ export function WorkDetail({
     [applyWorkMark, bench, showToast],
   )
 
+  /** #51: ファイルの★。押した瞬間の見た目はタイルが楽観更新し、ここで保存する。 */
+  const handleFileFavorite = useCallback(
+    async (file: FileSummary, next: boolean) => {
+      if (bench) {
+        showToast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        await api.setFileFavorite(file.id, next)
+        feed.updateFile(file.id, { favorite: next })
+        showToast(next ? 'お気に入りに追加しました' : 'お気に入りから外しました')
+      } catch (cause) {
+        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [bench, feed, showToast],
+  )
+
+  /** F: フォーカス中のファイルの★を切り替える。 */
   const handleFavorite = useCallback(() => {
-    // #14: ベンチ / デモでは保存せず、理由だけ案内する
-    if (bench) {
-      showToast('ベンチモードでは保存されません')
+    const file = focusedFile()
+    if (!file) {
+      showToast('★を切り替えるファイルにフォーカスしてください（j / k）')
       return
     }
-    void applyWorkMark((mark) => ({
-      favorite: !mark.favorite,
-      rating: mark.rating,
-      note: mark.note ?? null,
-    }))
-      .then(() => showToast('お気に入りを切り替えました'))
-      .catch((cause: unknown) =>
-        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`),
-      )
-  }, [applyWorkMark, bench, showToast])
+    void handleFileFavorite(file, !file.favorite).catch(() => {
+      // 失敗はハンドラ側でトースト済み
+    })
+  }, [focusedFile, handleFileFavorite, showToast])
 
   const handleFocusMove = useCallback(
     (delta: 1 | -1) => {
@@ -774,6 +808,9 @@ export function WorkDetail({
         )}
 
         <div className="ml-auto flex flex-none items-center gap-3 text-xs text-[var(--text-secondary)] tabular-nums">
+          {onShowFavoriteFiles && (
+            <FavoriteToggle active={false} onToggle={onShowFavoriteFiles} />
+          )}
           {feed.status === 'loading' && feed.files.length === 0 && (
             <Loader2 className="size-3.5 animate-spin text-[var(--brand)]" aria-label="読み込み中" />
           )}
@@ -817,6 +854,7 @@ export function WorkDetail({
           onLoadMore={feed.loadMore}
           onOpen={openLightbox}
           onToggle={handleToggle}
+          onToggleFavorite={handleFileFavorite}
           selectedIds={selectedIds}
           rootLabels={rootLabels}
           rootAccents={rootAccents}
@@ -854,6 +892,9 @@ export function WorkDetail({
               onDeleteSelected
                 ? (file) => requestDeleteFiles([file], { permanent: false })
                 : undefined
+            }
+            onFileFavoriteChange={(fileId, favorite) =>
+              feed.updateFile(fileId, { favorite })
             }
           />
         </Suspense>

@@ -507,8 +507,10 @@ export function ViewModeSegment({
 }
 
 /**
- * #49: 一覧ツールバーの「お気に入り」フィルタ。常設し、オンで塗りつぶし + 件数。
- * 作品一覧・ファイル一覧・タイムラインが同じ見た目を使う（`Shift+F` も同じ動作）。
+ * #49 / #51: ツールバーの「お気に入りファイルの一覧」ボタン。
+ * どの画面でも同じ見た目で、オンで塗りつぶし + 件数。ファイル一覧では
+ * お気に入りフィルタの ON / OFF、それ以外の画面ではファイルモードへ切り替えて ON にする。
+ * `Shift+F` も同じ動作。
  */
 export function FavoriteToggle({
   active,
@@ -525,8 +527,10 @@ export function FavoriteToggle({
     <button
       type="button"
       aria-pressed={active}
-      aria-label={active ? 'お気に入り絞り込みを解除' : 'お気に入りのみ表示'}
-      title={`${active ? 'お気に入り絞り込みを解除' : 'お気に入りのみ表示'}${keys ? `（${keys}）` : ''}`}
+      aria-label={
+        active ? 'お気に入りファイルの一覧を解除' : 'お気に入りファイルの一覧を表示'
+      }
+      title={`${active ? 'お気に入りファイルの一覧を解除' : 'お気に入りファイルの一覧を表示'}${keys ? `（${keys}）` : ''}`}
       onClick={onToggle}
       data-favorite-toggle={active ? 'on' : 'off'}
       className={cn(

@@ -104,9 +104,11 @@ fn files_are_scoped_to_one_work() {
 }
 
 #[test]
-fn files_filter_by_favorite_work() {
+fn files_filter_by_favorite_file() {
     let conn = seeded();
-    db::set_work_mark(&conn, 1, true, None, None).unwrap();
+    // #51: ★はファイル単位。作品 1 の一部だけをお気に入りにしても、
+    // 作品の他のファイルはお気に入りにならない。
+    db::set_file_favorite(&conn, 2, true).unwrap();
 
     let favorites = db::find_files(
         &conn,
@@ -117,8 +119,10 @@ fn files_filter_by_favorite_work() {
         },
     )
     .unwrap();
-    assert_eq!(favorites.total, 3);
-    assert!(favorites.files.iter().all(|file| file.work_id == 1));
+    assert_eq!(favorites.total, 1);
+    assert_eq!(favorites.files[0].id, 2);
+    assert_eq!(favorites.files[0].work_id, 1);
+    assert!(favorites.files[0].favorite);
 
     let others = db::find_files(
         &conn,
@@ -129,8 +133,64 @@ fn files_filter_by_favorite_work() {
         },
     )
     .unwrap();
-    assert_eq!(others.total, 1);
-    assert_eq!(others.files[0].work_id, 2);
+    assert_eq!(others.total, 3);
+    assert!(others.files.iter().all(|file| !file.favorite));
+}
+
+#[test]
+fn file_favorite_is_saved_and_reloaded() {
+    let conn = seeded();
+
+    assert!(db::set_file_favorite(&conn, 1, true).unwrap());
+    let page = db::find_files(
+        &conn,
+        &FileFilter {
+            work_id: Some(1),
+            sort: "name".to_string(),
+            ..FileFilter::default()
+        },
+    )
+    .unwrap();
+    // 保存した値が一覧の行に載る（再読込しても残る）。
+    assert!(
+        page.files
+            .iter()
+            .find(|file| file.id == 1)
+            .unwrap()
+            .favorite
+    );
+    assert!(
+        !page
+            .files
+            .iter()
+            .find(|file| file.id == 2)
+            .unwrap()
+            .favorite
+    );
+
+    // 作品カード用の件数も files.favorite から数える。
+    let work_a = db::get_work_info(&conn, 1).unwrap().unwrap();
+    assert_eq!(work_a.work.favorite_files, 1);
+    let work_b = db::get_work_info(&conn, 2).unwrap().unwrap();
+    assert_eq!(work_b.work.favorite_files, 0);
+
+    // 外すと 0 に戻る。
+    assert!(!db::set_file_favorite(&conn, 1, false).unwrap());
+    let reloaded = db::find_files(
+        &conn,
+        &FileFilter {
+            work_id: Some(1),
+            sort: "name".to_string(),
+            ..FileFilter::default()
+        },
+    )
+    .unwrap();
+    assert!(reloaded.files.iter().all(|file| !file.favorite));
+
+    assert!(matches!(
+        db::set_file_favorite(&conn, 9999, true),
+        Err(super::IndexError::FileNotFound(9999))
+    ));
 }
 
 #[test]

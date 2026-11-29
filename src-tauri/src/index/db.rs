@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -330,6 +330,16 @@ UPDATE works SET
   END;
 "#;
 
+/// お気に入りをファイル単位にする（#51、スキーマ v13）。
+///
+/// 作品単位だった `marks.favorite` は読まない・書かない（列は残す）。★は
+/// `files.favorite` だけが正で、`favorite = 1` の行だけを引けるよう部分索引を張る。
+/// 既存のお気に入りは 0 件なので移行は不要（既定値 0 のまま）。
+const SCHEMA_V13: &str = r#"
+ALTER TABLE files ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_files_favorite ON files(favorite) WHERE favorite = 1;
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -486,6 +496,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         refresh_covers(conn)?;
     }
 
+    if current < 13 {
+        conn.execute_batch(SCHEMA_V13)?;
+    }
+
     if current < SCHEMA_VERSION {
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('version', ?1)
@@ -586,8 +600,8 @@ pub struct WorkSummary {
     pub thumb_pending: i64,
     /// #42: 作品内で生成に失敗した件数。
     pub thumb_failed: i64,
-    /// #49: お気に入りか（カードの★をホバーしていなくても塗りつぶすため）。
-    pub favorite: bool,
+    /// #51: この作品のお気に入りファイル数（カードの「★ N」バッジ用）。
+    pub favorite_files: i64,
 }
 
 /// `find_works` の絞り込み条件。UI のツールバーと 1 対 1 で対応する。
@@ -600,8 +614,6 @@ pub struct WorkFilter {
     pub root_id: Option<i64>,
     /// このタグが付いている作品だけ（#6）。
     pub tag_id: Option<i64>,
-    /// `Some(true)` でお気に入りのみ、`Some(false)` でお気に入り以外（#6）。
-    pub favorite: Option<bool>,
     /// `marks.rating >= min_rating` の作品だけ（#6）。
     pub min_rating: Option<i64>,
     /// #60: 生成メタデータ（プロンプト・モデル等）の検索語。FTS5 + LIKE。
@@ -625,7 +637,6 @@ impl Default for WorkFilter {
             kind: None,
             root_id: None,
             tag_id: None,
-            favorite: None,
             min_rating: None,
             meta_query: None,
             sort: "mtime".to_string(),
@@ -672,6 +683,8 @@ pub struct FileRow {
     pub thumb_state: String,
     /// #42: 失敗した理由（短い文字列）。成功・未生成なら `None`。
     pub thumb_error: Option<String>,
+    /// #51: このファイルがお気に入りか（★はファイル単位）。
+    pub favorite: bool,
 }
 
 /// `find_files` の絞り込み条件。UI のファイルモードのツールバーと対応する。
@@ -684,7 +697,7 @@ pub struct FileFilter {
     pub root_id: Option<i64>,
     /// 作品 1 件に絞る（#5 の作品詳細ギャラリー）。
     pub work_id: Option<i64>,
-    /// #49: 所属作品がお気に入りかで絞る（`Some(true)` = お気に入りのみ）。
+    /// #51: このファイルがお気に入りかで絞る（`Some(true)` = お気に入りのみ）。
     pub favorite: Option<bool>,
     /// #60: 生成メタデータ（プロンプト・モデル等）の検索語。FTS5 + LIKE。
     pub meta_query: Option<String>,
@@ -849,11 +862,13 @@ pub struct Tag {
     pub works: i64,
 }
 
-/// 作品 1 件のお気に入り・評価・メモ・開封回数（#6）。
+/// 作品 1 件の評価・メモ・開封回数（#6 / #51）。
+///
+/// お気に入りはファイル単位（`files.favorite`）に移したので、この型は持たない。
+/// `marks.favorite` は読まない・書かない（列だけ残す）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkMark {
     pub work_id: i64,
-    pub favorite: bool,
     /// 1〜5。未評価は `None`。
     pub rating: Option<i64>,
     pub note: Option<String>,
@@ -866,7 +881,6 @@ impl WorkMark {
     fn empty(work_id: i64) -> Self {
         Self {
             work_id,
-            favorite: false,
             rating: None,
             note: None,
             last_opened_at: None,
@@ -1188,7 +1202,7 @@ fn map_work(row: &Row<'_>) -> rusqlite::Result<WorkSummary> {
         cover_thumb_state: row.get(11)?,
         thumb_pending: row.get(12)?,
         thumb_failed: row.get(13)?,
-        favorite: row.get(14)?,
+        favorite_files: row.get(14)?,
     })
 }
 
@@ -1215,7 +1229,9 @@ fn work_select() -> String {
      ({pending}) AS thumb_pending,
      (SELECT COUNT(*) FROM files f3
        WHERE f3.work_id = w.id AND f3.thumb_error IS NOT NULL) AS thumb_failed,
-     COALESCE(m.favorite, 0) AS favorite",
+     (SELECT COUNT(*) FROM files f4
+       WHERE f4.work_id = w.id AND f4.favorite = 1
+         AND f4.is_intermediate = 0) AS favorite_files",
         WORK_COLUMNS
             .split(", ")
             .map(|column| format!("w.{column}"))
@@ -1393,18 +1409,6 @@ fn filter_clause(filter: &WorkFilter) -> (String, Vec<Value>) {
                 .to_string(),
         );
         values.push(Value::Integer(tag_id));
-    }
-
-    match filter.favorite {
-        Some(true) => clauses.push(
-            "EXISTS (SELECT 1 FROM marks mk WHERE mk.work_id = w.id AND mk.favorite = 1)"
-                .to_string(),
-        ),
-        Some(false) => clauses.push(
-            "NOT EXISTS (SELECT 1 FROM marks mk WHERE mk.work_id = w.id AND mk.favorite = 1)"
-                .to_string(),
-        ),
-        None => {}
     }
 
     if let Some(min_rating) = filter.min_rating {
@@ -1641,6 +1645,7 @@ fn map_file(row: &Row<'_>) -> rusqlite::Result<FileRow> {
         has_meta: row.get(15)?,
         thumb_state: row.get(16)?,
         thumb_error: row.get(17)?,
+        favorite: row.get::<_, i64>(18)? != 0,
     })
 }
 
@@ -1669,16 +1674,10 @@ fn file_filter_clause(filter: &FileFilter) -> (String, Vec<Value>) {
         clauses.push("w.id = ?".to_string());
         values.push(Value::Integer(work_id));
     }
-    // #49: ファイル一覧の「お気に入り」は所属作品の marks.favorite で絞る。
+    // #51: ファイル一覧の「お気に入り」は files.favorite で絞る（作品単位ではない）。
     match filter.favorite {
-        Some(true) => clauses.push(
-            "EXISTS (SELECT 1 FROM marks mk WHERE mk.work_id = w.id AND mk.favorite = 1)"
-                .to_string(),
-        ),
-        Some(false) => clauses.push(
-            "NOT EXISTS (SELECT 1 FROM marks mk WHERE mk.work_id = w.id AND mk.favorite = 1)"
-                .to_string(),
-        ),
+        Some(true) => clauses.push("f.favorite = 1".to_string()),
+        Some(false) => clauses.push("f.favorite = 0".to_string()),
         None => {}
     }
     // ファイル名検索と生成情報検索はどちらかに当たれば採用（UI の「生成情報も検索」用）
@@ -1798,7 +1797,7 @@ fn file_page_sql(where_sql: &str, order: &str, index: Option<&str>) -> String {
         "SELECT f.id, f.work_id, f.rel_path, f.name, f.kind, f.bytes, f.width, f.height,
             f.duration_ms, f.mtime, f.thumb_path, w.title, w.rel_path, w.root_id,
             fp.position_ms, (f.meta_json IS NOT NULL AND f.meta_json <> '') AS has_meta,
-            {} AS thumb_state, f.thumb_error
+            {} AS thumb_state, f.thumb_error, f.favorite
      FROM files f{hint} JOIN works w ON w.id = f.work_id
      LEFT JOIN file_positions fp ON fp.file_id = f.id
      WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -2051,6 +2050,8 @@ pub struct FileSnapshot {
     pub thumb_path: Option<String>,
     /// #46: `segments/` 配下の中間ファイルか（Undo で同じ状態に戻す）。
     pub is_intermediate: bool,
+    /// #51: ファイルのお気に入りか（Undo で★を失わないよう控える）。
+    pub favorite: bool,
 }
 
 /// `remove_file_rows` の結果。
@@ -2081,7 +2082,8 @@ pub fn file_snapshots(conn: &Connection, ids: &[i64]) -> Result<Vec<FileSnapshot
     let sql = format!(
         "SELECT f.id, f.work_id, w.root_id, r.real_path, w.rel_path, w.title, w.kind,
             f.rel_path, f.name, f.kind, f.bytes, f.width, f.height, f.duration_ms,
-            f.mtime, f.volume_serial, f.file_index, f.thumb_path, f.is_intermediate
+            f.mtime, f.volume_serial, f.file_index, f.thumb_path, f.is_intermediate,
+            f.favorite
      FROM files f
      JOIN works w ON w.id = f.work_id
      JOIN roots r ON r.id = w.root_id
@@ -2110,6 +2112,7 @@ pub fn file_snapshots(conn: &Connection, ids: &[i64]) -> Result<Vec<FileSnapshot
             file_index: row.get(16)?,
             thumb_path: row.get(17)?,
             is_intermediate: row.get::<_, i64>(18)? != 0,
+            favorite: row.get::<_, i64>(19)? != 0,
         })
     })?;
     let by_id: std::collections::HashMap<i64, FileSnapshot> = rows
@@ -2366,8 +2369,8 @@ pub fn restore_file_snapshots(conn: &mut Connection, snapshots: &[FileSnapshot])
 
         inserted += transaction.execute(
             "INSERT INTO files(work_id, rel_path, name, kind, bytes, width, height, duration_ms,
-                mtime, volume_serial, file_index, thumb_path, is_intermediate)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                mtime, volume_serial, file_index, thumb_path, is_intermediate, favorite)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(work_id, rel_path) DO NOTHING",
             params![
                 work_id,
@@ -2384,6 +2387,7 @@ pub fn restore_file_snapshots(conn: &mut Connection, snapshots: &[FileSnapshot])
                 // Undo 時はキャッシュを消しているので、次の生成で作り直す。
                 Option::<String>::None,
                 snapshot.is_intermediate as i64,
+                snapshot.favorite as i64,
             ],
         )? as u64;
     }
@@ -2957,18 +2961,17 @@ pub fn set_work_tags(conn: &Connection, work_id: i64, tag_ids: &[i64]) -> Result
 fn map_mark(row: &Row<'_>) -> rusqlite::Result<WorkMark> {
     Ok(WorkMark {
         work_id: row.get(0)?,
-        favorite: row.get::<_, i64>(1)? != 0,
-        rating: row.get(2)?,
-        note: row.get(3)?,
-        last_opened_at: row.get(4)?,
-        open_count: row.get(5)?,
+        rating: row.get(1)?,
+        note: row.get(2)?,
+        last_opened_at: row.get(3)?,
+        open_count: row.get(4)?,
     })
 }
 
 fn read_mark(conn: &Connection, work_id: i64) -> Result<Option<WorkMark>> {
     let mark = conn
         .query_row(
-            "SELECT work_id, favorite, rating, note, last_opened_at, open_count
+            "SELECT work_id, rating, note, last_opened_at, open_count
              FROM marks WHERE work_id = ?1",
             [work_id],
             map_mark,
@@ -2977,17 +2980,18 @@ fn read_mark(conn: &Connection, work_id: i64) -> Result<Option<WorkMark>> {
     Ok(mark)
 }
 
-/// 作品の評価・お気に入り・メモ。未設定なら既定値（全 false / 未評価 / 0 回）を返す。
+/// 作品の評価・メモ・開封回数。未設定なら既定値（未評価 / 0 回）を返す。
 pub fn get_work_mark(conn: &Connection, work_id: i64) -> Result<WorkMark> {
     work_exists(conn, work_id)?;
     Ok(read_mark(conn, work_id)?.unwrap_or_else(|| WorkMark::empty(work_id)))
 }
 
-/// お気に入り・評価・メモを保存する。開封回数と最終閲覧は保持する。
+/// 評価・メモを保存する。開封回数と最終閲覧、`marks.favorite` は保持する。
+///
+/// #51: `marks.favorite` は読まない・書かない（お気に入りはファイル単位）。
 pub fn set_work_mark(
     conn: &Connection,
     work_id: i64,
-    favorite: bool,
     rating: Option<i64>,
     note: Option<String>,
 ) -> Result<WorkMark> {
@@ -3006,15 +3010,28 @@ pub fn set_work_mark(
         }
     });
     conn.execute(
-        "INSERT INTO marks(work_id, favorite, rating, note, last_opened_at, open_count)
-         VALUES (?1, ?2, ?3, ?4, NULL, 0)
+        "INSERT INTO marks(work_id, rating, note, last_opened_at, open_count)
+         VALUES (?1, ?2, ?3, NULL, 0)
          ON CONFLICT(work_id) DO UPDATE SET
-           favorite = excluded.favorite,
            rating = excluded.rating,
            note = excluded.note",
-        params![work_id, if favorite { 1_i64 } else { 0_i64 }, rating, note],
+        params![work_id, rating, note],
     )?;
     get_work_mark(conn, work_id)
+}
+
+/// #51: ファイルのお気に入りを切り替える（`marks` とは別）。
+///
+/// 保存後の値を返す。存在しない `file_id` は [`IndexError::FileNotFound`]。
+pub fn set_file_favorite(conn: &Connection, file_id: i64, favorite: bool) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE files SET favorite = ?2 WHERE id = ?1",
+        params![file_id, if favorite { 1_i64 } else { 0_i64 }],
+    )?;
+    if changed == 0 {
+        return Err(IndexError::FileNotFound(file_id));
+    }
+    Ok(favorite)
 }
 
 /// 作品詳細を開いたことを記録する（`open_count += 1` / `last_opened_at` 更新）。
@@ -3024,8 +3041,8 @@ pub fn record_open(conn: &Connection, work_id: i64) -> Result<WorkMark> {
     work_exists(conn, work_id)?;
     let now = now_ms();
     conn.execute(
-        "INSERT INTO marks(work_id, favorite, rating, note, last_opened_at, open_count)
-         VALUES (?1, 0, NULL, NULL, ?2, 1)
+        "INSERT INTO marks(work_id, rating, note, last_opened_at, open_count)
+         VALUES (?1, NULL, NULL, ?2, 1)
          ON CONFLICT(work_id) DO UPDATE SET
            last_opened_at = excluded.last_opened_at,
            open_count = marks.open_count + 1",

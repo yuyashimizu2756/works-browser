@@ -16,8 +16,6 @@ export type WorkFeedQuery = {
   dir?: 'asc' | 'desc'
   /** #6: タグ絞り込み。 */
   tagId?: number | null
-  /** #6: お気に入りのみ。 */
-  favorite?: boolean
   /** #6: 最低評価（1〜5）。 */
   minRating?: number | null
   /** #60: 生成情報（プロンプト・モデル等）の検索語。 */
@@ -74,7 +72,6 @@ export function useWorkFeed(options: {
     sort: query.sort,
     dir: query.dir,
     tagId: query.tagId ?? null,
-    favorite: query.favorite ?? false,
     minRating: query.minRating ?? null,
     metaQuery: query.metaQuery ?? '',
   })
@@ -85,7 +82,6 @@ export function useWorkFeed(options: {
     sort: query.sort,
     dir: query.dir,
     tagId: query.tagId ?? null,
-    favorite: query.favorite ?? false,
     minRating: query.minRating ?? null,
     metaQuery: query.metaQuery ?? '',
   }
@@ -116,7 +112,6 @@ export function useWorkFeed(options: {
             kind: filters.kind === 'all' ? undefined : filters.kind,
             rootId: filters.rootId ?? undefined,
             tagId: filters.tagId,
-            favorite: filters.favorite || undefined,
             minRating: filters.minRating,
             metaQuery: filters.metaQuery || undefined,
           })
@@ -143,7 +138,7 @@ export function useWorkFeed(options: {
 
   const filterKey = `${debouncedSearch}\u0000${query.kind}\u0000${query.rootId ?? ''}\u0000${
     query.sort
-  }\u0000${query.dir ?? ''}\u0000${query.tagId ?? ''}\u0000${query.favorite ? 'fav' : ''}\u0000${
+  }\u0000${query.dir ?? ''}\u0000${query.tagId ?? ''}\u0000${
     query.minRating ?? ''
   }\u0000${query.metaQuery ?? ''}`
 
@@ -187,7 +182,6 @@ export function useWorkFeed(options: {
         kind: filters.kind === 'all' ? undefined : filters.kind,
         rootId: filters.rootId ?? undefined,
         tagId: filters.tagId,
-        favorite: filters.favorite || undefined,
         minRating: filters.minRating,
         metaQuery: filters.metaQuery || undefined,
       })

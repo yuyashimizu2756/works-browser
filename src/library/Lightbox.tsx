@@ -78,6 +78,8 @@ type Props = {
   rootRealPath?: string | null
   /** #8: 「ゴミ箱へ」。確認と Undo は App の既存フローに任せる。 */
   onDeleteFile?: (file: FileSummary) => void
+  /** #51: ライトボックスで変えたファイルの★を一覧へ反映する。 */
+  onFileFavoriteChange?: (fileId: number, favorite: boolean) => void
   /**
    * #41: 開いている作品のサムネイル実効値。false のときは、フル画像が
    * 読めなかった場合の `thumb_path` フォールバックと先読みを使わない。
@@ -146,7 +148,7 @@ function secondsText(value: number): string {
  *
  * - 画像: `←` / `→` で移動、ホイールでズーム、`0` で原寸、`F` で全画面、`Esc` で閉じる
  * - 動画: `Space` 再生 / 停止、`←` / `→` ±5 秒、`Shift+←` / `→` 前後ファイル
- * - #8: 上部バー / `⋯` からお気に入り（`Shift+F`）・評価（`1`〜`5` / `Shift+0`）・
+ * - #8 / #51: 上部バー / `⋯` からお気に入り（`Shift+F`・表示中ファイル）・評価（`1`〜`5` / `Shift+0`）・
  *   タグ（`T`）・生成情報（`I`）・スライドショー（`S`）・フォルダ / パス / ゴミ箱
  * - 動画の再生位置は 5 秒ごと・一時停止 / シーク / 閉じる時に保存し、次回は続きから
  * - 動画のシークバー上では、カーソル地点のフレームを 150ms 後に小さくプレビュー（#47）
@@ -167,6 +169,7 @@ export function Lightbox({
   shielded = false,
   workId,
   onDeleteFile,
+  onFileFavoriteChange,
   thumbnailVisible = true,
 }: Props) {
   const file: FileSummary | undefined = files[index]
@@ -214,12 +217,15 @@ export function Lightbox({
   const [comfyError, setComfyError] = useState<string | null>(null)
   const [comfyJson, setComfyJson] = useState<string | null>(null)
   const [confirmQueue, setConfirmQueue] = useState(false)
-  // #8: 作品単位のマーク（お気に入り・評価）とタグ編集
+  // #8: 作品単位のマーク（評価）とタグ編集
   const [mark, setMark] = useState<WorkMark | null>(null)
   const [markBusy, setMarkBusy] = useState(false)
   /** #13: マークの読み込みが終わるまでは操作させない（既存の評価を消さない）。 */
   const [markLoaded, setMarkLoaded] = useState(false)
   const [markError, setMarkError] = useState<string | null>(null)
+  /** #51: 表示中ファイルの★（ファイル単位）。 */
+  const [fileFavorite, setFileFavorite] = useState(file?.favorite ?? false)
+  const [fileFavoriteBusy, setFileFavoriteBusy] = useState(false)
   const [tagsOpen, setTagsOpen] = useState(false)
   // #8: `⋯` メニューとスライドショー、短い通知（音声・コピー）
   const [menuOpen, setMenuOpen] = useState(visualLightbox?.menu ?? false)
@@ -316,6 +322,10 @@ export function Lightbox({
   const fileKind = file?.kind
   const fileId = file?.id ?? null
   const direct = file ? mediaSrc(file.id) : null
+  /** #51: 表示中ファイルが変わったら、保存済みの★へ合わせる。 */
+  useEffect(() => {
+    setFileFavorite(file?.favorite ?? false)
+  }, [file?.id, file?.favorite])
 
   // #47: プレビュー専用の `<video>`（本体とは別要素・ミュート固定）。
   // ベンチ / シールド / 再生エラー中 / シーク不可のファイルでは出さない。
@@ -862,14 +872,15 @@ export function Lightbox({
   // ---------------------------------------------------------------------------
 
   /**
-   * #13: 作品マークを 1 項目だけ変えて即保存する（評価・お気に入りは作品単位）。
+   * #13: 作品マーク（評価）を 1 項目だけ変えて即保存する。
+   * #51: お気に入りはファイル単位なので、この関数は評価とメモだけを扱う。
    *
    * - 読み込み完了までは呼ばない（`markLoaded` で入口を閉じる）
    * - 楽観更新し、**最新の書き込み**の応答だけを反映する（連打で巻き戻らない）
    * - 失敗したら最後に保存できた値へ戻して通知する
    */
   const changeMark = useCallback(
-    (next: { favorite: boolean; rating: number | null }, successMessage?: string) => {
+    (next: { rating: number | null }, successMessage?: string) => {
       const current = mark
       if (workId === undefined || !markLoadedRef.current || !current) return
       // #37: 作品を切り替えた直後に、前の作品の mark を掴んだまま書き込まない
@@ -884,7 +895,6 @@ export function Lightbox({
       setMark({ ...current, ...next })
       void tagData()
         .setWorkMark(forWork, {
-          favorite: next.favorite,
           rating: next.rating,
           note: current.note ?? null,
         })
@@ -912,19 +922,38 @@ export function Lightbox({
     [mark, pushNotice, workId],
   )
 
+  /** #51: 表示中ファイルの★を切り替える（作品全体ではない）。 */
   const toggleFavorite = useCallback(() => {
-    if (!mark || !markLoadedRef.current) return
-    changeMark(
-      { favorite: !mark.favorite, rating: mark.rating },
-      mark.favorite ? 'お気に入りから外しました' : 'お気に入りに追加しました',
-    )
-  }, [changeMark, mark])
+    const target = file
+    if (!target || fileFavoriteBusy) return
+    const next = !fileFavorite
+    if (bench) {
+      setFileFavorite(next)
+      pushNotice('ベンチモードでは保存されません', 'error')
+      return
+    }
+    setFileFavorite(next)
+    setFileFavoriteBusy(true)
+    void api
+      .setFileFavorite(target.id, next)
+      .then(() => {
+        onFileFavoriteChange?.(target.id, next)
+        pushNotice(
+          next ? 'お気に入りに追加しました' : 'お気に入りから外しました',
+        )
+      })
+      .catch((cause: unknown) => {
+        setFileFavorite(!next)
+        pushNotice(`保存できませんでした: ${describeError(cause)}`, 'error')
+      })
+      .finally(() => setFileFavoriteBusy(false))
+  }, [bench, file, fileFavorite, fileFavoriteBusy, onFileFavoriteChange, pushNotice])
 
   const applyRating = useCallback(
     (rating: number | null) => {
       if (!mark || !markLoadedRef.current) return
       changeMark(
-        { favorite: mark.favorite, rating },
+        { rating },
         rating === null ? '未評価に戻しました' : `★${rating} に評価しました`,
       )
     },
@@ -1135,7 +1164,7 @@ export function Lightbox({
         // #35: リスナーは 1 tick 遅れて再登録されるので、ref と最新ハンドラで判定する。
         if (matchesShortcut('detail-favorite', event)) {
           event.preventDefault()
-          if (!event.repeat && markLoadedRef.current) markKeyActionsRef.current.toggleFavorite()
+          if (!event.repeat) toggleFavorite()
           return
         }
         if (matchesShortcut('detail-rate', event)) {
@@ -1190,7 +1219,7 @@ export function Lightbox({
           else seekBy(-SEEK_STEP)
           return
         }
-        if (event.code === 'KeyF') {
+        if (matchesShortcut('detail-fullscreen', event)) {
           event.preventDefault()
           toggleFullscreen()
           return
@@ -1208,7 +1237,7 @@ export function Lightbox({
         event.preventDefault()
         setZoom(1)
         setPan({ x: 0, y: 0 })
-      } else if (event.code === 'KeyF') {
+      } else if (matchesShortcut('detail-fullscreen', event)) {
         event.preventDefault()
         toggleFullscreen()
       }
@@ -1228,6 +1257,7 @@ export function Lightbox({
     toggleFullscreen,
     togglePlay,
     toggleSlideshow,
+    toggleFavorite,
     workId,
   ])
 
@@ -1287,7 +1317,8 @@ export function Lightbox({
   const total = files.length
   // #37: 別作品の mark を表示・保存に使わない（作品切替の取り違え保険）
   const currentMark = mark !== null && mark.work_id === workId ? mark : null
-  const favorite = currentMark?.favorite ?? false
+  // #51: ★は表示中ファイルのもの。評価は作品単位のまま。
+  const favorite = fileFavorite
   const rating = currentMark?.rating ?? null
   // #13: 読み込みが終わるまでは「まだ分からない」ので操作させない
   const markReady = currentMark !== null && markLoaded
@@ -1368,61 +1399,49 @@ export function Lightbox({
             </span>
           </span>
 
-          {/* #8: お気に入り・評価（作品単位） */}
-          {workId !== undefined && (
-            <span
-              className="flex flex-none items-center gap-1 rounded-full border border-white/12 bg-black/30 px-1.5 py-0.5"
-              data-lightbox-marks
-              data-lightbox-favorite={favorite ? 'true' : 'false'}
-              data-lightbox-rating={rating ?? ''}
-              data-lightbox-marks-loaded={markReady ? 'true' : 'false'}
-              title={markHint}
+          {/* #51: お気に入りは表示中ファイル。評価は作品単位（#8）。 */}
+          <span
+            className="flex flex-none items-center gap-1 rounded-full border border-white/12 bg-black/30 px-1.5 py-0.5"
+            data-lightbox-marks
+            data-lightbox-favorite={favorite ? 'true' : 'false'}
+            data-lightbox-rating={rating ?? ''}
+            data-lightbox-marks-loaded={markReady ? 'true' : 'false'}
+            title={markHint}
+          >
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className={cn(
+                'text-white/80 hover:bg-white/10',
+                favorite && 'text-[var(--highlight)]',
+              )}
+              aria-label={favorite ? 'お気に入りから外す（Shift+F）' : 'お気に入りに追加（Shift+F）'}
+              aria-pressed={favorite}
+              title={favorite ? 'お気に入りから外す（Shift+F）' : 'お気に入りに追加（Shift+F）'}
+              disabled={fileFavoriteBusy}
+              data-lightbox-favorite-toggle
+              onClick={toggleFavorite}
             >
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className={cn(
-                  'text-white/80 hover:bg-white/10',
-                  favorite && 'text-[var(--highlight)]',
-                )}
-                aria-label={
-                  markReady
-                    ? favorite
-                      ? 'お気に入りから外す（Shift+F）'
-                      : 'お気に入りに追加（Shift+F）'
-                    : markHint
-                }
-                aria-pressed={favorite}
-                title={
-                  markReady
-                    ? favorite
-                      ? 'お気に入りから外す（Shift+F）'
-                      : 'お気に入りに追加（Shift+F）'
-                    : markHint
-                }
-                disabled={!markReady || markBusy}
-                data-lightbox-favorite-toggle
-                onClick={toggleFavorite}
-              >
-                <Heart className={cn(favorite && 'fill-current')} aria-hidden="true" />
-              </Button>
-              <RatingStars
-                favorite={favorite}
-                rating={rating}
-                onChange={(next) => changeMark({ favorite: next.favorite, rating: next.rating })}
-                disabled={!markReady || markBusy}
-                showFavorite={false}
-                showLabel={false}
-                unratedClassName="text-white/60"
-              />
-              <span
-                className="w-7 flex-none text-center text-xs text-white/65 tabular-nums"
-                aria-live="polite"
-              >
-                {rating === null ? '—' : `${rating}/5`}
-              </span>
-            </span>
-          )}
+              <Heart className={cn(favorite && 'fill-current')} aria-hidden="true" />
+            </Button>
+            {workId !== undefined && (
+              <>
+                <RatingStars
+                  rating={rating}
+                  onChange={(next) => changeMark({ rating: next })}
+                  disabled={!markReady || markBusy}
+                  showLabel={false}
+                  unratedClassName="text-white/60"
+                />
+                <span
+                  className="w-7 flex-none text-center text-xs text-white/65 tabular-nums"
+                  aria-live="polite"
+                >
+                  {rating === null ? '—' : `${rating}/5`}
+                </span>
+              </>
+            )}
+          </span>
 
         <Button
           variant="ghost"
