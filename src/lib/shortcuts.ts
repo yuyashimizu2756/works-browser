@@ -216,7 +216,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     id: 'view-timeline',
     group: 'list',
     keys: 'Alt+3 / Ctrl+Shift+T',
-    description: 'タイムラインに切り替え（更新日の日付でまとめる）',
+    description: 'タイムライン表示（Ctrl+Shift+T は互換キー）。更新日の日付でまとめる',
     // 従来の Ctrl+Shift+T も残す（#88）。ルート絞り込みの Ctrl+1..9 とは別キー。
     match: [
       { alt: true, code: ['Digit3', 'Numpad3'] },

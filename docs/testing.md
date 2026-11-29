@@ -75,6 +75,7 @@ npm run test:watch  # 変更を監視
 | `src/lib/filter.ts` | 検索・種類・ルート・作品での絞り込み | `tests/filter.test.ts` |
 | `src/lib/format.ts` | `formatBytes` / 日付 / 長さ / 件数 | `tests/format.test.ts` |
 | `src/lib/viewMode.ts` | 表示モードの遷移・URL / ショートカット | `tests/viewMode.test.ts` |
+| `src/library/useLibraryShortcuts.ts` | ブックマークタブでも共通ショートカット（#69） | `tests/bookmarks-shortcuts.test.tsx` |
 | `src/lib/volume.ts` | 起動時の音量 0 / ミュート、解除・スライダー | `tests/volume.test.ts` |
 | `src/lib/undo.ts` | Undo の残り時間・期限切れ・進捗（純粋モデル） | `tests/undo.test.ts` |
 | `src/lib/navStack.ts` | 画面履歴の push / 戻る / 進む / 上限（#33） | `tests/nav-stack.test.ts` |

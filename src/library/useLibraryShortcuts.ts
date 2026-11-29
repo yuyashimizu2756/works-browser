@@ -26,7 +26,9 @@ type Options = {
  * `keydown` リスナーで同じ `Ctrl+1` に反応していた。いまは `resolveLibraryShortcut` が
  * 返す **1 件の意図だけ**をここで実行するので、1 つのキーを 2 か所が処理しない。
  *
- * ルート絞り込みだけは従来どおり、入力欄とダイアログ表示中は動かさない。
+ * #69: 入力欄・ダイアログ表示中は、表示モード・サムネ・タブ移動・ルート絞り込みの
+ * どれも動かさない。ライブラリとブックマークタブで同じ扱いになるよう、このフックが
+ * 唯一の入口として判定する。
  * Windows 専用なので `Ctrl` だけで受ける（`⌘` は使わない）。
  * 状態の保存は `preferences.ts`（`config.json`）が行う。
  */
@@ -60,6 +62,11 @@ export function useLibraryShortcuts({
       const intent = resolveLibraryShortcut(event)
       if (!intent) return
 
+      // #69: 入力欄・ダイアログ表示中は、どのライブラリ共通ショートカットも
+      // 動かさない（ライブラリ / ブックマークタブで同じ扱い）。
+      if (isEditableTarget(event.target)) return
+      if (document.querySelector('[role="dialog"]')) return
+
       const current = handlersRef.current
 
       if (intent.kind === 'view-mode') {
@@ -74,18 +81,14 @@ export function useLibraryShortcuts({
         return
       }
 
-      // #62: ブックマークタブは入力中・ダイアログ表示中は動かさない。
+      // #62: ブックマークタブ（すでに開いているときは呼び出し側が何もしない）。
       if (intent.kind === 'open-bookmarks') {
-        if (isEditableTarget(event.target)) return
-        if (document.querySelector('[role="dialog"]')) return
         event.preventDefault()
         current.onOpenBookmarks()
         return
       }
 
-      // ルート絞り込みは入力中・ダイアログ表示中に動かさない（#55）
-      if (isEditableTarget(event.target)) return
-      if (document.querySelector('[role="dialog"]')) return
+      // ルート絞り込み（#55）
       event.preventDefault()
       current.onSelectRoot(intent.index)
     }
