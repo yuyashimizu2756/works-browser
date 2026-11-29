@@ -67,6 +67,8 @@ pub fn run() {
             shield::register_from_config(app.handle(), &config.shield_hotkey);
             // #7: 有効ルートのフォルダ監視を常駐させる（設定で無効化できる）
             commands::restart_watcher(app.handle());
+            // #54: 起動後、索引と実体を突き合わせて実体なしの行を掃除する。
+            commands::reconcile_on_startup(app.handle());
             // #45: 起動後、走査が終わっていれば表示 OFF のまま裏で生成を始める。
             commands::background::kick_on_startup(app.handle());
             Ok(())
@@ -106,6 +108,8 @@ pub fn run() {
             commands::reveal_work,
             commands::file_path,
             commands::open_file,
+            // #54: 実体が無いファイルを開けなかったときに索引から外す
+            commands::drop_missing_file,
             commands::library_stats,
             commands::search_files,
             commands::load_config,

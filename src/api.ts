@@ -289,7 +289,15 @@ export type ScanSummary = {
   unchanged: number
   duplicates: number
   duration_ms: number
+  /** #54: 実体が無いために索引から外した件数。 */
+  missing_removed: number
   duplicate_of: number | null
+}
+
+/** #54: `open_file` の結果（実体なしで索引から外したか）。 */
+export type OpenFileResult = {
+  opened: boolean
+  removed: boolean
 }
 
 export type SortKey =
@@ -855,7 +863,9 @@ export const api = {
   /** #24: ファイルのフルパス（Rust 側で解決。UI では組み立てない）。 */
   filePath: (fileId: number) => invoke<string>('file_path', { fileId }),
   /** #26: 既定のアプリ（外部プレイヤー）で開く。 */
-  openFile: (fileId: number) => invoke<void>('open_file', { fileId }),
+  openFile: (fileId: number) => invoke<OpenFileResult>('open_file', { fileId }),
+  /** #54: 開けなかったメディアの実体を確認し、無ければ索引から外す。 */
+  dropMissingFile: (fileId: number) => invoke<boolean>('drop_missing_file', { fileId }),
   libraryStats: () => invoke<LibraryStats>('library_stats'),
   searchFiles: (query: string, limit = 100) =>
     invoke<FileEntry[]>('search_files', { query, limit }),

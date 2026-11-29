@@ -57,6 +57,8 @@ pub struct ScanSummary {
     pub unchanged: u64,
     pub duplicates: u64,
     pub duration_ms: u64,
+    /// #54: 実体が無いために索引から外した件数（走査後の突き合わせ）。
+    pub missing_removed: u64,
     /// このルートの全ファイルが他ルートと同一実体だった場合、その代表ルート。
     pub duplicate_of: Option<i64>,
 }
@@ -137,6 +139,8 @@ struct ScanState {
     unchanged: u64,
     removed: u64,
     duplicates: u64,
+    /// #54: 実体が無いために索引から外した件数。
+    missing_removed: u64,
     scanned: u64,
     bytes: u64,
 }
@@ -188,6 +192,7 @@ fn scan_inner(
             unchanged: 0,
             duplicates: 0,
             duration_ms: started.elapsed().as_millis() as u64,
+            missing_removed: 0,
             duplicate_of: Some(owner),
         };
         db::finish_scan_run(
@@ -202,6 +207,7 @@ fn scan_inner(
                 files,
                 works,
                 total_bytes,
+                missing_removed: 0,
             },
         )?;
         return Ok(summary);
@@ -303,6 +309,9 @@ fn scan_inner(
         state.removed = delete_missing(conn, root.id)?;
         aggregate_works(conn, root.id)?;
         state.duplicate_of_root(conn, root.id)?;
+        // #54: 走査後、索引全体と実体を突き合わせる。他ルートでアプリ外リネームが
+        // 起きた古い行もここで消える（件数が多い索引は時間で間引く）。
+        state.missing_removed = db::reconcile_missing(conn, false)?.removed;
     } else {
         // キャンセル時も、書き込み済みの範囲で作品の集計だけは整えておく
         aggregate_works(conn, root.id)?;
@@ -322,6 +331,7 @@ fn scan_inner(
         unchanged: state.unchanged,
         duplicates: state.duplicates,
         duration_ms: started.elapsed().as_millis() as u64,
+        missing_removed: state.missing_removed,
         duplicate_of: None,
     };
 
@@ -338,6 +348,7 @@ fn scan_inner(
             files: summary.files,
             works: summary.works,
             total_bytes: summary.total_bytes,
+            missing_removed: summary.missing_removed,
         },
     )?;
 

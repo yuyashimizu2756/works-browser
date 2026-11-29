@@ -18,6 +18,8 @@ mod meta_tests;
 #[cfg(test)]
 mod perf;
 #[cfg(test)]
+mod reconcile_tests;
+#[cfg(test)]
 mod smart_tests;
 #[cfg(test)]
 mod tag_tests;
