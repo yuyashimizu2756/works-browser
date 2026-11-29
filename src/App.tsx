@@ -57,6 +57,14 @@ import {
   toggleRevealedWork as toggleRevealWork,
 } from './library/revealedFiles'
 import { useThumbnailVisible } from './library/useThumbnailVisible'
+import { ThumbnailVisibilityContext } from './library/thumbnailVisibility'
+import type { ThumbnailScopeTarget } from './lib/thumbnailScope'
+import {
+  hasAnyVisibleThumbnail,
+  resolveRootThumbnailVisible,
+  resolveThumbnailVisible,
+  thumbnailScopeInheritedFrom,
+} from './lib/thumbnailScope'
 import { ShieldOverlay } from './library/shield/ShieldOverlay'
 import type { ShieldSettings } from './library/shield/settings'
 import { DEFAULT_SHIELD_SETTINGS, normalizeShieldSettings } from './library/shield/settings'
@@ -255,10 +263,13 @@ export default function App() {
     () => forcedMode ?? localPreferences?.viewMode ?? 'works',
   )
   // #22: 起動時は必ずサムネ非表示から始める（前回の状態は保存も復元もしない）。
+  // #41: 状態は「全体 → ルート → 作品」の 3 階層。未設定は継承する。
   // 例外は URL の `?thumbs=` とデモモード（`?bench&demo`）だけ。
-  const { thumbnailsVisible, toggleThumbnails } = useThumbnailVisible(
-    forcedThumbnails ?? false,
-  )
+  const {
+    state: thumbnailScopeState,
+    thumbnailsVisible,
+    toggle: toggleThumbnailScope,
+  } = useThumbnailVisible(forcedThumbnails ?? false)
   // #52 / #121: サムネ非表示中に「このファイル / この作品だけ一時表示」する
   // セッション状態（永続化しない）
   const [revealedFiles, setRevealedFiles] = useState<ReadonlySet<number>>(() => new Set<number>())
@@ -269,12 +280,15 @@ export default function App() {
   const toggleRevealedWork = useCallback((workId: number) => {
     setRevealedWorks((current) => toggleRevealWork(current, workId))
   }, [])
-  // 全体トグルを切り替えたら個別の一時状態はリセット（#52 / #121 の要件）
-  const handleToggleThumbnails = useCallback(() => {
-    setRevealedFiles(new Set<number>())
-    setRevealedWorks(new Set<number>())
-    toggleThumbnails()
-  }, [toggleThumbnails])
+  // どのスコープのトグルでも、個別の一時表示はリセット（#52 / #121 の要件）
+  const handleToggleThumbnails = useCallback(
+    (target: ThumbnailScopeTarget = { kind: 'global' }) => {
+      setRevealedFiles(new Set<number>())
+      setRevealedWorks(new Set<number>())
+      toggleThumbnailScope(target)
+    },
+    [toggleThumbnailScope],
+  )
   const revealedFilesValue = useMemo(
     () => ({
       enabled: !thumbnailsVisible,
@@ -787,6 +801,45 @@ export default function App() {
   // 作品/ファイルモードの状態・絞り込み・選択は保ったまま、`<img>` を 0 件にする。
   const effectiveThumbnailsVisible = thumbnailsVisible && !shielded
 
+  // #41: カード / タイル / タイムラインへ実効値を配る。`resolve` にシールドを
+  // 畳み込むことで、各所が `<img>` の有無を二重に判定しない。
+  const thumbnailVisibilityValue = useMemo(
+    () => ({
+      state: thumbnailScopeState,
+      resolve: (workId: number | null | undefined, rootId: number | null | undefined) =>
+        !shielded && resolveThumbnailVisible(thumbnailScopeState, workId, rootId),
+      resolveRoot: (rootId: number | null | undefined) =>
+        !shielded && resolveRootThumbnailVisible(thumbnailScopeState, rootId),
+      inheritedFrom: (target: ThumbnailScopeTarget) =>
+        thumbnailScopeInheritedFrom(thumbnailScopeState, target),
+      toggle: handleToggleThumbnails,
+    }),
+    [handleToggleThumbnails, shielded, thumbnailScopeState],
+  )
+  const selectedWorkId = selected?.work.id ?? null
+  const selectedWorkRootId = selected?.work.root_id ?? null
+  const selectedWorkThumbnailVisible =
+    selectedWorkId === null
+      ? false
+      : !shielded &&
+        resolveThumbnailVisible(thumbnailScopeState, selectedWorkId, selectedWorkRootId)
+  const selectedWorkThumbnailInheritedFrom =
+    selectedWorkId === null
+      ? null
+      : thumbnailScopeInheritedFrom(thumbnailScopeState, {
+          kind: 'work',
+          workId: selectedWorkId,
+          rootId: selectedWorkRootId,
+        })
+  const handleToggleSelectedWorkThumbnails = useCallback(() => {
+    if (selectedWorkId === null) return
+    handleToggleThumbnails({
+      kind: 'work',
+      workId: selectedWorkId,
+      rootId: selectedWorkRootId,
+    })
+  }, [handleToggleThumbnails, selectedWorkId, selectedWorkRootId])
+
   // -------------------------------------------------------------------------
   // #15: 削除（確認 → 実行 → Undo）
   // -------------------------------------------------------------------------
@@ -1045,6 +1098,7 @@ export default function App() {
 
   return (
     <RevealedFilesContext.Provider value={revealedFilesValue}>
+    <ThumbnailVisibilityContext.Provider value={thumbnailVisibilityValue}>
     <TooltipProvider>
       <div className="flex h-dvh flex-col overflow-hidden">
         <header className="flex h-14 flex-none items-center gap-6 border-b border-[var(--line)] bg-[var(--bg)] px-6">
@@ -1097,17 +1151,29 @@ export default function App() {
               // 幅を固定して、生成中/非表示の切り替えで隣のボタンが動かないようにする
               <span className="hidden w-[168px] justify-end overflow-hidden xl:flex">
                 <ThumbStatus
-                  visible={effectiveThumbnailsVisible && route.kind === 'library'}
+                  visible={
+                    hasAnyVisibleThumbnail(thumbnailScopeState) &&
+                    !shielded &&
+                    route.kind === 'library'
+                  }
                   onGenerated={handleThumbnailsGenerated}
                 />
               </span>
             )}
 
-            <IconTooltip label={thumbnailsVisible ? 'サムネイルを非表示' : 'サムネイルを表示'} hint={THUMBNAIL_SHORTCUT}>
+            <IconTooltip
+              label={
+                thumbnailsVisible
+                  ? 'すべてのサムネイルを非表示'
+                  : 'すべてのサムネイルを表示'
+              }
+              hint={THUMBNAIL_SHORTCUT}
+            >
               <ThumbnailToggle
                 variant="compact"
                 visible={thumbnailsVisible}
-                onToggle={handleToggleThumbnails}
+                onToggle={() => handleToggleThumbnails({ kind: 'global' })}
+                scope="global"
               />
             </IconTooltip>
 
@@ -1255,8 +1321,9 @@ export default function App() {
                 work={selected.work}
                 rootLabel={selected.rootLabel}
                 accent={selected.accent}
-                thumbnailVisible={effectiveThumbnailsVisible}
-                onToggleThumbnails={handleToggleThumbnails}
+                thumbnailVisible={selectedWorkThumbnailVisible}
+                onToggleThumbnails={handleToggleSelectedWorkThumbnails}
+                thumbnailInheritedFrom={selectedWorkThumbnailInheritedFrom}
                 shielded={shielded}
                 startFileId={selected.startFile?.id}
                 source={bench ? benchWorkSource : undefined}
@@ -1411,6 +1478,7 @@ export default function App() {
         <ToastStack />
       </div>
     </TooltipProvider>
+    </ThumbnailVisibilityContext.Provider>
     </RevealedFilesContext.Provider>
   )
 }

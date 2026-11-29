@@ -12,6 +12,7 @@ import type { LibraryViewMode } from '../lib/viewMode'
 import type { DeleteIntent } from './DeleteFlow'
 import { FileGrid } from './FileGrid'
 import type { SortDir } from './sortPrefs'
+import { useThumbnailVisibility } from './thumbnailVisibility'
 import type { ActiveFilterChip } from './Toolbar'
 import {
   FilterChipBar,
@@ -123,6 +124,15 @@ export function FilesView({
     source,
     refreshToken,
   })
+
+  // #41: ルート絞り込み中はそのルート、絞り込みなしは全体のスコープを切り替える。
+  const thumbnailVisibility = useThumbnailVisibility()
+  const scopedRootLabel =
+    rootId === null ? undefined : roots.find((info) => info.root.id === rootId)?.root.label
+  const thumbnailInheritedFrom =
+    rootId === null
+      ? null
+      : (thumbnailVisibility?.inheritedFrom({ kind: 'root', rootId }) ?? null)
 
   const hasFilters =
     search.trim() !== '' || kind !== 'all' || rootId !== null || metaSearch
@@ -391,7 +401,13 @@ export function FilesView({
 
         <div className="ml-auto flex flex-none items-center gap-3">
           <ToolbarCount total={feed.total} unit="ファイル" />
-          <ThumbnailToggle visible={thumbnailsVisible} onToggle={onToggleThumbnails} />
+          <ThumbnailToggle
+            visible={thumbnailsVisible}
+            onToggle={onToggleThumbnails}
+            scope={rootId === null ? 'global' : 'root'}
+            scopeName={scopedRootLabel}
+            inheritedFrom={thumbnailInheritedFrom}
+          />
           <ViewModeSegment value={viewMode} onChange={onViewModeChange} />
         </div>
       </ToolbarShell>

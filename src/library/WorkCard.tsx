@@ -8,6 +8,7 @@ import { formatBytes, formatCount, formatShortDate } from '../lib/format'
 import { CARD_META_HEIGHT } from './gridMetrics'
 import { hueForTitle, initialsForTitle, placeholderFontSize } from './placeholder'
 import { useRevealedFiles } from './revealedFiles'
+import { useThumbnailVisibility } from './thumbnailVisibility'
 import { thumbSrc } from './thumbSrc'
 import { MAX_PREVIEW_THUMBS, useHoverPreview } from './useHoverPreview'
 import { useHoverVideoPreview } from './useHoverVideoPreview'
@@ -86,8 +87,11 @@ export const WorkCard = memo(function WorkCard({
   const [mosaicFailed, setMosaicFailed] = useState(false)
   // #121: 全体非表示中でも、この作品だけ一時的にサムネイルを表示できる
   const { enabled: globalHidden, revealedWorks, toggleWork } = useRevealedFiles()
+  // #41: 実効値は 作品 → ルート → 全体 の順。プロバイダが無い単体テストでは prop を使う。
+  const visibility = useThumbnailVisibility()
+  const scopedVisible = visibility ? visibility.resolve(work.id, work.root_id) : thumbnailVisible
   const individuallyRevealed = globalHidden && revealedWorks.has(work.id)
-  const thumbVisible = thumbnailVisible || individuallyRevealed
+  const thumbVisible = scopedVisible || individuallyRevealed
   /** 単クリック → ダブルクリック / Enter で同じ遷移が二重に走らないためのガード。 */
   const lastOpenRef = useRef(Number.NEGATIVE_INFINITY)
   const openCard = () => {

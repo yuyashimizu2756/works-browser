@@ -241,10 +241,9 @@ describe('#99 作品詳細', () => {
     ).toBeInTheDocument()
 
     await waitFor(() => expect(within(toolbar).getByText('2 ファイル')).toBeInTheDocument())
-    expect(within(toolbar).getByRole('button', { name: 'サムネイルを表示する' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
+    expect(
+      within(toolbar).getByRole('button', { name: 'この作品のサムネイルを表示にする' }),
+    ).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('ファイルカードは 4:3・角丸 12・名前 1 行・メタ 2 行', async () => {

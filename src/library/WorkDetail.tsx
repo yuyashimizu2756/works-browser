@@ -24,6 +24,7 @@ import type {
 } from '../api'
 import { describeError, formatBytes, formatCount, formatShortDate } from '../lib/format'
 import { canCompare } from '../lib/compare'
+import { matchesShortcut } from '../lib/shortcuts'
 import { marqueeSelect, selectedBytes, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { compareItemsFromFiles } from './compareItems'
@@ -87,6 +88,8 @@ type Props = {
   thumbnailVisible: boolean
   /** 右上の「サムネ表示」トグル（#99）。未指定なら表示のみ。 */
   onToggleThumbnails?: () => void
+  /** #41: この作品が上位（ルート / 全体）の設定を継承しているか。 */
+  thumbnailInheritedFrom?: 'root' | 'global' | null
   /** #22: シールド中はライトボックス（画像・動画）を DOM から外す。 */
   shielded: boolean
   /** ファイルモードから開いたとき、このファイルのライトボックスを開く。 */
@@ -125,6 +128,7 @@ export function WorkDetail({
   accent,
   thumbnailVisible,
   onToggleThumbnails,
+  thumbnailInheritedFrom = null,
   shielded,
   startFileId,
   source,
@@ -328,6 +332,19 @@ export function WorkDetail({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleDelete, lightboxIndex, selection.size])
+
+  // #41: `Ctrl+Shift+H` は「この作品」のスコープを切り替える（ライブラリでは
+  // LibraryView が同じキーを現在のスコープへ割り当てる）。
+  useEffect(() => {
+    if (!onToggleThumbnails) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !matchesShortcut('thumbnails', event)) return
+      event.preventDefault()
+      onToggleThumbnails()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onToggleThumbnails])
 
   const handleToggle = useCallback(
     (file: FileSummary, modifiers: SelectModifiers) => {
@@ -765,6 +782,8 @@ export function WorkDetail({
             visible={thumbnailVisible}
             onToggle={() => onToggleThumbnails?.()}
             disabled={!onToggleThumbnails}
+            scope="work"
+            inheritedFrom={thumbnailInheritedFrom}
             dataAttr={{ 'data-work-thumb-toggle': true }}
           />
         </div>
@@ -824,6 +843,7 @@ export function WorkDetail({
             onClose={() => setLightboxIndex(null)}
             bench={bench}
             shielded={shielded}
+            thumbnailVisible={thumbnailVisible}
             // #14: ベンチ / デモは実在する作品 ID を渡さない（保存系の操作は
             // `workId === undefined` の既存分岐で出ない / 無効になる）
             workId={bench ? undefined : work.id}
