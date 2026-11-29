@@ -11,7 +11,7 @@
  * データ操作は #57 の `favoriteFolders`（作成・名前変更・削除）と
  * `api.moveFavoriteFolder` / `api.setFileFavorite` を使う。実ファイルは触らない。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent as ReactDragEvent, ReactNode, RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -48,6 +48,7 @@ import {
 } from '../lib/favorites'
 import type { FavoriteDropPosition, FavoriteScope } from '../lib/favorites'
 import { describeError, formatBytes, formatCount } from '../lib/format'
+import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
 import { selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
@@ -85,6 +86,11 @@ import { useFileFeed } from './useFileFeed'
 const FILE_DRAG_TYPE = 'application/x-works-favorite-files'
 const FOLDER_DRAG_TYPE = 'application/x-works-favorite-folder'
 
+/** #64: 一覧の並び（お気に入り / 絞り込み結果）のまま開くライトボックス。 */
+const Lightbox = lazy(() =>
+  import('./Lightbox').then((module) => ({ default: module.Lightbox })),
+)
+
 type FolderMenu = { id: number; x: number; y: number }
 
 type Props = {
@@ -98,7 +104,12 @@ type Props = {
   benchCount: number
   searchRef: RefObject<HTMLInputElement | null>
   initialSearch?: string
-  onOpenFile: (file: FileSummary) => void
+  /** #22: シールド中は画像・動画を描画しない。 */
+  shielded?: boolean
+  /** #64: ライトボックスが開いている間、App 側の確認ダイアログを前面に出す。 */
+  onLightboxOpenChange?: (open: boolean) => void
+  /** #64: ライトボックスの「ゴミ箱へ」（実ファイルの削除は App の確認フロー）。 */
+  onDeleteFile?: (file: FileSummary) => void
   onOpenRoots: () => void
   /** #62: 空状態からライブラリのファイル一覧へ移る（タブを跨ぐ）。 */
   onOpenFiles: () => void
@@ -214,7 +225,9 @@ export function FavoritesView({
   benchCount,
   searchRef,
   initialSearch,
-  onOpenFile,
+  shielded = false,
+  onLightboxOpenChange,
+  onDeleteFile,
   onOpenRoots,
   onOpenFiles,
   selectionResetToken = 0,
@@ -293,6 +306,54 @@ export function FavoritesView({
     source,
     refreshToken,
   })
+
+  /**
+   * #64: ライトボックスはこの画面のフィード（お気に入り / フォルダ / 検索 / 種類）を
+   * そのまま受け取る。作品詳細を挟まないので、次 / 前は一覧の中だけを回る。
+   */
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const openLightbox = useCallback(
+    (file: FileSummary) => {
+      const index = feed.files.findIndex((item) => item.id === file.id)
+      if (index >= 0) setLightboxIndex(index)
+    },
+    [feed.files],
+  )
+  const closeLightbox = useCallback(() => setLightboxIndex(null), [])
+
+  // フィードが読み直し / ★解除で縮んだら位置を丸める（0 件になったら閉じる）。
+  useEffect(() => {
+    if (lightboxIndex === null || feed.status === 'loading') return
+    const clamped = clampLightboxIndex(lightboxIndex, feed.files.length)
+    if (clamped !== lightboxIndex) setLightboxIndex(clamped)
+  }, [feed.files.length, feed.status, lightboxIndex])
+
+  // #64: App はこの画面のライトボックスを知らない。開いている間だけ前面表示を頼む。
+  useEffect(() => {
+    onLightboxOpenChange?.(lightboxIndex !== null)
+    return () => onLightboxOpenChange?.(false)
+  }, [lightboxIndex, onLightboxOpenChange])
+
+  /** #64: ライトボックスで★を外したら、この一覧からもすぐに外す。 */
+  const handleLightboxFavoriteChange = useCallback(
+    (fileId: number, favorite: boolean) => {
+      if (favorite) {
+        feed.updateFile(fileId, { favorite })
+        return
+      }
+      setLightboxIndex((current) =>
+        current === null
+          ? current
+          : lightboxIndexAfterDelete({
+              files: feed.files,
+              index: current,
+              deletedIds: [fileId],
+            }),
+      )
+      feed.removeFile(fileId)
+    },
+    [feed],
+  )
 
   // 選択中のフォルダが消えたら「すべて」へ戻す
   useEffect(() => {
@@ -420,6 +481,8 @@ export function FavoritesView({
   // Delete / Esc / Ctrl+A（入力中とダイアログ表示中は奪わない）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // #64: ライトボックス表示中は一覧側の Delete / Ctrl+A / Esc を動かさない
+      if (lightboxIndex !== null) return
       const target = event.target as HTMLElement | null
       const tag = target?.tagName
       if (
@@ -448,7 +511,7 @@ export function FavoritesView({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [clearSelection, feed.files, removeSelected, selection.size])
+  }, [clearSelection, feed.files, lightboxIndex, removeSelected, selection.size])
 
   // -------------------------------------------------------------------------
   // フォルダ操作
@@ -782,7 +845,7 @@ export function FavoritesView({
     loading: feed.status === 'loading',
     firstPageMs: feed.firstPageMs,
     onLoadMore: feed.loadMore,
-    onOpen: onOpenFile,
+    onOpen: openLightbox,
     onToggle: handleToggle,
     onToggleFavorite: handleToggleFavorite,
     selectedIds,
@@ -1189,6 +1252,27 @@ export function FavoritesView({
           onSubmit={submitFolderName}
           onClose={() => setFolderDialog(null)}
         />
+      )}
+
+      {/* #64: 開いた一覧（お気に入り / フォルダ / 絞り込み）のフィードをそのまま渡す。 */}
+      {lightboxIndex !== null && feed.files.length > 0 && (
+        <Suspense fallback={null}>
+          <Lightbox
+            files={feed.files}
+            index={clampLightboxIndex(lightboxIndex, feed.files.length) ?? 0}
+            hasMore={feed.hasMore}
+            loadingMore={feed.status === 'loading'}
+            onRequestMore={feed.loadMore}
+            onIndexChange={setLightboxIndex}
+            onClose={closeLightbox}
+            bench={bench}
+            shielded={shielded}
+            thumbnailVisible={thumbnailsVisible}
+            workId={bench ? undefined : feed.files[lightboxIndex]?.work_id}
+            onDeleteFile={onDeleteFile}
+            onFileFavoriteChange={handleLightboxFavoriteChange}
+          />
+        </Suspense>
       )}
     </div>
   )

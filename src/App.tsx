@@ -798,98 +798,19 @@ export default function App() {
   })
 
   /**
-   * ファイルモードのダブルクリック（#21）。まず合成した作品要約で詳細（#5 の仮画面）を
-   * 即座に開き、実データでは作品の集計を非同期で取り直す。
+   * #64: 一覧（ファイル一覧・ブックマーク）からは作品詳細を挟まない。
+   * `FavoritesView` / `FilesView` が自分のフィードでライトボックスを描画する。
    */
-  const summarizeFileAsWork = useCallback(
-    (file: FileSummary) => {
-      const rootLabel = displayRoots.find((info) => info.root.id === file.root_id)?.root.label ?? ''
-      const accent = rootAccentFor(rootAccents, file.root_id)
-      const summary: WorkSummary = {
-        id: file.work_id,
-        root_id: file.root_id,
-        rel_path: file.work_rel_path,
-        title: file.work_title,
-        kind: file.kind,
-        cover_file_id: null,
-        cover_thumb: file.thumb_path,
-        preview_thumbs: [],
-        file_count: 0,
-        total_bytes: file.bytes,
-        mtime: file.mtime,
-        cover_thumb_state: file.thumb_state,
-        thumb_pending: file.thumb_state === 'pending' ? 1 : 0,
-        thumb_failed: file.thumb_state === 'failed' ? 1 : 0,
-        favorite_files: file.favorite ? 1 : 0,
-      }
-      return { summary, rootLabel, accent }
-    },
-    [displayRoots, rootAccents],
-  )
-
-  /** 仮の作品要約で開いたあと、実データの集計に差し替える（ベンチでは何もしない）。 */
-  const refineSelectedWork = useCallback(
-    (workId: number) => {
-      if (bench) return
-      void api
-        .getWork(workId)
-        .then((detail) => {
-          setSelected((current) =>
-            current !== null && current.work.id === detail.work.id
-              ? { ...current, work: detail.work }
-              : current,
-          )
-        })
-        .catch(() => {
-          // 取得できなくても仮画面は開けているので何もしない
-        })
-    },
-    [bench],
-  )
-
-  const handleOpenFile = useCallback(
-    (file: FileSummary) => {
-      const { summary, rootLabel, accent } = summarizeFileAsWork(file)
-      setSelected({
-        work: summary,
-        rootLabel,
-        accent,
-        startFile: { id: file.id, name: file.name },
-      })
-      push(
-        { kind: 'work', workId: summary.id },
-        route.kind === 'library' ? readLibrarySnapshot() : undefined,
-      )
-      refineSelectedWork(file.work_id)
-    },
-    [push, readLibrarySnapshot, refineSelectedWork, route.kind, summarizeFileAsWork],
-  )
-
-  /**
-   * #62: ブックマークの一覧から 1 件を開く。詳細をはさまず、ライトボックスを直接履歴へ積む。
-   * `Esc` で 1 段戻るとブックマークタブへ戻る。
-   */
-  const handleOpenBookmarkFile = useCallback(
-    (file: FileSummary) => {
-      const { summary, rootLabel, accent } = summarizeFileAsWork(file)
-      setSelected({
-        work: summary,
-        rootLabel,
-        accent,
-        startFile: { id: file.id, name: file.name },
-      })
-      // index は WorkDetail が開始ファイル（id）から引き直して `replace` する。
-      push({ kind: 'lightbox', workId: summary.id, fileIndex: 0 })
-      refineSelectedWork(file.work_id)
-    },
-    [push, refineSelectedWork, summarizeFileAsWork],
-  )
 
   // #62: ブックマークの比較ビュー（お気に入り一覧から 2〜4 件）。
   const [bookmarkCompare, setBookmarkCompare] = useState<CompareItem[] | null>(null)
   const handleCompareBookmarks = useCallback((files: FileSummary[]) => {
     setBookmarkCompare(compareItemsFromFiles(files))
   }, [])
+
+  // #64: ブックマーク / ファイル一覧が自前のライトボックスを出しているか。
+  // 開いている間は、削除の確認ダイアログをライトボックスより前面に出す。
+  const [listLightboxOpen, setListLightboxOpen] = useState(false)
 
   // #22: シールド中は #21 のサムネ非表示をそのまま被せる（新しい表示状態は作らない）。
   // 作品/ファイルモードの状態・絞り込み・選択は保ったまま、`<img>` を 0 件にする。
@@ -983,6 +904,14 @@ export default function App() {
       )
     },
     [requestDelete],
+  )
+
+  /** #64: 一覧のライトボックスからの「ゴミ箱へ」（表示中の 1 件）。 */
+  const handleDeleteSingleFile = useCallback(
+    (file: FileSummary) => {
+      handleDeleteFiles([file], { permanent: false })
+    },
+    [handleDeleteFiles],
   )
 
   /** #67: 重複グループの「キーパー以外」を削除フローへ渡す。 */
@@ -1189,6 +1118,9 @@ export default function App() {
       }
     }
   }, [])
+
+  /** #64: ライトボックス（作品詳細 / 一覧）の上に確認ダイアログを出す。 */
+  const lightboxOnTop = route.kind === 'lightbox' || listLightboxOpen
 
   return (
     <RevealedFilesContext.Provider value={revealedFilesValue}>
@@ -1472,7 +1404,9 @@ export default function App() {
                 benchCount={benchCount ?? 0}
                 searchRef={bookmarksSearchRef}
                 initialSearch={initialSearch ?? undefined}
-                onOpenFile={handleOpenBookmarkFile}
+                shielded={shielded}
+                onLightboxOpenChange={setListLightboxOpen}
+                onDeleteFile={handleDeleteSingleFile}
                 onOpenRoots={() => {
                   setRootsLoaded(true)
                   setRootsOpen(true)
@@ -1488,7 +1422,7 @@ export default function App() {
               initialSearch={initialSearch ?? undefined}
               rootAccents={rootAccents}
               onOpenWork={handleOpenWork}
-              onOpenFile={handleOpenFile}
+              onLightboxOpenChange={setListLightboxOpen}
               onOpenRoots={() => {
                 setRootsLoaded(true)
                 setRootsOpen(true)
@@ -1606,8 +1540,8 @@ export default function App() {
               onConfirm={(permanent) => void confirmDelete(permanent)}
               onCancelRunning={handleCancelRunningDelete}
               // #8: ライトボックスから削除したときは、その上に確認を出す
-              overlayClassName={route.kind === 'lightbox' ? 'z-[100]' : undefined}
-              contentClassName={route.kind === 'lightbox' ? 'z-[101]' : undefined}
+              overlayClassName={lightboxOnTop ? 'z-[100]' : undefined}
+              contentClassName={lightboxOnTop ? 'z-[101]' : undefined}
             />
           </Suspense>
         )}
@@ -1616,8 +1550,8 @@ export default function App() {
             <DeleteReportDialog
               result={deleteReport}
               onClose={() => setDeleteReport(null)}
-              overlayClassName={route.kind === 'lightbox' ? 'z-[100]' : undefined}
-              contentClassName={route.kind === 'lightbox' ? 'z-[101]' : undefined}
+              overlayClassName={lightboxOnTop ? 'z-[100]' : undefined}
+              contentClassName={lightboxOnTop ? 'z-[101]' : undefined}
             />
           </Suspense>
         )}

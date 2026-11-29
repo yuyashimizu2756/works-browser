@@ -56,16 +56,16 @@ async function firstFileCard(): Promise<HTMLElement> {
   return document.querySelector<HTMLElement>('[data-file-id]')!
 }
 
-/** 詳細 →（ライトボックスが開いていれば閉じて）一覧へ戻る。 */
-async function backToLibrary() {
-  if (document.querySelector('[data-lightbox]')) {
-    fireEvent.keyDown(document, { key: 'Escape' })
-    await waitFor(() => expect(document.querySelector('[data-lightbox]')).toBeNull(), {
-      timeout: 5000,
-    })
-  }
+/**
+ * #64: ファイル一覧の項目はライトボックスで開く（作品詳細は挟まない）。
+ * `Esc` で一覧へ戻る。
+ */
+async function openAndBack() {
+  await waitFor(() => expect(document.querySelector('[data-lightbox]')).not.toBeNull(), {
+    timeout: 5000,
+  })
   fireEvent.keyDown(document, { key: 'Escape' })
-  await waitFor(() => expect(document.querySelector('[data-work-detail]')).toBeNull(), {
+  await waitFor(() => expect(document.querySelector('[data-lightbox]')).toBeNull(), {
     timeout: 5000,
   })
 }
@@ -80,11 +80,7 @@ describe('#30 開いて戻ってもサムネイルは自動表示しない', () 
 
     // カード本体をクリックして開く（目アイコンは押さない）
     fireEvent.click(card)
-    await waitFor(() => expect(document.querySelector('[data-work-detail]')).not.toBeNull(), {
-      timeout: 5000,
-    })
-
-    await backToLibrary()
+    await openAndBack()
 
     const backCard = await waitFor(() => {
       const element = document.querySelector<HTMLElement>(`[data-file-id="${fileId}"]`)
@@ -107,10 +103,7 @@ describe('#30 開いて戻ってもサムネイルは自動表示しない', () 
     expect(reveal).toHaveAttribute('aria-pressed', 'true')
 
     fireEvent.click(card)
-    await waitFor(() => expect(document.querySelector('[data-work-detail]')).not.toBeNull(), {
-      timeout: 5000,
-    })
-    await backToLibrary()
+    await openAndBack()
 
     const backCard = await waitFor(() => {
       const element = document.querySelector<HTMLElement>(`[data-file-id="${fileId}"]`)

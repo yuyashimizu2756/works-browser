@@ -130,8 +130,8 @@ type Props = {
   rootAccents: Map<number, string>
   /** #71: 動画カードの Space 用に、再生を始めるファイルを指定できる。 */
   onOpenWork: (work: WorkSummary, startFileId?: number | null) => void
-  /** ファイルモードのダブルクリック（#5 のプレビューへ。#21 では作品詳細の仮画面）。 */
-  onOpenFile: (file: FileSummary) => void
+  /** #64: ファイル一覧のライトボックスが開いている間、App 側の確認ダイアログを前面に出す。 */
+  onLightboxOpenChange?: (open: boolean) => void
   onOpenRoots: () => void
   /** #100: `?q=` / 空状態のショット用の初期検索語。 */
   initialSearch?: string
@@ -180,7 +180,7 @@ export function LibraryView({
   roots,
   rootAccents,
   onOpenWork,
-  onOpenFile,
+  onLightboxOpenChange,
   onOpenRoots,
   initialSearch,
   initialFilters,
@@ -279,6 +279,15 @@ export function LibraryView({
   }, [fileSort, fileSortDir])
   const [fileMetaSearch, setFileMetaSearch] = useState(false)
   const fileSearchRef = useRef<HTMLInputElement>(null)
+  /** #64: ファイル一覧のライトボックス表示中は、下の画面のショートカットを止める。 */
+  const [fileLightboxOpen, setFileLightboxOpen] = useState(false)
+  const handleFileLightboxOpenChange = useCallback(
+    (open: boolean) => {
+      setFileLightboxOpen(open)
+      onLightboxOpenChange?.(open)
+    },
+    [onLightboxOpenChange],
+  )
 
   // #120: 作品詳細へ移動する直前に App が控えられるよう、最新の絞り込みを写す。
   const filters = useMemo<LibraryFilters>(
@@ -731,7 +740,7 @@ export function LibraryView({
   // #88: ルート絞り込み・表示モード・サムネ表示は 1 つのハンドラで受ける
   //（以前はこの画面と `useLibraryShortcuts` が同じ `Ctrl+1` に反応していた）。
   useLibraryShortcuts({
-    enabled: true,
+    enabled: !fileLightboxOpen,
     onViewModeChange,
     onToggleThumbnails: toggleCurrentThumbnails,
     onOpenBookmarks: showFavoriteFiles,
@@ -1221,11 +1230,12 @@ export function LibraryView({
             onShowFavorites={showFavoriteFiles}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
-            onOpenFile={onOpenFile}
             onOpenRoots={onOpenRoots}
             onCompareSelected={openCompareForFiles}
             selectionResetToken={selectionResetToken}
             onDeleteSelected={onDeleteFiles}
+            shielded={shielded}
+            onLightboxOpenChange={handleFileLightboxOpenChange}
             initialSelection={fileSelectionRef.current}
             onSelectionChange={handleFileSelectionChange}
             restoreScrollTop={scrollTops.current.files}
