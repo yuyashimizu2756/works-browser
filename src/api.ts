@@ -1,4 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { MediaProbe } from './lib/mediaCodec'
+
+export type { MediaProbe }
 
 /** Rust 側 `db::Root` と対応。 */
 export type Root = {
@@ -93,6 +96,25 @@ export type FilePosition = {
   position_ms: number
   duration_ms: number | null
   updated_at: number
+}
+
+/** #82: `convert_to_h264` の戻り値。 */
+export type ConvertedMedia = {
+  /** 変換後のフルパス（表示用）。 */
+  path: string
+  /** 変換後のファイル名（例 `clip.h264.mp4`）。 */
+  name: string
+  bytes: number
+  elapsed_ms: number
+  /** 既定のプレイヤーで開けたか（開けなくても変換は成功）。 */
+  opened: boolean
+}
+
+/** #82: `convert://progress` イベント。 */
+export type ConvertProgress = {
+  file_id: number
+  /** 0–100。尺が読めないときは 0 のまま。 */
+  percent: number
 }
 
 /** #60: ファイルから抽出した生成情報。 */
@@ -798,6 +820,11 @@ export const api = {
   /** #8: ffmpeg を確認する。`path` 省略で自動検出。 */
   ffmpegProbe: (path?: string | null) =>
     invoke<FfmpegProbe>('ffmpeg_probe', { path: path ?? null }),
+  /** #82: 再生できない動画のコンテナ・コーデックを調べる（ライトボックスの error 時）。 */
+  probeMedia: (fileId: number) => invoke<MediaProbe>('probe_media', { fileId }),
+  /** #82: 元ファイルを残したまま H.264 の別ファイルを作り、既定のプレイヤーで開く。 */
+  convertToH264: (fileId: number) =>
+    invoke<ConvertedMedia>('convert_to_h264', { fileId }),
   /** #8: ルートの深さ・有効 / 無効を更新する。 */
   updateRoot: (rootId: number, patch: { depth?: number; enabled?: boolean }) =>
     invoke<Root>('update_root', {

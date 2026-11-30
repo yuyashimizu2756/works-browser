@@ -24,14 +24,20 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from 'cn'
+import { listen } from '@tauri-apps/api/event'
 import { Button } from '@/components/ui/button'
 import { api } from '../api'
-import type { FileSummary, WorkMark } from '../api'
+import type { ConvertProgress, FileSummary, MediaProbe, WorkMark } from '../api'
 import type { GenerationMeta } from '../api'
 import { reinitializeAudioOutput } from '../lib/audioOutput'
 import { formatBytes, formatDuration, formatFileDate, describeError } from '../lib/format'
 import { favoriteToastMessage, favoriteFolderName } from '../lib/favorite'
 import { hasSeekableRange, mediaFailureInfo } from '../lib/mediaFailure'
+import {
+  canConvertToH264,
+  convertProgressText,
+  playbackReason,
+} from '../lib/mediaCodec'
 import { copyFilePath } from '../lib/pathCopy'
 import {
   createPlaybackDiagnostic,
@@ -195,6 +201,14 @@ export function Lightbox({
   const [imageFailed, setImageFailed] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [videoError, setVideoError] = useState(false)
+  /** #82: 再生できない理由（コーデック）。media error のときだけ調べる。 */
+  const [mediaProbe, setMediaProbe] = useState<MediaProbe | null>(null)
+  const [probeLoading, setProbeLoading] = useState(false)
+  /** #82: 「H.264 に変換して開く」の進行・失敗理由・保存したファイル名。 */
+  const [converting, setConverting] = useState(false)
+  const [convertPercent, setConvertPercent] = useState(0)
+  const [convertError, setConvertError] = useState<string | null>(null)
+  const [convertedName, setConvertedName] = useState<string | null>(null)
   /** #26: 自動再生の再試行も失敗したので、中央に再生ボタンを出す。 */
   const [playBlocked, setPlayBlocked] = useState(false)
   /**
@@ -252,6 +266,11 @@ export function Lightbox({
   const noticeSeq = useRef(0)
   /** #54: 実体なしの確認はファイルごとに 1 回だけ（fallback 画像の error で重複しない）。 */
   const missingChecked = useRef(new Set<number>())
+  /** #82: コーデック判定もファイルごとに 1 回だけ。遅れて届いた結果は捨てる。 */
+  const probedFiles = useRef(new Set<number>())
+  const probeGenerationRef = useRef(0)
+  const convertGenerationRef = useRef(0)
+  const activeFileIdRef = useRef<number | null>(null)
 
   /**
    * #10: `<video>` に適用する値の「現在値」。`onLoadedMetadata` は React の
@@ -341,6 +360,7 @@ export function Lightbox({
 
   const fileKind = file?.kind
   const fileId = file?.id ?? null
+  activeFileIdRef.current = fileId
   const direct = file ? mediaSrc(file.id) : null
   /** #51 / #57: 表示中ファイルが変わったら、保存済みの★とフォルダへ合わせる。 */
   useEffect(() => {
@@ -437,6 +457,102 @@ export function Lightbox({
     [bench, pushNotice],
   )
 
+  /**
+   * #82: media error の原因を調べる。ffmpeg が無い / 解析できないときは
+   * `mediaProbe = null` のまま（案内は「コーデック: 不明」になる）。
+   */
+  const probeCodec = useCallback(
+    (id: number) => {
+      if (bench || probedFiles.current.has(id)) return
+      probedFiles.current.add(id)
+      const probe = api.probeMedia
+      if (typeof probe !== 'function') return
+      probeGenerationRef.current += 1
+      const generation = probeGenerationRef.current
+      setProbeLoading(true)
+      setMediaProbe(null)
+      void probe(id)
+        .then((value) => {
+          if (generation === probeGenerationRef.current) setMediaProbe(value)
+        })
+        .catch(() => {
+          if (generation === probeGenerationRef.current) setMediaProbe(null)
+        })
+        .finally(() => {
+          if (generation === probeGenerationRef.current) setProbeLoading(false)
+        })
+    },
+    [bench],
+  )
+
+  /** #82: 変換中の進捗（`convert://progress`）。jsdom など購読できない環境では無視する。 */
+  useEffect(() => {
+    if (!converting || bench) return
+    let alive = true
+    let unlisten: (() => void) | null = null
+    try {
+      void listen<ConvertProgress>('convert://progress', (event) => {
+        if (!alive) return
+        if (event.payload.file_id !== activeFileIdRef.current) return
+        setConvertPercent(event.payload.percent)
+      })
+        .then((off) => {
+          if (alive) unlisten = off
+          else off()
+        })
+        .catch(() => undefined)
+    } catch {
+      // Tauri 外（テスト / ブラウザ）ではイベントを購読できない。スピナーのまま
+    }
+    return () => {
+      alive = false
+      unlisten?.()
+    }
+  }, [bench, converting, fileId])
+
+  /**
+   * #82: 元ファイルを残したまま H.264 の別ファイルを作り、既定のプレイヤーで開く。
+   * 失敗したら理由をライトボックス内に残す。
+   */
+  const convertAndOpen = useCallback(() => {
+    const target = file
+    if (!target) return
+    if (bench) {
+      pushNotice('ベンチモードでは変換できません', 'error')
+      return
+    }
+    const convert = api.convertToH264
+    if (typeof convert !== 'function') {
+      pushNotice('この環境では変換できません', 'error')
+      return
+    }
+    convertGenerationRef.current += 1
+    const generation = convertGenerationRef.current
+    setConverting(true)
+    setConvertPercent(0)
+    setConvertError(null)
+    setConvertedName(null)
+    void convert(target.id)
+      .then((result) => {
+        if (generation !== convertGenerationRef.current) return
+        setConvertedName(result.name)
+        setConvertPercent(100)
+        pushNotice(
+          result.opened
+            ? `H.264 に変換して開きました（${result.name}）`
+            : `H.264 に変換しました（${result.name}）。開けなかったのでフォルダから再生してください`,
+        )
+      })
+      .catch((cause: unknown) => {
+        if (generation !== convertGenerationRef.current) return
+        setConvertError(describeError(cause))
+      })
+      .finally(() => {
+        if (generation !== convertGenerationRef.current) return
+        setConverting(false)
+      })
+  }, [bench, file, pushNotice])
+
   // 先頭の通知を一定時間で消す（次があれば続けて表示する）
   const currentNotice = notices[0] ?? null
   useEffect(() => {
@@ -511,6 +627,15 @@ export function Lightbox({
     setPan({ x: 0, y: 0 })
     setImageFailed(false)
     setVideoError(false)
+    // #82: 前のファイルのコーデック判定・変換結果を持ち越さない
+    probeGenerationRef.current += 1
+    convertGenerationRef.current += 1
+    setMediaProbe(null)
+    setProbeLoading(false)
+    setConverting(false)
+    setConvertPercent(0)
+    setConvertError(null)
+    setConvertedName(null)
     setPlayBlocked(false)
     setSeekable(true)
     seekableRef.current = true
@@ -1968,6 +2093,8 @@ export function Lightbox({
               // #26: 形式非対応など。サイズ・コーデック・エラーコードを残す。
               if (file) {
                 console.warn('[lightbox] 動画を読み込めませんでした', mediaFailureInfo(file, video))
+                // #82: HEVC など「なぜ再生できないか」を調べる
+                probeCodec(file.id)
               }
               // #32: メディアエラーも同じ診断バナー / ログに残す
               recordPlaybackFailure('media-error', video)
@@ -2068,16 +2195,60 @@ export function Lightbox({
               mp4（H.264 / AAC）または webm に変換すると再生できます。外部プレイヤーで
               開くこともできます。
             </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-1 text-white"
-              data-lightbox-open-external
-              onClick={openExternal}
+            {/* #82: 原因（HEVC など）をライトボックス内に残す */}
+            <p
+              data-lightbox-media-reason
+              className="m-0 max-w-[480px] rounded-md border border-white/15 bg-white/5 px-3 py-2 text-xs text-white/85"
             >
-              <FolderOpen data-icon="inline-start" />
-              外部プレイヤーで開く
-            </Button>
+              {probeLoading ? 'コーデックを調べています…' : playbackReason(mediaProbe)}
+            </p>
+            {convertError && (
+              <p
+                data-lightbox-convert-error
+                className="m-0 max-w-[480px] text-xs text-rose-300"
+              >
+                H.264 に変換できませんでした: {convertError}
+              </p>
+            )}
+            {convertedName && (
+              <p
+                data-lightbox-converted
+                className="m-0 max-w-[480px] text-xs text-emerald-300"
+              >
+                H.264 に変換しました: {convertedName}（元のファイルは残っています）
+              </p>
+            )}
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+              {canConvertToH264(mediaProbe) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-white"
+                  data-lightbox-convert-to-h264
+                  onClick={convertAndOpen}
+                  disabled={converting}
+                >
+                  {converting ? (
+                    <span className="size-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                  ) : (
+                    <Wand2 data-icon="inline-start" />
+                  )}
+                  {converting
+                    ? convertProgressText(convertPercent)
+                    : 'H.264 に変換して開く'}
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-white"
+                data-lightbox-open-external
+                onClick={openExternal}
+              >
+                <FolderOpen data-icon="inline-start" />
+                外部プレイヤーで開く
+              </Button>
+            </div>
           </div>
         )}
 

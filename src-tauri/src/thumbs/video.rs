@@ -225,7 +225,9 @@ pub fn probe_duration_ms(ffmpeg: &Path, input: &Path) -> Option<i64> {
 }
 
 /// `Duration: HH:MM:SS.cc` をミリ秒にする。
-fn parse_duration_ms(stderr: &str) -> Option<i64> {
+///
+/// #82: `probe_media` も同じ表記を読むため公開する。
+pub fn parse_duration_ms(stderr: &str) -> Option<i64> {
     for line in stderr.lines() {
         let Some(index) = line.find("Duration:") else {
             continue;

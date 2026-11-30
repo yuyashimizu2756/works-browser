@@ -27,6 +27,7 @@ use crate::index::watch::{
     self, WatchChanged, WatchPending, WatchRootStatus, WatchService, WatchSettings, WatchStatus,
 };
 use crate::index::IndexError;
+use crate::media_probe::{self, ConvertProgress, ConvertedMedia, MediaProbe};
 use crate::move_work::MoveUndoBatch;
 use crate::roots::{self, PathCheck, RootSuggestions};
 use crate::settings::{self, FfmpegProbe, Settings, SettingsPatch};
@@ -73,6 +74,8 @@ pub struct AppState {
     pub background_scheduled: AtomicBool,
     /// #45: いま走っているのがバックグラウンド生成か（設定 OFF のキャンセル用）。
     pub background_running: AtomicBool,
+    /// #82: H.264 への変換は 1 本だけ（同時に走ると ffmpeg もディスクも飽和する）。
+    pub converting: AtomicBool,
 }
 
 impl AppState {
@@ -96,6 +99,7 @@ impl AppState {
             thumb_in_flight: Arc::new(thumbs::InFlight::default()),
             background_scheduled: AtomicBool::new(false),
             background_running: AtomicBool::new(false),
+            converting: AtomicBool::new(false),
         }
     }
 }
@@ -1204,6 +1208,88 @@ pub fn clear_thumb_cache(state: State<'_, AppState>) -> Result<ClearThumbCacheRe
 #[tauri::command]
 pub fn ffmpeg_probe(_state: State<'_, AppState>, path: Option<String>) -> FfmpegProbe {
     settings::probe(path.as_deref())
+}
+
+/// #82: 再生できない動画のコンテナ・映像 / 音声コーデックを調べる。
+///
+/// ライトボックスの media error から呼ばれ、HEVC などの理由を案内する。
+/// ffmpeg が無い・解析できないときは `Err`（UI は「コーデック: 不明」を出す）。
+#[tauri::command]
+pub fn probe_media(state: State<'_, AppState>, file_id: i64) -> Result<MediaProbe, String> {
+    let conn = open(&state)?;
+    let path = db::file_absolute_path(&conn, file_id)
+        .map_err(|error| error_message(&error))?
+        .ok_or_else(|| format!("ファイル {file_id} が見つかりません"))?;
+    if !path.is_file() {
+        return Err("ファイルが見つかりません".to_string());
+    }
+    let app = config::load(&state.config_path);
+    let thumb_config = settings::effective_thumb_config(&conn, &app)?;
+    let ffmpeg = thumb_config.ffmpeg.ok_or_else(|| {
+        "ffmpeg が見つかりません（設定 → 同梱 sidecar → PATH → 既定の場所）".to_string()
+    })?;
+    media_probe::probe(&ffmpeg, &path)
+}
+
+/// #82: 元ファイルを残したまま、同じフォルダへ H.264（音声コピー）の
+/// `<name>.h264.mp4` を作り、既定のプレイヤーで開く。
+///
+/// 進捗は `convert://progress`（`{ file_id, percent }`）で流す。
+/// 変換中に別のファイルを変換しようとした場合はエラーを返す。
+#[tauri::command]
+pub async fn convert_to_h264(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_id: i64,
+) -> Result<ConvertedMedia, String> {
+    let conn = open(&state)?;
+    let path = db::file_absolute_path(&conn, file_id)
+        .map_err(|error| error_message(&error))?
+        .ok_or_else(|| format!("ファイル {file_id} が見つかりません"))?;
+    if !path.is_file() {
+        return Err("ファイルが見つかりません".to_string());
+    }
+    let app_config = config::load(&state.config_path);
+    let thumb_config = settings::effective_thumb_config(&conn, &app_config)?;
+    let ffmpeg = thumb_config.ffmpeg.ok_or_else(|| {
+        "ffmpeg が見つかりません（設定 → 同梱 sidecar → PATH → 既定の場所）".to_string()
+    })?;
+    drop(conn);
+
+    if state.converting.swap(true, Ordering::SeqCst) {
+        return Err("既に H.264 へ変換しています。終わるまでお待ちください".to_string());
+    }
+
+    let handle = app.clone();
+    let input = path.clone();
+    let job = tauri::async_runtime::spawn_blocking(move || {
+        media_probe::transcode(&ffmpeg, &input, &mut |percent| {
+            let _ = handle.emit("convert://progress", ConvertProgress { file_id, percent });
+        })
+    })
+    .await;
+
+    state.converting.store(false, Ordering::SeqCst);
+
+    let (output, elapsed_ms) = match job {
+        Ok(inner) => inner?,
+        Err(error) => return Err(format!("変換タスクが異常終了しました: {error}")),
+    };
+    let bytes = std::fs::metadata(&output)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    // 既定のプレイヤーで開く。開けなくても変換自体は成功として返す。
+    let opened = reveal::open(&output).is_ok();
+    Ok(ConvertedMedia {
+        path: db::display_path(&output),
+        name: output
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        bytes,
+        elapsed_ms,
+        opened,
+    })
 }
 
 /// ルートの深さ・有効 / 無効を更新する（#8）。
