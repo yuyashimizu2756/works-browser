@@ -38,6 +38,24 @@ export function formatShortDate(ms: number | null): string {
   return SHORT_DATE.format(new Date(ms))
 }
 
+/**
+ * ファイル一覧向けの日時（#80）。今年なら `11/29 14:30`、それ以外は
+ * `2025/11/29 14:30`。24 時間・分まで。`null` は `—`。
+ *
+ * 同じ日に作ったファイルの前後関係が分かるよう、ファイルの表示だけ
+ * 時刻まで出す。作品の表示は従来どおり `formatShortDate` を使う。
+ */
+export function formatFileDate(ms: number | null): string {
+  if (!ms) return '—'
+  const date = new Date(ms)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  if (date.getFullYear() === new Date().getFullYear()) {
+    return `${date.getMonth() + 1}/${date.getDate()} ${time}`
+  }
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${time}`
+}
+
 export function formatCount(value: number): string {
   return NUMBER.format(value)
 }

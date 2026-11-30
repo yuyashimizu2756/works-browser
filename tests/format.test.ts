@@ -5,6 +5,7 @@ import {
   formatCount,
   formatDate,
   formatDuration,
+  formatFileDate,
   formatShortDate,
 } from '../src/lib/format'
 
@@ -57,6 +58,31 @@ describe('日付と件数', () => {
 
   it('件数は桁区切りする', () => {
     expect(formatCount(12_345)).toBe('12,345')
+  })
+})
+
+describe('formatFileDate（#80）', () => {
+  it('null はダッシュ', () => {
+    expect(formatFileDate(null)).toBe('—')
+    expect(formatFileDate(0)).toBe('—')
+  })
+
+  it('今年は月日と時刻（24 時間・分まで）', () => {
+    const now = new Date()
+    const ms = new Date(now.getFullYear(), 10, 29, 14, 30).getTime()
+    expect(formatFileDate(ms)).toBe('11/29 14:30')
+  })
+
+  it('今年以外は年を付ける', () => {
+    const now = new Date()
+    const ms = new Date(now.getFullYear() - 1, 10, 29, 14, 30).getTime()
+    expect(formatFileDate(ms)).toBe(`${now.getFullYear() - 1}/11/29 14:30`)
+  })
+
+  it('午前 0 時は 00:00（12 時間表記にしない）', () => {
+    const now = new Date()
+    const ms = new Date(now.getFullYear(), 0, 5, 0, 5).getTime()
+    expect(formatFileDate(ms)).toBe('1/5 00:05')
   })
 })
 

@@ -29,7 +29,7 @@ import { api } from '../api'
 import type { FileSummary, WorkMark } from '../api'
 import type { GenerationMeta } from '../api'
 import { reinitializeAudioOutput } from '../lib/audioOutput'
-import { formatBytes, formatDuration, formatShortDate, describeError } from '../lib/format'
+import { formatBytes, formatDuration, formatFileDate, describeError } from '../lib/format'
 import { favoriteToastMessage, favoriteFolderName } from '../lib/favorite'
 import { hasSeekableRange, mediaFailureInfo } from '../lib/mediaFailure'
 import { copyFilePath } from '../lib/pathCopy'
@@ -1493,7 +1493,7 @@ export function Lightbox({
               <span aria-hidden="true">·</span>
               <span>{formatBytes(file.bytes)}</span>
               <span aria-hidden="true">·</span>
-              <span>{formatShortDate(file.mtime)}</span>
+              <span>{formatFileDate(file.mtime)}</span>
             </span>
           </span>
 
