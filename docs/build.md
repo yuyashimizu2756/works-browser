@@ -85,14 +85,14 @@ npm.cmd run tauri build
 `bundle.targets` は `["nsis", "msi"]`、`bundle.windows.nsis.installMode` は `currentUser`
 （管理者権限不要・ユーザー単位インストール）です。
 
-成果物（v0.2.24 の Release 公開アセット＝GitHub Actions の windows-latest でビルドした
+成果物（v0.2.25 の Release 公開アセット＝GitHub Actions の windows-latest でビルドした
 2026-11-30 の実測。ffmpeg 同梱、サイズは 1 MB = 1,048,576 B 換算）:
 
 | 種類 | パス | サイズ |
 |---|---|---|
 | portable exe | `src-tauri\target\release\works-browser.exe` | 15.58 MB（16,338,432 B） |
-| NSIS インストーラ | `src-tauri\target\release\bundle\nsis\works-browser_x.y.z_x64-setup.exe` | 32.55 MB（34,131,419 B） |
-| MSI | `src-tauri\target\release\bundle\msi\works-browser_x.y.z_x64_en-US.msi` | 44.45 MB（46,612,480 B） |
+| NSIS インストーラ | `src-tauri\target\release\bundle\nsis\works-browser_x.y.z_x64-setup.exe` | 32.54 MB（34,128,726 B） |
+| MSI | `src-tauri\target\release\bundle\msi\works-browser_x.y.z_x64_en-US.msi` | 44.46 MB（46,616,576 B） |
 
 バンドルには ffmpeg（展開後 105 MB、zip 圧縮で約 29 MB）が同梱されます。同梱しなければ
 インストーラは portable exe と同程度の数 MB になります。portable exe はこの PC での
@@ -106,7 +106,7 @@ npm.cmd run tauri build
 （`unwind`）のままです。
 
 変更前は v0.1.5、変更後は v0.1.6 の当時の Release 公開アセットの実測です（この 2 版は現在
-非公開で、公開中のリリースは v0.2.24 のみ。数値は #86 時点の記録として残しています）。
+非公開で、公開中のリリースは v0.2.25 のみ。数値は #86 時点の記録として残しています）。
 
 | 成果物 | 変更前（v0.1.5） | 変更後（v0.1.6） |
 |---|---:|---:|
