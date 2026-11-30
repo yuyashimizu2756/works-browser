@@ -46,7 +46,7 @@ import type { LibraryViewMode } from '../lib/viewMode'
 import type { ThumbnailScopeTarget } from '../lib/thumbnailScope'
 import { compareItemsFromFiles, compareItemsFromWorks } from './compareItems'
 import type { CompareItem } from './compareItems'
-import { focusAdjacentItem, focusedWorkId } from './listFocus'
+import { focusAdjacentItem, focusGridItem, focusedWorkId } from './listFocus'
 import { tagData } from './tagData'
 import { useLibraryShortcuts } from './useLibraryShortcuts'
 import { useListShortcuts } from './useListShortcuts'
@@ -586,6 +586,17 @@ export function LibraryView({
     [feed.loadMore, viewMode],
   )
 
+  /** #86: 矢印でグリッドのフォーカスを左右上下へ動かす（選択は変えない）。 */
+  const handleFocusGrid = useCallback(
+    (direction: 'left' | 'right' | 'up' | 'down') => {
+      focusGridItem({
+        selector: viewMode === 'files' ? '[data-file-id]' : '[data-work-id]',
+        direction,
+      })
+    },
+    [viewMode],
+  )
+
   /** Space: フォーカス中の動画を開いて再生する（詳細 → ライトボックスが自動再生）。 */
   const handleTogglePlay = useCallback(() => {
     const active = document.activeElement as HTMLElement | null
@@ -610,6 +621,8 @@ export function LibraryView({
 
   useListShortcuts({
     onFocusMove: handleFocusMove,
+    // ファイルモードは FilesView 側が矢印を持つ（両方で動かして二重移動にしない）
+    onFocusGrid: viewMode === 'files' ? undefined : handleFocusGrid,
     onRate: handleKeyboardRate,
     onTogglePlay: handleTogglePlay,
     onOpen: handleShortcutOpen,
@@ -1042,6 +1055,16 @@ export function LibraryView({
     }
   }, [feed.total, feed.loadAll, selectAllBusy, showToast])
 
+  /** #86: タイムラインは独自のフィードを持つので、全件を読み終えてから親の選択へ渡す。 */
+  const handleTimelineSelectAll = useCallback(
+    (all: WorkSummary[]) => {
+      setSelection(selectAllWorks(all))
+      anchorRef.current = all[0]?.id ?? null
+      showToast(`${formatCount(all.length)} 件を選択しました`)
+    },
+    [showToast],
+  )
+
   const handleDelete = useCallback(
     (permanent = false) => {
       if (selectedWorks.length === 0) return
@@ -1194,6 +1217,9 @@ export function LibraryView({
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
             onShowFavoriteFiles={showFavoriteFiles}
+            onSelectAll={handleTimelineSelectAll}
+            selectionBytes={selectedBytes}
+            onClearSelection={clearSelection}
             restoreScrollTop={scrollTops.current.timeline}
           />
         </Suspense>
@@ -1422,6 +1448,16 @@ export function LibraryView({
         />
 
         <div className="ml-auto flex flex-none items-center gap-3">
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => void handleSelectAll()}
+            disabled={selectAllBusy || feed.total === 0}
+            title="すべて選択（Ctrl+A）"
+            data-select-all
+          >
+            全選択
+          </Button>
           <FavoriteToggle active={false} onToggle={showFavoriteFiles} />
           <ToolbarCount total={feed.total} unit="作品" />
           <ThumbnailToggle

@@ -27,6 +27,8 @@ type Props = {
   /** いま入っているフォルダ（未分類なら null）。 */
   currentFolderId: number | null
   anchor: FavoriteFolderAnchor
+  /** パネルの見出し（既定は「保存先」）。移動先を選ぶときは「移動先」。 */
+  title?: string
   /** 選んだフォルダへ保存する。未分類は null。失敗したら throw（親がトースト）。 */
   onSelect: (folderId: number | null) => Promise<void>
   onClose: () => void
@@ -52,6 +54,7 @@ export function FavoriteFolderPopover({
   fileId,
   currentFolderId,
   anchor,
+  title = '保存先',
   onSelect,
   onClose,
   returnFocus,
@@ -138,6 +141,8 @@ export function FavoriteFolderPopover({
     }
   }
 
+  const ariaLabel = title === '保存先' ? 'お気に入りの保存先' : title
+
   return createPortal(
     <>
       {/*
@@ -162,7 +167,7 @@ export function FavoriteFolderPopover({
         ref={rootRef}
         id={panelId}
         role="dialog"
-        aria-label="お気に入りの保存先"
+        aria-label={ariaLabel}
         data-favorite-folder-panel
         data-favorite-folder-for={fileId}
         style={style}
@@ -170,7 +175,7 @@ export function FavoriteFolderPopover({
         onContextMenu={(event) => event.preventDefault()}
       >
       <p className="m-0 px-2 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.08em] text-[var(--text-secondary)] uppercase">
-        保存先
+        {title}
       </p>
       <div className="max-h-[220px] overflow-y-auto" role="listbox" aria-label="フォルダ">
         <button

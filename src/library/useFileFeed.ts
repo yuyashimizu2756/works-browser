@@ -184,6 +184,37 @@ export function useFileFeed(options: {
     setRetryToken((value) => value + 1)
   }, [])
 
+  /**
+   * #86: 現在の絞り込み条件に一致するファイルを全ページ分読み出す（Ctrl+A 用）。
+   * グリッドのページングとは独立して 1,000 件ずつ取得する。
+   */
+  const loadAll = useCallback(async (): Promise<FileSummary[]> => {
+    const filters = filtersRef.current
+    const collected: FileSummary[] = []
+    let offset = 0
+    // 暴走防止（1,000 件 × 100 回 = 10 万件まで）
+    for (let guard = 0; guard < 100; guard += 1) {
+      const page = await source({
+        limit: 1000,
+        offset,
+        sort: filters.sort,
+        dir: filters.dir,
+        search: filters.search || undefined,
+        kind: filters.kind === 'all' ? undefined : filters.kind,
+        rootId: filters.rootId ?? undefined,
+        workId: filters.workId ?? undefined,
+        favorite: filters.favorite || undefined,
+        favoriteFolderId: filters.favoriteFolderId ?? undefined,
+        favoriteUncategorized: filters.favoriteUncategorized || undefined,
+        metaQuery: filters.metaQuery || undefined,
+      })
+      collected.push(...page.files)
+      if (page.files.length === 0 || collected.length >= page.total) break
+      offset += page.files.length
+    }
+    return collected
+  }, [source])
+
   /** #51: 1 件の表示だけを差し替える（お気に入りの楽観更新を一覧と揃える）。 */
   const updateFile = useCallback((id: number, patch: Partial<FileSummary>) => {
     const next = filesRef.current.map((file) =>
@@ -215,6 +246,7 @@ export function useFileFeed(options: {
     isSearching: search !== debouncedSearch || (status === 'loading' && files.length === 0),
     hasMore: files.length < total,
     loadMore,
+    loadAll,
     retry,
     updateFile,
     removeFile,

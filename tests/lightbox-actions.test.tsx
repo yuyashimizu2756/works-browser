@@ -343,3 +343,41 @@ describe('#12 解除時の音声再初期化', () => {
     )
   })
 })
+
+describe('#86 矢印の長押し', () => {
+  it('画像は → を押しっぱなしにすると 300ms → 80ms で連続移動する', () => {
+    vi.useFakeTimers()
+    const files = [makeFile({ id: 1 }), makeFile({ id: 2 }), makeFile({ id: 3 })]
+    const { onIndexChange } = renderLightbox({ files })
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(onIndexChange).toHaveBeenCalledTimes(1)
+    expect(onIndexChange).toHaveBeenLastCalledWith(1)
+
+    vi.advanceTimersByTime(299)
+    expect(onIndexChange).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    expect(onIndexChange).toHaveBeenCalledTimes(2)
+
+    vi.advanceTimersByTime(79)
+    expect(onIndexChange).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(1)
+    expect(onIndexChange).toHaveBeenCalledTimes(3)
+
+    fireEvent.keyUp(window, { key: 'ArrowRight' })
+    vi.advanceTimersByTime(500)
+    expect(onIndexChange).toHaveBeenCalledTimes(3)
+  })
+
+  it('単発の押下は 1 回だけで、長押し判定で二重に動かない', () => {
+    vi.useFakeTimers()
+    const files = [makeFile({ id: 1 }), makeFile({ id: 2 })]
+    const { onIndexChange } = renderLightbox({ files })
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    fireEvent.keyUp(window, { key: 'ArrowRight' })
+    vi.advanceTimersByTime(1000)
+
+    expect(onIndexChange).toHaveBeenCalledTimes(1)
+  })
+})

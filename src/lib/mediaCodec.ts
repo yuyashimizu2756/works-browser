@@ -72,22 +72,21 @@ export function playbackReason(probe: MediaProbe | null | undefined): string {
     return 'この動画を再生できません（コーデック: 不明）。'
   }
   if (isHevc(codec)) {
-    return 'この動画は HEVC（H.265）のため再生できません。H.264 に変換すると見られます。'
+    return 'この動画は HEVC（H.265）のため再生できません。H.264 に変換すると見られる場合があります。'
   }
   const label = codecLabel(codec) ?? codec
   return `この動画を再生できません（コーデック: ${label}）。`
 }
 
 /**
- * 「H.264 に変換して開く」を出すか。
+ * 「H.264 に変換して開く」を出すか（#86）。
  *
- * 既に H.264 なら変換しても解決しないので出さない。コーデックが分からない
- * ときは、コンテナ側の問題でも変換で直る可能性があるため出す。
+ * 再生に失敗したら**常に**出す。コーデックが H.264 でも、mkv / avi / wmv / flv
+ * などコンテナが原因で再生できないことがあり、MP4（H.264 + AAC）へ変換すれば
+ * 直る場合があるため。`probe` は将来の出し分け用に受け取るが、いまは使わない。
  */
-export function canConvertToH264(probe: MediaProbe | null | undefined): boolean {
-  const codec = probe?.video_codec ?? null
-  if (!codec) return true
-  return !isH264(codec)
+export function canConvertToH264(_probe?: MediaProbe | null): boolean {
+  return true
 }
 
 /** 変換中の表示（尺が読めなくて 0% のままならスピナーだけにする）。 */

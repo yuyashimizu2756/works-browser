@@ -6,7 +6,7 @@
  * - 共通: Alt+← で戻る（useMouseNavButtons）
  */
 import { fireEvent, render, renderHook, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkCard } from '../src/library/WorkCard'
 import { useListShortcuts } from '../src/library/useListShortcuts'
 import { useMouseNavButtons } from '../src/lib/useMouseNavButtons'
@@ -21,6 +21,10 @@ function dispatchKey(init: KeyboardEventInit) {
   window.dispatchEvent(event)
   return event
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('#100 キーボード操作', () => {
   it('一覧: カードの Enter で詳細を開く', () => {
@@ -76,5 +80,45 @@ describe('#100 キーボード操作', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
     expect(onBack).not.toHaveBeenCalled()
     input.remove()
+  })
+
+  it('矢印はグリッドのフォーカス移動になり、押しっぱなしで 300ms → 80ms 間隔に動く', () => {
+    vi.useFakeTimers()
+    const onFocusGrid = vi.fn()
+    renderHook(() => useListShortcuts({ onFocusGrid }))
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(onFocusGrid).toHaveBeenCalledTimes(1)
+    expect(onFocusGrid).toHaveBeenLastCalledWith('right')
+
+    // 最初の自動移動は 300ms 後
+    vi.advanceTimersByTime(299)
+    expect(onFocusGrid).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    expect(onFocusGrid).toHaveBeenCalledTimes(2)
+
+    // 以降は 80ms 間隔
+    vi.advanceTimersByTime(79)
+    expect(onFocusGrid).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(1)
+    expect(onFocusGrid).toHaveBeenCalledTimes(3)
+
+    // 離すと止まる
+    fireEvent.keyUp(window, { key: 'ArrowRight' })
+    vi.advanceTimersByTime(500)
+    expect(onFocusGrid).toHaveBeenCalledTimes(3)
+    vi.useRealTimers()
+  })
+
+  it('長押し（event.repeat）では OS リピートを二重に実行しない', () => {
+    const onFocusGrid = vi.fn()
+    renderHook(() => useListShortcuts({ onFocusGrid }))
+
+    fireEvent.keyDown(window, { key: 'ArrowDown' })
+    fireEvent.keyDown(window, { key: 'ArrowDown', repeat: true })
+    fireEvent.keyDown(window, { key: 'ArrowDown', repeat: true })
+
+    expect(onFocusGrid).toHaveBeenCalledTimes(1)
+    fireEvent.keyUp(window, { key: 'ArrowDown' })
   })
 })

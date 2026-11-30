@@ -148,7 +148,7 @@ describe('#82 再生できない理由', () => {
     )
     const reason = document.querySelector('[data-lightbox-media-reason]')
     expect(reason?.textContent).toContain(
-      'この動画は HEVC（H.265）のため再生できません。H.264 に変換すると見られます。',
+      'この動画は HEVC（H.265）のため再生できません。H.264 に変換すると見られる場合があります。',
     )
     // 既存のエラー表示も残る
     expect(screen.getByText('この形式は再生できません')).toBeInTheDocument()
@@ -219,6 +219,21 @@ describe('#82 再生できない理由', () => {
       ).toBeInTheDocument(),
     )
     expect(document.body.textContent).not.toContain('HEVC')
+  })
+
+  it('#86: H.264 でもコンテナ起因なら変換ボタンを出す', async () => {
+    vi.mocked(api.probeMedia).mockResolvedValueOnce({
+      ...hevcProbe,
+      video_codec: 'h264',
+    })
+    const { video } = renderVideo('clip.mkv')
+
+    fireEvent(video, new Event('error'))
+
+    expect(
+      await screen.findByRole('button', { name: 'H.264 に変換して開く' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/H\.264 に変換すると見られる場合があります/)).toBeInTheDocument()
   })
 })
 

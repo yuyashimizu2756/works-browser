@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import type { WorkSummary } from '../api'
-import { formatCount } from '../lib/format'
+import { formatBytes, formatCount } from '../lib/format'
+import { isEditableTarget } from '../lib/shortcuts'
 import { groupWorksByDay, timelineHeading } from '../lib/timeline'
 import type { TimelineSection } from '../lib/timeline'
 import { useDelayedVisible } from '../lib/useDelayedVisible'
@@ -62,6 +64,12 @@ type Props = {
   /** #96: ツールバー右端の表示切替。 */
   viewMode: LibraryViewMode
   onViewModeChange: (mode: LibraryViewMode) => void
+  /** #86: Ctrl+A の全選択（LibraryView の選択へ渡す）。 */
+  onSelectAll?: (works: WorkSummary[]) => void
+  /** #86: 選択中の合計サイズ表示。 */
+  selectionBytes?: number
+  /** #86: 選択解除。 */
+  onClearSelection?: () => void
   /** モードを切り替えて戻ったときのスクロール位置（#81）。 */
   restoreScrollTop?: number
 }
@@ -88,6 +96,9 @@ export function TimelineView({
   onShowFavoriteFiles,
   viewMode,
   onViewModeChange,
+  onSelectAll,
+  selectionBytes = 0,
+  onClearSelection,
   restoreScrollTop,
 }: Props) {
   // タイムラインは常に「更新日の新しい順」。作品モードの並び替え設定には影響されない。
@@ -184,6 +195,34 @@ export function TimelineView({
     if (lastRowIndex >= rows.flattened.length - 2) loadMore()
   }, [hasMore, lastRowIndex, loadMore, rows.flattened.length, status])
 
+  /** #86: Ctrl+A で絞り込み結果の全件を選択する（追加読み込み中は二重に走らせない）。 */
+  const [selectAllBusy, setSelectAllBusy] = useState(false)
+  const handleSelectAll = useCallback(async () => {
+    if (!onSelectAll || selectAllBusy || feed.total === 0) return
+    setSelectAllBusy(true)
+    try {
+      onSelectAll(await feed.loadAll())
+    } catch {
+      // 読み込みに失敗したときは選択を変えない（一覧側のエラー表示に任せる）
+    } finally {
+      setSelectAllBusy(false)
+    }
+  }, [feed.loadAll, feed.total, onSelectAll, selectAllBusy])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (isEditableTarget(event.target)) return
+      if (document.querySelector('[role="dialog"]')) return
+      if (!event.ctrlKey || event.altKey || event.metaKey) return
+      if (event.key.toLowerCase() !== 'a') return
+      event.preventDefault()
+      void handleSelectAll()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleSelectAll])
+
   useScrollRestore(scrollRef, restoreScrollTop)
 
   const handleScroll = useCallback(() => {
@@ -225,6 +264,33 @@ export function TimelineView({
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label="タイムライン">
+      {selectedIds.size > 0 && (
+        <div
+          className="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--line)] bg-[var(--surface)] px-4 py-2 lg:px-6"
+          role="region"
+          aria-label="選択中の作品"
+        >
+          <Badge
+            variant="secondary"
+            className="border border-[color-mix(in_srgb,var(--brand)_40%,transparent)] bg-[color-mix(in_srgb,var(--brand)_12%,transparent)] text-[var(--brand)] tabular-nums"
+          >
+            {formatCount(selectedIds.size)} 件選択
+          </Badge>
+          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+            {formatBytes(selectionBytes)}
+          </span>
+          {onClearSelection && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="ml-auto"
+              onClick={onClearSelection}
+            >
+              選択解除
+            </Button>
+          )}
+        </div>
+      )}
       <ToolbarShell label="タイムラインのツールバー">
         <p className="m-0 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
           <strong className="text-[13px] font-semibold text-[var(--text-primary)] tabular-nums">
@@ -240,6 +306,16 @@ export function TimelineView({
           )}
         </p>
         <div className="ml-auto flex flex-none items-center gap-3">
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => void handleSelectAll()}
+            disabled={!onSelectAll || selectAllBusy || feed.total === 0}
+            title="すべて選択（Ctrl+A）"
+            data-select-all
+          >
+            全選択
+          </Button>
           <FavoriteToggle active={false} onToggle={() => onShowFavoriteFiles?.()} />
           <ThumbnailToggle
             visible={thumbnailsVisible}

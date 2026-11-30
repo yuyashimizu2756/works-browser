@@ -2,7 +2,7 @@
  * #61: ファイルタイルのクリック判定。
  *
  * - 単クリックは開く（従来どおり）。4px 以上動いたら開かない
- * - ★の押し損ない・右クリック・ドラッグ後では開かない
+ * - ★の押し損ない・右クリックでは開かない
  * - 保存先ポップオーバーの背景クリックを背面のタイルへ通さない
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -54,7 +54,7 @@ beforeAll(() => {
 
 function renderGrid() {
   const onOpen = vi.fn()
-  const onFileDragStart = vi.fn()
+  const onFileContextMenu = vi.fn()
   render(
     <FileGrid
       files={[makeFile({ id: 1, name: 'a.png' }), makeFile({ id: 2, name: 'b.png' })]}
@@ -73,12 +73,12 @@ function renderGrid() {
       resetKey=""
       bench={false}
       empty={null}
-      onFileDragStart={onFileDragStart}
+      onFileContextMenu={onFileContextMenu}
     />,
   )
   const tile = document.querySelector<HTMLElement>('[data-file-id="1"]')!
   const star = document.querySelector<HTMLElement>('[data-file-favorite]')!
-  return { onOpen, onFileDragStart, tile, star }
+  return { onOpen, onFileContextMenu, tile, star }
 }
 
 beforeEach(() => {
@@ -130,24 +130,21 @@ describe('#61 タイルのクリック判定', () => {
     expect(onOpen).not.toHaveBeenCalled()
   })
 
-  it('右クリックでは開かない（既定メニューだけ止める）', () => {
-    const { onOpen, tile } = renderGrid()
+  it('右クリックでは開かず、メニュー用のコールバックを呼ぶ', () => {
+    const { onOpen, onFileContextMenu, tile } = renderGrid()
 
     const allowed = fireEvent.contextMenu(tile, { clientX: 40, clientY: 40 })
 
     expect(allowed).toBe(false)
     expect(onOpen).not.toHaveBeenCalled()
+    expect(onFileContextMenu).toHaveBeenCalledTimes(1)
+    expect(onFileContextMenu.mock.calls[0][0].id).toBe(1)
   })
 
-  it('ドラッグした後の click では開かない', () => {
-    const { onOpen, onFileDragStart, tile } = renderGrid()
-    const dataTransfer = { setData: vi.fn(), effectAllowed: 'none' }
-
-    fireEvent.dragStart(tile, { dataTransfer })
-    fireEvent.click(tile, { clientX: 40, clientY: 40, detail: 1 })
-
-    expect(onFileDragStart).toHaveBeenCalledTimes(1)
-    expect(onOpen).not.toHaveBeenCalled()
+  it('#86: タイルは HTML5 draggable ではない（掴んでも禁止カーソルを出さない）', () => {
+    const { tile } = renderGrid()
+    expect(tile.draggable).toBe(false)
+    expect(tile.hasAttribute('draggable')).toBe(false)
   })
 
   it('ダブルクリックでは開く', () => {

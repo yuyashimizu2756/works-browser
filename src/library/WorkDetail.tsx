@@ -26,11 +26,11 @@ import { favoriteToastMessage, favoriteFolderName } from '../lib/favorite'
 import { describeError, formatBytes, formatCount, formatShortDate } from '../lib/format'
 import { canCompare } from '../lib/compare'
 import { isEditableTarget, matchesShortcut } from '../lib/shortcuts'
-import { marqueeSelect, selectedBytes, selectWorks } from '../lib/selection'
+import { marqueeSelect, selectedBytes, selectAllWorks, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { compareItemsFromFiles } from './compareItems'
 import type { CompareItem } from './compareItems'
-import { focusAdjacentItem } from './listFocus'
+import { focusAdjacentItem, focusGridItem } from './listFocus'
 import { notifyMarkChanged, tagData } from './tagData'
 import { useListShortcuts } from './useListShortcuts'
 import type { DeleteIntent } from './DeleteFlow'
@@ -166,6 +166,7 @@ export function WorkDetail({
   }
   const [tileSize, setTileSize] = useState<FileTileSize>('medium')
   const [selection, setSelection] = useState<Map<number, FileSummary>>(() => new Map())
+  const [selectAllBusy, setSelectAllBusy] = useState(false)
   const [localLightboxIndex, setLocalLightboxIndex] = useState<number | null>(null)
   // #71: 選択したファイルの比較ビュー
   const [compareItems, setCompareItems] = useState<CompareItem[] | null>(null)
@@ -379,6 +380,38 @@ export function WorkDetail({
     [feed.files, selection],
   )
 
+  /** #86: Ctrl+A でこの作品のファイルを全件（未読み込み分も）選択する。 */
+  const handleSelectAll = useCallback(async () => {
+    if (selectAllBusy || feed.total === 0) return
+    setSelectAllBusy(true)
+    showToast('全件を読み込み中…')
+    try {
+      const all = await feed.loadAll()
+      setSelection(selectAllWorks(all))
+      anchorRef.current = all[0]?.id ?? null
+      showToast(`${formatCount(all.length)} 件を選択しました`)
+    } catch (cause) {
+      showToast(`全選択に失敗しました: ${describeError(cause)}`)
+    } finally {
+      setSelectAllBusy(false)
+    }
+  }, [feed.total, feed.loadAll, selectAllBusy, showToast])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (lightboxIndex !== null || compareItems !== null) return
+      if (document.querySelector('[role="dialog"]')) return
+      if (isEditableTarget(event.target)) return
+      if (!event.ctrlKey || event.altKey || event.metaKey) return
+      if (event.key.toLowerCase() !== 'a') return
+      event.preventDefault()
+      void handleSelectAll()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [compareItems, handleSelectAll, lightboxIndex])
+
   const handleMarqueeSelect = useCallback(
     (files: FileSummary[], additive: boolean) => {
       setSelection(marqueeSelect(selection, files, additive))
@@ -529,6 +562,9 @@ export function WorkDetail({
     // ライトボックス / 比較ビュー表示中は、そちらのキー操作を優先する
     enabled: lightboxIndex === null && !compareOpen,
     onFocusMove: handleFocusMove,
+    onFocusGrid: (direction) => {
+      focusGridItem({ selector: '[data-file-id]', direction })
+    },
     onRate: handleRate,
     onFavorite: handleFavorite,
     onTogglePlay: handleTogglePlay,
@@ -838,6 +874,16 @@ export function WorkDetail({
         )}
 
         <div className="ml-auto flex flex-none items-center gap-3 text-xs text-[var(--text-secondary)] tabular-nums">
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => void handleSelectAll()}
+            disabled={selectAllBusy || feed.total === 0}
+            title="すべて選択（Ctrl+A）"
+            data-select-all
+          >
+            全選択
+          </Button>
           {onShowFavoriteFiles && (
             <FavoriteToggle active={false} onToggle={onShowFavoriteFiles} />
           )}

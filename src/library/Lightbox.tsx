@@ -48,6 +48,7 @@ import {
 import type { PlaybackDiagnostic, PlaybackDiagnosticEvent } from '../lib/playbackDiagnostics'
 import { slideshowAction } from '../lib/lightbox'
 import { matchesShortcut } from '../lib/shortcuts'
+import { useHoldRepeat } from '../lib/useHoldRepeat'
 import { volumeAfterMuteToggle, volumeAfterSlider } from '../lib/volume'
 import { readPlaybackPreference, rememberPlayback } from '../settings/playback'
 import { canQueuePrompt, comfyActionFor } from './comfy'
@@ -1032,6 +1033,32 @@ export function Lightbox({
   const goPrev = useCallback(() => goTo(index - 1), [goTo, index])
   const goNext = useCallback(() => goTo(index + 1), [goTo, index])
 
+  // #86: 押しっぱなしの連続移動。タイマーからは ref 経由で最新の goNext / goPrev を
+  // 呼ぶ（index が変わっても古い closure で同じ位置へ戻らない）。
+  const goNextRef = useRef(goNext)
+  goNextRef.current = goNext
+  const goPrevRef = useRef(goPrev)
+  goPrevRef.current = goPrev
+  const {
+    start: startHoldNext,
+    stop: stopHoldNext,
+  } = useHoldRepeat()
+  const {
+    start: startHoldPrev,
+    stop: stopHoldPrev,
+  } = useHoldRepeat()
+
+  useEffect(() => {
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        stopHoldNext()
+        stopHoldPrev()
+      }
+    }
+    window.addEventListener('keyup', onKeyUp, true)
+    return () => window.removeEventListener('keyup', onKeyUp, true)
+  }, [stopHoldNext, stopHoldPrev])
+
   const togglePlay = useCallback(() => {
     const video = videoRef.current
     if (!video || bench) return
@@ -1459,14 +1486,33 @@ export function Lightbox({
         }
         if (event.key === 'ArrowRight') {
           event.preventDefault()
-          if (event.shiftKey) goNext()
-          else seekBy(SEEK_STEP)
+          if (event.shiftKey) {
+            // #86: Shift+→ の長押しで次のファイルへ連続移動（OS リピートは使わない）
+            if (!event.repeat) {
+              goNext()
+              stopHoldPrev()
+              startHoldNext(() => goNextRef.current())
+            }
+          } else {
+            stopHoldNext()
+            stopHoldPrev()
+            seekBy(SEEK_STEP)
+          }
           return
         }
         if (event.key === 'ArrowLeft') {
           event.preventDefault()
-          if (event.shiftKey) goPrev()
-          else seekBy(-SEEK_STEP)
+          if (event.shiftKey) {
+            if (!event.repeat) {
+              goPrev()
+              stopHoldNext()
+              startHoldPrev(() => goPrevRef.current())
+            }
+          } else {
+            stopHoldNext()
+            stopHoldPrev()
+            seekBy(-SEEK_STEP)
+          }
           return
         }
         if (matchesShortcut('detail-fullscreen', event)) {
@@ -1481,9 +1527,22 @@ export function Lightbox({
         return
       }
 
-      if (event.key === 'ArrowRight') goNext()
-      else if (event.key === 'ArrowLeft') goPrev()
-      else if (event.key === '0' || event.code === 'Numpad0') {
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        // #86: 画像は → の長押しで次へ連続移動（最初 300ms、以降 80ms）
+        if (!event.repeat) {
+          goNext()
+          stopHoldPrev()
+          startHoldNext(() => goNextRef.current())
+        }
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        if (!event.repeat) {
+          goPrev()
+          stopHoldNext()
+          startHoldPrev(() => goPrevRef.current())
+        }
+      } else if (event.key === '0' || event.code === 'Numpad0') {
         event.preventDefault()
         setZoom(1)
         setPan({ x: 0, y: 0 })
@@ -1504,6 +1563,8 @@ export function Lightbox({
     requestDelete,
     seekBy,
     shielded,
+    startHoldNext,
+    startHoldPrev,
     toggleFullscreen,
     togglePlay,
     toggleSlideshow,
@@ -2219,8 +2280,7 @@ export function Lightbox({
             <Film className="size-10 text-white/40" aria-hidden="true" />
             <p className="m-0 text-sm font-semibold">この形式は再生できません</p>
             <p className="m-0 max-w-[440px] text-xs text-white/60">
-              mp4（H.264 / AAC）または webm に変換すると再生できます。外部プレイヤーで
-              開くこともできます。
+              H.264 に変換すると見られる場合があります。外部プレイヤーで開くこともできます。
             </p>
             {/* #82 / #84: 原因（HEVC など）をライトボックス内に残す */}
             <p
