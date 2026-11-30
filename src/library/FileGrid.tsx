@@ -17,7 +17,7 @@ import { useDelayedVisible } from '../lib/useDelayedVisible'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { FileSummary } from '../api'
 import { api } from '../api'
-import { describeError, formatBytes, formatDuration, formatShortDate } from '../lib/format'
+import { describeError, formatBytes, formatDuration, formatFileDate } from '../lib/format'
 import { resolveFavoriteClick } from '../lib/favorite'
 import { thumbStateLabel, thumbStateTooltip } from '../lib/thumbState'
 import { installBenchHarness } from './bench'
@@ -709,7 +709,7 @@ function FileTile({
         <span className="truncate text-xs whitespace-nowrap text-[var(--text-secondary)] tabular-nums">
           {formatBytes(file.bytes)}
           <span aria-hidden="true"> · </span>
-          {formatShortDate(file.mtime)}
+          {formatFileDate(file.mtime)}
         </span>
         <span className="truncate text-xs whitespace-nowrap text-[var(--text-secondary)] tabular-nums">
           {secondMeta}

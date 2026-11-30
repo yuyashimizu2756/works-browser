@@ -7,7 +7,7 @@ import { rowsPerScreen, wantsNextPage } from '../lib/prefetch'
 import { useDelayedVisible } from '../lib/useDelayedVisible'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { FileSummary, WorkSummary } from '../api'
-import { formatBytes, formatCount, formatDuration, formatShortDate } from '../lib/format'
+import { formatBytes, formatCount, formatDuration, formatFileDate, formatShortDate } from '../lib/format'
 import { installBenchHarness } from './bench'
 import { rootAccentFor } from './accents'
 import type { WorkSelectModifiers } from './WorkCard'
@@ -397,7 +397,7 @@ export function CompactFilesList({
           <span>作品</span>
           <span className="text-right">長さ</span>
           <span className="text-right">サイズ</span>
-          <span className="text-right">更新日</span>
+          <span className="text-right">更新日時</span>
         </>
       }
       renderRow={(index) => {
@@ -502,7 +502,7 @@ export function CompactFilesList({
               {formatBytes(file.bytes)}
             </span>
             <span className="text-right text-xs text-muted-foreground tabular-nums">
-              {formatShortDate(file.mtime)}
+              {formatFileDate(file.mtime)}
             </span>
           </div>
         )
