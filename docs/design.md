@@ -517,3 +517,7 @@ Phase 1 で削った操作はありません。ヘッダーのテキストボタ
     （`&lightboxVideo=1`）で確認する
   - 片方だけ撮る: `npm run visual:check -- --size 1280x800`（`VISUAL_SIZE` でも可）
 - 1280×800 で折り返さないこと（ヘッダー 56px・ツールバー 48px 固定）
+
+## セキュリティ（#78: CSP と wbm の origin 許可）
+
+`tauri.conf.json` の CSP は `default-src 'self'` を基準にし、`script-src` は `'self'` のみ（`'unsafe-inline'` / `'unsafe-eval'` は入れない）、`style-src` だけは React の inline style と Radix のため `'unsafe-inline'` を許可する。`img-src` / `media-src` は `asset:` / `http://asset.localhost` / `wbm:` / `http://wbm.localhost` を通し、`connect-src` は IPC と ComfyUI（8188）・開発 HMR（1420）に限定する。`assetProtocol` の scope はサムネイルの `thumbs/**` 2 行だけにして `config.json` / `index.db` を asset 経由で読めなくし、`wbm` は `tauri.localhost` / `tauri://localhost`（開発は `localhost:1420` / `127.0.0.1:1420`）の `Origin` にだけ要求元をそのまま `Access-Control-Allow-Origin` で返す（`Origin` 無しの同一オリジンは許可、それ以外は 403、`*` は返さない）。CSP と assetProtocol の実際の表示はビルド後のアプリでしか確認できないため、マージ後の初回起動でサムネイル・動画・画像を確認し、壊れていれば revert する。

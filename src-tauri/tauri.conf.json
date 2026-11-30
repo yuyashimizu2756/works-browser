@@ -24,13 +24,12 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost thumb: http://thumb.localhost wbm: http://wbm.localhost; media-src 'self' asset: http://asset.localhost blob: wbm: http://wbm.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:8188 http://localhost:8188 ws://localhost:1420 ws://127.0.0.1:1420;",
       "assetProtocol": {
         "enable": true,
         "scope": [
           "$APPLOCALDATA/works-browser/thumbs/**",
-          "$LOCALAPPDATA/works-browser/thumbs/**",
-          "$APPLOCALDATA/works-browser/**"
+          "$LOCALAPPDATA/works-browser/thumbs/**"
         ]
       }
     }

@@ -28,6 +28,58 @@ pub const MAX_VIDEO_CHUNK: u64 = 8 * 1024 * 1024;
 /// 画像は `<img>` が Range を送らないことがあるので少し大きめに許す。
 pub const MAX_IMAGE_CHUNK: u64 = 32 * 1024 * 1024;
 
+/// `wbm` からの応答を許可する origin（アプリ自身と開発サーバ）。
+///
+/// Windows の本番は `http://tauri.localhost`（`useHttpsScheme` 時は https）、
+/// macOS / Linux は `tauri://localhost`。開発時は Vite の 1420 番。
+const ALLOWED_ORIGINS: &[&str] = &[
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+    "http://localhost:1420",
+    "http://127.0.0.1:1420",
+];
+
+/// `Origin` ヘッダの検証結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OriginCheck {
+    /// `Origin` が無い（同一オリジンの `<img>` / `<video>`）。
+    None,
+    /// 許可した origin。`Access-Control-Allow-Origin` にそのまま返す。
+    Allowed(String),
+    /// 許可外。403 を返し、本文は渡さない。
+    Denied,
+}
+
+/// `Origin` ヘッダを許可リストと突き合わせる。
+///
+/// `None`（ヘッダ無し）は同一オリジンとして許可する。`*` は返さない。
+pub fn check_origin(origin: Option<&str>) -> OriginCheck {
+    match origin {
+        None => OriginCheck::None,
+        Some(value) => {
+            let value = value.trim();
+            if ALLOWED_ORIGINS.contains(&value) {
+                OriginCheck::Allowed(value.to_string())
+            } else {
+                OriginCheck::Denied
+            }
+        }
+    }
+}
+
+/// 許可した origin のときだけ `Access-Control-Allow-Origin` を付ける。
+fn apply_origin(mut response: Response<Vec<u8>>, origin: &OriginCheck) -> Response<Vec<u8>> {
+    if let OriginCheck::Allowed(value) = origin {
+        if let Ok(value) = header::HeaderValue::from_str(value) {
+            response
+                .headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        }
+    }
+    response
+}
+
 /// `Range` ヘッダの解釈結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParsedRange {
@@ -125,22 +177,44 @@ pub fn file_id_from_path(path: &str) -> Option<i64> {
     segment.parse::<i64>().ok().filter(|id| *id > 0)
 }
 
-fn error_response(status: StatusCode, message: &str) -> Response<Vec<u8>> {
-    Response::builder()
+fn error_response(status: StatusCode, message: &str, origin: &OriginCheck) -> Response<Vec<u8>> {
+    let response = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(message.as_bytes().to_vec())
+        .unwrap_or_else(|_| Response::new(Vec::new()));
+    apply_origin(response, origin)
+}
+
+/// 許可外の origin への応答。CORS ヘッダは付けず、本文も返さない。
+fn forbidden_response() -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(b"origin is not allowed".to_vec())
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 /// 1 リクエストを処理して HTTP レスポンスを返す。
 ///
 /// DB から `files.id` → 絶対パスを引き、`Range` に応じてファイルの一部だけを読む。
-/// 失敗時は 400 / 404 / 416 / 500 を返す（UI は `<img>` / `<video>` の error で拾う）。
+/// 失敗時は 400 / 403 / 404 / 416 / 500 を返す（UI は `<img>` / `<video>` の error で拾う）。
 pub fn respond(db_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    // #78: `wbm` はアプリ自身と開発サーバだけに返す。`Origin` が無い要求
+    // （同一オリジンの `<img>` / `<video>`）は許可する。
+    let origin = match request.headers().get(header::ORIGIN) {
+        None => OriginCheck::None,
+        Some(value) => match value.to_str() {
+            Ok(value) => check_origin(Some(value)),
+            Err(_) => OriginCheck::Denied,
+        },
+    };
+    if origin == OriginCheck::Denied {
+        return forbidden_response();
+    }
+
     let Some(file_id) = file_id_from_path(request.uri().path()) else {
-        return error_response(StatusCode::BAD_REQUEST, "file id が不正です");
+        return error_response(StatusCode::BAD_REQUEST, "file id が不正です", &origin);
     };
 
     let conn = match db::open(db_path) {
@@ -149,6 +223,7 @@ pub fn respond(db_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> 
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("索引を開けません: {error}"),
+                &origin,
             )
         }
     };
@@ -158,27 +233,29 @@ pub fn respond(db_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> 
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("パスを取得できません: {error}"),
+                &origin,
             )
         }
     };
     let Some(path) = path else {
-        return error_response(StatusCode::NOT_FOUND, "ファイルが見つかりません");
+        return error_response(StatusCode::NOT_FOUND, "ファイルが見つかりません", &origin);
     };
     // #54: 索引に残っていても実体が無い（アプリ外でリネーム / 移動された）。
     // UI は 404 を `<img>` / `<video>` の error で拾い、索引から外す。
     if !path.is_file() {
-        return error_response(StatusCode::NOT_FOUND, "ファイルが見つかりません");
+        return error_response(StatusCode::NOT_FOUND, "ファイルが見つかりません", &origin);
     }
 
-    match serve_file(&path, request.headers().get(header::RANGE)) {
+    match serve_file(&path, request.headers().get(header::RANGE), &origin) {
         Ok(response) => response,
-        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, &origin),
     }
 }
 
 fn serve_file(
     path: &Path,
     range_header: Option<&tauri::http::HeaderValue>,
+    origin: &OriginCheck,
 ) -> Result<Response<Vec<u8>>, String> {
     let meta = std::fs::metadata(path).map_err(|error| format!("読み取れません: {error}"))?;
     if !meta.is_file() {
@@ -199,13 +276,13 @@ fn serve_file(
 
     let (status, start, end) = match parsed {
         ParsedRange::Unsatisfiable => {
-            return Ok(Response::builder()
+            let response = Response::builder()
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(header::CONTENT_RANGE, format!("bytes */{total}"))
                 .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(Vec::new())
-                .unwrap_or_else(|_| Response::new(Vec::new())));
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+            return Ok(apply_origin(response, origin));
         }
         ParsedRange::Partial { start, end } => {
             let end = end.min(start + chunk_limit - 1);
@@ -237,7 +314,6 @@ fn serve_file(
         .header(header::CONTENT_LENGTH, length.to_string())
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "private, max-age=0")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header("cross-origin-resource-policy", "cross-origin");
 
     let builder = if status == StatusCode::PARTIAL_CONTENT {
@@ -249,9 +325,10 @@ fn serve_file(
         builder
     };
 
-    builder
+    let response = builder
         .body(buffer)
-        .map_err(|error| format!("応答を作れません: {error}"))
+        .map_err(|error| format!("応答を作れません: {error}"))?;
+    Ok(apply_origin(response, origin))
 }
 
 #[cfg(test)]
@@ -324,6 +401,107 @@ mod tests {
         assert_eq!(file_id_from_path("/0"), None);
     }
 
+    #[test]
+    fn allows_only_the_app_and_dev_origins() {
+        for origin in ALLOWED_ORIGINS {
+            assert_eq!(
+                check_origin(Some(origin)),
+                OriginCheck::Allowed((*origin).to_string())
+            );
+        }
+        // Origin 無し（同一オリジン）は許可
+        assert_eq!(check_origin(None), OriginCheck::None);
+        for denied in [
+            "https://evil.example",
+            "http://localhost:3000",
+            "http://tauri.localhost.evil.example",
+            "http://127.0.0.1:1421",
+            "null",
+            "*",
+        ] {
+            assert_eq!(check_origin(Some(denied)), OriginCheck::Denied);
+        }
+    }
+
+    #[test]
+    fn echoes_allowed_origin_and_never_wildcards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        std::fs::write(&path, vec![1_u8; 8]).unwrap();
+        let origin = OriginCheck::Allowed("http://tauri.localhost".to_string());
+
+        let response = serve_file(&path, None, &origin).unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "http://tauri.localhost"
+        );
+
+        // 416 でも同じ origin を返す
+        let response = serve_file(&path, Some(&range("bytes=100-")), &origin).unwrap();
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "http://tauri.localhost"
+        );
+
+        // Origin 無しの応答には ACAO を付けない（`*` も付けない）
+        let response = serve_file(&path, None, &OriginCheck::None).unwrap();
+        assert!(response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+    }
+
+    #[test]
+    fn respond_rejects_disallowed_origin_before_touching_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("index.db");
+
+        let request = Request::builder()
+            .uri("/1")
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Vec::new())
+            .unwrap();
+        let response = respond(&db_path, &request);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+
+        // 許可 origin は通し、要求元をそのまま返す
+        let request = Request::builder()
+            .uri("/1")
+            .header(header::ORIGIN, "http://localhost:1420")
+            .body(Vec::new())
+            .unwrap();
+        let response = respond(&db_path, &request);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "http://localhost:1420"
+        );
+
+        // Origin 無し（同一オリジン）は許可
+        let request = Request::builder().uri("/1").body(Vec::new()).unwrap();
+        let response = respond(&db_path, &request);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+    }
+
     fn range(value: &'static str) -> tauri::http::HeaderValue {
         tauri::http::HeaderValue::from_static(value)
     }
@@ -334,7 +512,7 @@ mod tests {
         let path = dir.path().join("clip.mp4");
         std::fs::write(&path, vec![7_u8; 100]).unwrap();
 
-        let response = serve_file(&path, Some(&range("bytes=10-19"))).unwrap();
+        let response = serve_file(&path, Some(&range("bytes=10-19")), &OriginCheck::None).unwrap();
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(response.body().as_slice(), &[7_u8; 10]);
         assert_eq!(
@@ -361,12 +539,12 @@ mod tests {
         );
 
         // 末尾まで（suffix）
-        let response = serve_file(&path, Some(&range("bytes=-5"))).unwrap();
+        let response = serve_file(&path, Some(&range("bytes=-5")), &OriginCheck::None).unwrap();
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(response.body().len(), 5);
 
         // 範囲外は 416
-        let response = serve_file(&path, Some(&range("bytes=500-"))).unwrap();
+        let response = serve_file(&path, Some(&range("bytes=500-")), &OriginCheck::None).unwrap();
         assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(
             response
@@ -385,7 +563,7 @@ mod tests {
         let path = dir.path().join("photo.png");
         std::fs::write(&path, vec![1_u8; 32]).unwrap();
 
-        let response = serve_file(&path, None).unwrap();
+        let response = serve_file(&path, None, &OriginCheck::None).unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.body().len(), 32);
         assert_eq!(
@@ -401,7 +579,7 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MAX_VIDEO_CHUNK * 3).unwrap();
 
-        let response = serve_file(&path, None).unwrap();
+        let response = serve_file(&path, None, &OriginCheck::None).unwrap();
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(response.body().len() as u64, MAX_VIDEO_CHUNK);
         assert_eq!(
