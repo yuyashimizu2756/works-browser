@@ -108,6 +108,31 @@ fn error_message(error: &IndexError) -> String {
     error.to_string()
 }
 
+/// #84: H.264 変換の「変換中」フラグを必ず戻す RAII ガード。
+///
+/// `convert_to_h264` の future がウィンドウ再読み込みなどで drop されても
+/// `Drop` が走り、再起動するまで変換できない状態が残らない。
+struct ConvertingGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl<'a> ConvertingGuard<'a> {
+    /// 取得できたらガード、既に変換中なら `None`。
+    fn acquire(flag: &'a AtomicBool) -> Option<Self> {
+        if flag.swap(true, Ordering::SeqCst) {
+            None
+        } else {
+            Some(Self { flag })
+        }
+    }
+}
+
+impl Drop for ConvertingGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
 fn open(state: &State<'_, AppState>) -> Result<Connection, String> {
     db::open(&state.db_path).map_err(|error| error_message(&error))
 }
@@ -1213,8 +1238,11 @@ pub fn ffmpeg_probe(_state: State<'_, AppState>, path: Option<String>) -> Ffmpeg
 /// #82: 再生できない動画のコンテナ・映像 / 音声コーデックを調べる。
 ///
 /// ライトボックスの media error から呼ばれ、HEVC などの理由を案内する。
-/// ffmpeg が無い・解析できないときは `Err`（UI は「コーデック: 不明」を出す）。
-#[tauri::command]
+/// ffmpeg が無い・解析できないときは `Err`（UI は理由を出して再試行できる）。
+///
+/// #84: 同期コマンドのままだと ffmpeg の起動（0.1〜1 秒、ネットワーク
+/// ドライブでは数秒）で UI が固まるため、`async` にして別スレッドで実行する。
+#[tauri::command(async)]
 pub fn probe_media(state: State<'_, AppState>, file_id: i64) -> Result<MediaProbe, String> {
     let conn = open(&state)?;
     let path = db::file_absolute_path(&conn, file_id)
@@ -1236,6 +1264,8 @@ pub fn probe_media(state: State<'_, AppState>, file_id: i64) -> Result<MediaProb
 ///
 /// 進捗は `convert://progress`（`{ file_id, percent }`）で流す。
 /// 変換中に別のファイルを変換しようとした場合はエラーを返す。
+/// #84: 出力は一時ファイル→成功時 rename。既存の `<name>.h264.mp4` は
+/// 上書きせず、`<name>.h264-2.mp4` などの別名になる。
 #[tauri::command]
 pub async fn convert_to_h264(
     app: AppHandle,
@@ -1256,9 +1286,9 @@ pub async fn convert_to_h264(
     })?;
     drop(conn);
 
-    if state.converting.swap(true, Ordering::SeqCst) {
-        return Err("既に H.264 へ変換しています。終わるまでお待ちください".to_string());
-    }
+    // #84: 早期 return でも future の drop でも必ず false に戻す。
+    let _converting = ConvertingGuard::acquire(&state.converting)
+        .ok_or_else(|| "既に H.264 へ変換しています。終わるまでお待ちください".to_string())?;
 
     let handle = app.clone();
     let input = path.clone();
@@ -1268,8 +1298,6 @@ pub async fn convert_to_h264(
         })
     })
     .await;
-
-    state.converting.store(false, Ordering::SeqCst);
 
     let (output, elapsed_ms) = match job {
         Ok(inner) => inner?,
@@ -1497,5 +1525,29 @@ pub async fn undo_delete(
     match result {
         Ok(inner) => inner,
         Err(error) => Err(format!("Undo タスクが異常終了しました: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converting_guard_resets_the_flag_when_dropped() {
+        let flag = AtomicBool::new(false);
+        {
+            let _guard = ConvertingGuard::acquire(&flag).expect("first acquire");
+            assert!(flag.load(Ordering::SeqCst));
+        }
+        assert!(!flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn converting_guard_rejects_a_second_conversion() {
+        let flag = AtomicBool::new(false);
+        let guard = ConvertingGuard::acquire(&flag).expect("first acquire");
+        assert!(ConvertingGuard::acquire(&flag).is_none());
+        drop(guard);
+        assert!(ConvertingGuard::acquire(&flag).is_some());
     }
 }

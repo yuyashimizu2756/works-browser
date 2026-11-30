@@ -1,4 +1,4 @@
-﻿//! #82: 再生できない動画の理由（コーデック）と H.264 への変換。
+//! #82: 再生できない動画の理由（コーデック）と H.264 への変換。
 //!
 //! WebView2（Chromium）は HEVC を標準でデコードできないため、`<video>` の
 //! `error` だけでは「なぜ再生できないか」が分からない。ここでは同梱の
@@ -8,6 +8,10 @@
 //! 変換は `libx264`（音声はコピー）で行い、**元ファイルは変更せず**同じ
 //! フォルダへ `<name>.h264.mp4` を書き出す。変換中は `convert://progress`
 //! で 0–100 の進捗を流す。
+//!
+//! #84: 出力は一時ファイルに書いて成功時だけ rename する。既に
+//! `<name>.h264.mp4` がある場合は `<name>.h264-2.mp4` のように別名を使い、
+//! 既存の変換結果を上書きしない。
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -143,7 +147,7 @@ pub fn probe(ffmpeg: &Path, input: &Path) -> Result<MediaProbe, String> {
     Ok(probe)
 }
 
-/// 変換後のパス。元ファイルの拡張子を 1 つ落として `.h264.mp4` を付ける
+/// 変換後の基本パス。元ファイルの拡張子を 1 つ落として `.h264.mp4` を付ける
 /// （`clip.mp4` → `clip.h264.mp4`）。元ファイルと同じフォルダに作る。
 pub fn h264_output_path(input: &Path) -> PathBuf {
     let mut name = input
@@ -155,6 +159,90 @@ pub fn h264_output_path(input: &Path) -> PathBuf {
     }
     name.push(".h264.mp4");
     input.with_file_name(name)
+}
+
+/// #84: 既存ファイルを避けた変換先。`clip.h264.mp4` があれば
+/// `clip.h264-2.mp4`、それもあれば `clip.h264-3.mp4` … を返す。
+pub fn unique_h264_output_path(input: &Path) -> PathBuf {
+    let base = h264_output_path(input);
+    if !base.exists() {
+        return base;
+    }
+    let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = base
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "converted.h264".to_string());
+    let mut index = 2_u64;
+    loop {
+        let candidate = parent.join(format!("{stem}-{index}.mp4"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+/// #84: 変換中に ffmpeg が書く一時ファイル。出力と同じフォルダに置き、
+/// 成功時だけ [`std::fs::rename`] で最終名へ移す（別ボリューム間の移動を避ける）。
+fn temp_output_path(output: &Path) -> PathBuf {
+    let name = output
+        .file_name()
+        .map(|value| value.to_os_string())
+        .unwrap_or_else(|| OsString::from("converted.h264.mp4"));
+    let mut temp = OsString::from(".");
+    temp.push(name);
+    temp.push(format!(".{}.part", std::process::id()));
+    output.with_file_name(temp)
+}
+
+/// #84: ffmpeg の引数（`-hide_banner` / `-nostdin` を除く）。テストできるよう
+/// 純粋関数にしている。`output` は一時ファイルでも最終ファイルでもよい。
+pub fn ffmpeg_args(input: &Path, output: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-loglevel", "error", "-y", "-i"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.push(input.as_os_str().to_os_string());
+    for value in [
+        // 映像だけ H.264 へ。音声はコピー（要件どおり再エンコードしない）。
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "copy",
+        "-movflags",
+        "+faststart",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+    ] {
+        args.push(OsString::from(value));
+    }
+    args.push(output.as_os_str().to_os_string());
+    args
+}
+
+/// #84: `-progress` の 1 行から進捗（0–99%）を求める。尺が無いときは `None`。
+///
+/// ffmpeg は `out_time_us` と `out_time_ms` の両方を出すが、どちらも
+/// マイクロ秒として扱う（`out_time_ms` は名前と違いミリ秒ではない）。
+pub fn parse_progress_line(line: &str, total_us: Option<i64>) -> Option<u8> {
+    let value = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?;
+    let micros = value.trim().parse::<i64>().ok()?;
+    let total_us = total_us.filter(|total| *total > 0)?;
+    Some((micros.saturating_mul(100) / total_us).clamp(0, 99) as u8)
 }
 
 /// 実際の ffmpeg で H.264（音声コピー）へ変換する。
@@ -171,10 +259,12 @@ pub fn transcode_to_h264(
     })
 }
 
-/// 変換の段取り（出力先の決定・完了確認）と、実際の実行を分けたもの。
+/// 変換の段取り（出力先の決定・一時ファイル→rename・完了確認）と、実際の実行を
+/// 分けたもの。
 ///
 /// テストでは `run` に「出力先へファイルを書くだけの偽 ffmpeg」を渡し、
-/// 別ファイルができて元ファイルが変わらないことを確認する。
+/// 別ファイルができて元ファイルが変わらないことを確認する。`run` が受け取る
+/// パスは一時ファイルで、成功したときだけ最終名へ rename される（#84）。
 pub fn transcode_to_h264_with<F>(
     input: &Path,
     on_progress: &mut dyn FnMut(u8),
@@ -186,22 +276,40 @@ where
     if !input.is_file() {
         return Err("元の動画が見つかりません".to_string());
     }
-    let output = h264_output_path(input);
+    let output = unique_h264_output_path(input);
     if output == input {
         return Err("変換先が元ファイルと同じになります".to_string());
     }
+    let temp = temp_output_path(&output);
+    // 前回の異常終了で残った同じ名前の一時ファイルを消す（最終ファイルには触れない）。
+    let _ = std::fs::remove_file(&temp);
 
-    run(&output, on_progress)?;
+    if let Err(error) = run(&temp, on_progress) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
 
-    let meta = std::fs::metadata(&output).map_err(|error| {
-        format!(
-            "変換後のファイルを確認できません（{}）: {error}",
-            output.display()
-        )
-    })?;
+    let meta = match std::fs::metadata(&temp) {
+        Ok(meta) => meta,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!(
+                "変換後のファイルを確認できません（{}）: {error}",
+                temp.display()
+            ));
+        }
+    };
     if !meta.is_file() || meta.len() == 0 {
-        let _ = std::fs::remove_file(&output);
+        let _ = std::fs::remove_file(&temp);
         return Err("変換後のファイルが空でした".to_string());
+    }
+    // 成功時だけ最終名へ移す。既存ファイルは rename の前に避けているので消さない。
+    if let Err(error) = std::fs::rename(&temp, &output) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!(
+            "変換後のファイルを保存できません（{}）: {error}",
+            output.display()
+        ));
     }
     on_progress(100);
     Ok(output)
@@ -216,17 +324,7 @@ fn run_ffmpeg(
 ) -> Result<(), String> {
     let mut command = ffmpeg_command(ffmpeg);
     command
-        .args(["-loglevel", "error", "-y"])
-        .arg("-i")
-        .arg(input)
-        // 映像だけ H.264 へ。音声はコピー（要件どおり再エンコードしない）。
-        .args(["-map", "0:v:0", "-map", "0:a:0?"])
-        .args([
-            "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-        ])
-        .args(["-c:a", "copy", "-movflags", "+faststart"])
-        .args(["-progress", "pipe:1", "-nostats"])
-        .arg(output)
+        .args(ffmpeg_args(input, output))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -246,17 +344,7 @@ fn run_ffmpeg(
     if let Some(stdout) = child.stdout.take() {
         let total_us = duration_ms.filter(|ms| *ms > 0).map(|ms| ms * 1000);
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let value = line
-                .strip_prefix("out_time_us=")
-                .or_else(|| line.strip_prefix("out_time_ms="));
-            let Some(value) = value else {
-                continue;
-            };
-            let Ok(micros) = value.trim().parse::<i64>() else {
-                continue;
-            };
-            if let Some(total_us) = total_us {
-                let percent = (micros.saturating_mul(100) / total_us).clamp(0, 99) as u8;
+            if let Some(percent) = parse_progress_line(&line, total_us) {
                 on_progress(percent);
             }
         }
@@ -383,6 +471,99 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
     }
 
     #[test]
+    fn unique_output_path_avoids_overwriting_existing_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("clip.mp4");
+        std::fs::write(&input, b"source").unwrap();
+
+        assert_eq!(
+            unique_h264_output_path(&input),
+            dir.path().join("clip.h264.mp4")
+        );
+
+        std::fs::write(dir.path().join("clip.h264.mp4"), b"first").unwrap();
+        assert_eq!(
+            unique_h264_output_path(&input),
+            dir.path().join("clip.h264-2.mp4")
+        );
+
+        std::fs::write(dir.path().join("clip.h264-2.mp4"), b"second").unwrap();
+        assert_eq!(
+            unique_h264_output_path(&input),
+            dir.path().join("clip.h264-3.mp4")
+        );
+    }
+
+    #[test]
+    fn builds_ffmpeg_arguments_for_h264_with_audio_copy() {
+        let input = Path::new("C:\\work\\clip.mp4");
+        let output = Path::new("C:\\work\\.clip.h264.mp4.123.part");
+        let args: Vec<String> = ffmpeg_args(input, output)
+            .into_iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(
+            args,
+            vec![
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                "C:\\work\\clip.mp4",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "copy",
+                "-movflags",
+                "+faststart",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "C:\\work\\.clip.h264.mp4.123.part",
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_out_time_progress_in_microseconds() {
+        assert_eq!(
+            parse_progress_line("out_time_us=500000", Some(1_000_000)),
+            Some(50)
+        );
+        // `out_time_ms` も ffmpeg ではマイクロ秒
+        assert_eq!(
+            parse_progress_line("out_time_ms=250000", Some(1_000_000)),
+            Some(25)
+        );
+        // 尺を超えても 100% にはしない（完了は変換後の確認で出す）
+        assert_eq!(
+            parse_progress_line("out_time_us=2000000", Some(1_000_000)),
+            Some(99)
+        );
+        assert_eq!(parse_progress_line("out_time_us=500000", None), None);
+        assert_eq!(parse_progress_line("out_time_us=500000", Some(0)), None);
+        assert_eq!(
+            parse_progress_line("out_time_us=abc", Some(1_000_000)),
+            None
+        );
+        assert_eq!(
+            parse_progress_line("progress=continue", Some(1_000_000)),
+            None
+        );
+    }
+
+    #[test]
     fn conversion_writes_another_file_and_keeps_the_source() {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("clip.mp4");
@@ -406,6 +587,63 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
         assert_eq!(std::fs::read(&output).unwrap(), b"converted bytes");
         assert_eq!(std::fs::read(&input).unwrap(), original);
         assert_eq!(progress, vec![50, 100]);
+    }
+
+    #[test]
+    fn conversion_keeps_an_existing_result_and_uses_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("clip.mp4");
+        std::fs::write(&input, b"source bytes").unwrap();
+        let existing = dir.path().join("clip.h264.mp4");
+        std::fs::write(&existing, b"previous result").unwrap();
+
+        let mut progress = Vec::new();
+        let output = transcode_to_h264_with(
+            &input,
+            &mut |percent| progress.push(percent),
+            |output, on_progress| {
+                std::fs::write(output, b"second result").unwrap();
+                on_progress(40);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(output, dir.path().join("clip.h264-2.mp4"));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"previous result");
+        assert_eq!(std::fs::read(&output).unwrap(), b"second result");
+        assert_eq!(std::fs::read(&input).unwrap(), b"source bytes");
+        assert_eq!(progress, vec![40, 100]);
+        // 一時ファイルは残さない
+        assert!(std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".part")));
+    }
+
+    #[test]
+    fn failed_conversion_keeps_the_existing_result_and_removes_the_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("clip.mp4");
+        std::fs::write(&input, b"source").unwrap();
+        let existing = dir.path().join("clip.h264.mp4");
+        std::fs::write(&existing, b"previous result").unwrap();
+
+        let error = transcode_to_h264_with(&input, &mut |_| {}, |output, _| {
+            // 途中まで書いてから失敗する（既存の clip.h264.mp4 には触れない）
+            std::fs::write(output, b"partial").unwrap();
+            Err("ffmpeg が止まりました".to_string())
+        })
+        .unwrap_err();
+
+        assert!(error.contains("止まりました"));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"previous result");
+        assert_eq!(std::fs::read(&input).unwrap(), b"source");
+        assert!(!dir.path().join("clip.h264-2.mp4").exists());
+        assert!(std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".part")));
     }
 
     #[test]

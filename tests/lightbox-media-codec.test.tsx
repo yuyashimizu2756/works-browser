@@ -1,11 +1,14 @@
 /**
  * #82: ライトボックスの media error でコーデックを調べ、案内と
  * 「H.264 に変換して開く」を出す。
+ * #84: 判定キャッシュ（行き来しても維持）・probe 失敗からの再試行・
+ * 変換中のファイル切替。
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Lightbox } from '../src/library/Lightbox'
+import type { FileSummary } from '../src/api'
 import { makeFile } from './fixtures'
 
 const events = vi.hoisted(() => ({
@@ -35,6 +38,13 @@ const hevcProbe = {
   duration_ms: 88_860,
 }
 
+const vp9Probe = {
+  container: 'matroska,webm',
+  video_codec: 'vp9',
+  audio_codec: 'opus',
+  duration_ms: 12_000,
+}
+
 vi.mock('../src/api', () => ({
   api: {
     getFilePosition: vi.fn(async () => null),
@@ -56,17 +66,18 @@ vi.mock('../src/api', () => ({
 
 import { api } from '../src/api'
 
-function renderVideo(name = 'clip.mp4') {
-  const file = makeFile({
-    id: 7,
-    kind: 'video',
-    name,
-    duration_ms: 88_860,
-  })
-  const view = render(
+function videoFiles(): FileSummary[] {
+  return [
+    makeFile({ id: 7, kind: 'video', name: 'clip.mp4', duration_ms: 88_860 }),
+    makeFile({ id: 8, kind: 'video', name: 'clip2.mp4', duration_ms: 12_000 }),
+  ]
+}
+
+function renderLightbox(files: FileSummary[], index = 0) {
+  return render(
     createElement(Lightbox, {
-      files: [file],
-      index: 0,
+      files,
+      index,
       hasMore: false,
       loadingMore: false,
       onRequestMore: () => undefined,
@@ -75,21 +86,51 @@ function renderVideo(name = 'clip.mp4') {
       bench: false,
     }),
   )
-  const video = view.container.querySelector(
+}
+
+function getVideo(container: HTMLElement): HTMLVideoElement {
+  return container.querySelector(
     'video:not([data-scrub-preview-video])',
   ) as HTMLVideoElement
-  Object.defineProperty(video, 'duration', { configurable: true, value: 88.86 })
+}
+
+function failVideo(video: HTMLVideoElement, duration = 88.86) {
+  Object.defineProperty(video, 'duration', { configurable: true, value: duration })
   Object.defineProperty(video, 'error', {
     configurable: true,
     value: { code: 4, message: 'MEDIA_ELEMENT_ERROR: Format error' } as MediaError,
   })
+  fireEvent(video, new Event('error'))
+}
+
+function renderVideo(name = 'clip.mp4') {
+  const file = makeFile({
+    id: 7,
+    kind: 'video',
+    name,
+    duration_ms: 88_860,
+  })
+  const view = renderLightbox([file])
+  const video = getVideo(view.container)
+  failVideo(video)
   return { ...view, file, video }
 }
 
 beforeEach(() => {
+  events.handler = null
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.mocked(api.probeMedia).mockReset()
+  vi.mocked(api.probeMedia).mockResolvedValue(hevcProbe)
+  vi.mocked(api.convertToH264).mockReset()
+  vi.mocked(api.convertToH264).mockResolvedValue({
+    path: 'D:\\Works\\root-1\\work-1\\clip.h264.mp4',
+    name: 'clip.h264.mp4',
+    bytes: 1024,
+    elapsed_ms: 500,
+    opened: true,
+  })
 })
 
 afterEach(() => {
@@ -114,17 +155,53 @@ describe('#82 再生できない理由', () => {
     expect(api.probeMedia).toHaveBeenCalledWith(7)
   })
 
-  it('判定できないときは「コーデック: 不明」を出す', async () => {
+  it('probe に失敗したら理由を出し、再試行できる', async () => {
     vi.mocked(api.probeMedia).mockRejectedValueOnce(new Error('ffmpeg がない'))
     const { video } = renderVideo()
 
     fireEvent(video, new Event('error'))
 
     await waitFor(() =>
-      expect(
-        screen.getByText('この動画を再生できません（コーデック: 不明）。'),
-      ).toBeInTheDocument(),
+      expect(document.querySelector('[data-lightbox-media-reason]')?.textContent).toContain(
+        'ffmpeg がない',
+      ),
     )
+    // 「不明」に潰さず、失敗した事実と理由を出す（#84 P5）
+    expect(document.querySelector('[data-lightbox-media-reason]')?.textContent).not.toContain(
+      'コーデック: 不明',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'コーデックを再判定' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/HEVC（H\.265）のため再生できません/)).toBeInTheDocument(),
+    )
+    expect(api.probeMedia).toHaveBeenCalledTimes(2)
+  })
+
+  it('probe 中は変換ボタンを無効にする', async () => {
+    let resolve: (value: typeof hevcProbe) => void = () => undefined
+    vi.mocked(api.probeMedia).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done
+        }),
+    )
+    const { video } = renderVideo()
+
+    fireEvent(video, new Event('error'))
+
+    const button = await screen.findByRole('button', {
+      name: 'H.264 に変換して開く',
+    })
+    expect(button).toBeDisabled()
+    expect(screen.getByText('コーデックを調べています…')).toBeInTheDocument()
+
+    await act(async () => {
+      resolve(hevcProbe)
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(button).not.toBeDisabled())
   })
 
   it('H.264 では HEVC の案内を出さない', async () => {
@@ -142,6 +219,63 @@ describe('#82 再生できない理由', () => {
       ).toBeInTheDocument(),
     )
     expect(document.body.textContent).not.toContain('HEVC')
+  })
+})
+
+describe('#84 コーデック判定のキャッシュ', () => {
+  it('HEVC → 別ファイル → 戻る で案内を維持する', async () => {
+    vi.mocked(api.probeMedia).mockImplementation(async (id) =>
+      id === 7 ? hevcProbe : vp9Probe,
+    )
+    const files = videoFiles()
+    const view = renderLightbox(files, 0)
+
+    failVideo(getVideo(view.container))
+
+    await waitFor(() =>
+      expect(screen.getByText(/HEVC（H\.265）のため再生できません/)).toBeInTheDocument(),
+    )
+    expect(api.probeMedia).toHaveBeenCalledTimes(1)
+
+    // 別のファイルへ（自動再生/判定でエラーになる）
+    view.rerender(
+      createElement(Lightbox, {
+        files,
+        index: 1,
+        hasMore: false,
+        loadingMore: false,
+        onRequestMore: () => undefined,
+        onIndexChange: () => undefined,
+        onClose: () => undefined,
+        bench: false,
+      }),
+    )
+    failVideo(getVideo(view.container), 12)
+    await waitFor(() =>
+      expect(
+        screen.getByText('この動画を再生できません（コーデック: VP9）。'),
+      ).toBeInTheDocument(),
+    )
+    expect(api.probeMedia).toHaveBeenCalledTimes(2)
+
+    // 元の HEVC ファイルへ戻る → キャッシュから復元（再判定しない）
+    view.rerender(
+      createElement(Lightbox, {
+        files,
+        index: 0,
+        hasMore: false,
+        loadingMore: false,
+        onRequestMore: () => undefined,
+        onIndexChange: () => undefined,
+        onClose: () => undefined,
+        bench: false,
+      }),
+    )
+    failVideo(getVideo(view.container))
+    await waitFor(() =>
+      expect(screen.getByText(/HEVC（H\.265）のため再生できません/)).toBeInTheDocument(),
+    )
+    expect(api.probeMedia).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -201,6 +335,63 @@ describe('#82 H.264 に変換して開く', () => {
         screen.queryByText('変換中… 42%'),
       ).not.toBeInTheDocument(),
     )
+  })
+
+  it('変換中に別のファイルへ切り替えても、前のファイルの完了通知は出さない', async () => {
+    vi.mocked(api.probeMedia).mockImplementation(async (id) =>
+      id === 7 ? hevcProbe : vp9Probe,
+    )
+    let resolve: (value: unknown) => void = () => undefined
+    vi.mocked(api.convertToH264).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done
+        }) as never,
+    )
+    const files = videoFiles()
+    const view = renderLightbox(files, 0)
+    failVideo(getVideo(view.container))
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'H.264 に変換して開く' }),
+    )
+    await waitFor(() => expect(api.convertToH264).toHaveBeenCalledWith(7))
+
+    // 変換はバックグラウンドで続く。表示だけ次のファイルに移る
+    view.rerender(
+      createElement(Lightbox, {
+        files,
+        index: 1,
+        hasMore: false,
+        loadingMore: false,
+        onRequestMore: () => undefined,
+        onIndexChange: () => undefined,
+        onClose: () => undefined,
+        bench: false,
+      }),
+    )
+    failVideo(getVideo(view.container), 12)
+    await waitFor(() =>
+      expect(
+        screen.getByText('この動画を再生できません（コーデック: VP9）。'),
+      ).toBeInTheDocument(),
+    )
+
+    await act(async () => {
+      resolve({
+        path: 'D:\\Works\\root-1\\work-1\\clip.h264.mp4',
+        name: 'clip.h264.mp4',
+        bytes: 1024,
+        elapsed_ms: 500,
+        opened: true,
+      })
+      await Promise.resolve()
+    })
+
+    // 旧ファイルの結果は新しいファイルの案内に混ざらない
+    expect(document.querySelector('[data-lightbox-converted]')).toBeNull()
+    expect(document.body.textContent).not.toContain('clip.h264.mp4')
+    expect(api.convertToH264).toHaveBeenCalledTimes(1)
   })
 
   it('失敗したら理由をライトボックス内に残す', async () => {

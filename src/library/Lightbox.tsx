@@ -204,6 +204,8 @@ export function Lightbox({
   /** #82: 再生できない理由（コーデック）。media error のときだけ調べる。 */
   const [mediaProbe, setMediaProbe] = useState<MediaProbe | null>(null)
   const [probeLoading, setProbeLoading] = useState(false)
+  /** #84: probe に失敗した理由（ffmpeg 未設定など）。キャッシュには残さない。 */
+  const [probeError, setProbeError] = useState<string | null>(null)
   /** #82: 「H.264 に変換して開く」の進行・失敗理由・保存したファイル名。 */
   const [converting, setConverting] = useState(false)
   const [convertPercent, setConvertPercent] = useState(0)
@@ -266,9 +268,11 @@ export function Lightbox({
   const noticeSeq = useRef(0)
   /** #54: 実体なしの確認はファイルごとに 1 回だけ（fallback 画像の error で重複しない）。 */
   const missingChecked = useRef(new Set<number>())
-  /** #82: コーデック判定もファイルごとに 1 回だけ。遅れて届いた結果は捨てる。 */
-  const probedFiles = useRef(new Set<number>())
-  const probeGenerationRef = useRef(0)
+  /** #82 / #84: コーデック判定の結果はファイル単位で覚える（行き来しても案内を保つ）。
+   * 失敗は入れない（戻ってきたとき / 再判定ボタンで再試行できる）。 */
+  const probeCache = useRef(new Map<number, MediaProbe>())
+  /** #84: 同じファイルの probe を二重に走らせない。 */
+  const probeInFlight = useRef(new Set<number>())
   const convertGenerationRef = useRef(0)
   const activeFileIdRef = useRef<number | null>(null)
 
@@ -458,28 +462,48 @@ export function Lightbox({
   )
 
   /**
-   * #82: media error の原因を調べる。ffmpeg が無い / 解析できないときは
-   * `mediaProbe = null` のまま（案内は「コーデック: 不明」になる）。
+   * #82 / #84: media error の原因を調べる。
+   *
+   * - 判定済みのファイルはキャッシュから復元する（行き来しても「不明」にしない）
+   * - 失敗したら理由を `probeError` に出し、**キャッシュには残さない**
+   *   （再判定ボタン / ファイルを開き直したときに再試行できる）
    */
   const probeCodec = useCallback(
     (id: number) => {
-      if (bench || probedFiles.current.has(id)) return
-      probedFiles.current.add(id)
+      if (bench) return
+      const cached = probeCache.current.get(id)
+      if (cached) {
+        setMediaProbe(cached)
+        setProbeError(null)
+        setProbeLoading(false)
+        return
+      }
+      if (probeInFlight.current.has(id)) return
       const probe = api.probeMedia
       if (typeof probe !== 'function') return
-      probeGenerationRef.current += 1
-      const generation = probeGenerationRef.current
-      setProbeLoading(true)
-      setMediaProbe(null)
+      probeInFlight.current.add(id)
+      if (activeFileIdRef.current === id) {
+        setProbeLoading(true)
+        setMediaProbe(null)
+        setProbeError(null)
+      }
       void probe(id)
         .then((value) => {
-          if (generation === probeGenerationRef.current) setMediaProbe(value)
+          probeCache.current.set(id, value)
+          if (activeFileIdRef.current === id) {
+            setMediaProbe(value)
+            setProbeError(null)
+          }
         })
-        .catch(() => {
-          if (generation === probeGenerationRef.current) setMediaProbe(null)
+        .catch((cause: unknown) => {
+          if (activeFileIdRef.current === id) {
+            setMediaProbe(null)
+            setProbeError(describeError(cause))
+          }
         })
         .finally(() => {
-          if (generation === probeGenerationRef.current) setProbeLoading(false)
+          probeInFlight.current.delete(id)
+          if (activeFileIdRef.current === id) setProbeLoading(false)
         })
     },
     [bench],
@@ -627,11 +651,14 @@ export function Lightbox({
     setPan({ x: 0, y: 0 })
     setImageFailed(false)
     setVideoError(false)
-    // #82: 前のファイルのコーデック判定・変換結果を持ち越さない
-    probeGenerationRef.current += 1
+    // #82 / #84: 前のファイルの変換結果は持ち越さない。コーデック判定は
+    // ファイル単位のキャッシュから復元し、行き来しても「不明」にしない。
     convertGenerationRef.current += 1
-    setMediaProbe(null)
-    setProbeLoading(false)
+    const cachedProbe =
+      fileId !== null ? (probeCache.current.get(fileId) ?? null) : null
+    setMediaProbe(cachedProbe)
+    setProbeError(null)
+    setProbeLoading(fileId !== null && probeInFlight.current.has(fileId))
     setConverting(false)
     setConvertPercent(0)
     setConvertError(null)
@@ -2195,13 +2222,30 @@ export function Lightbox({
               mp4（H.264 / AAC）または webm に変換すると再生できます。外部プレイヤーで
               開くこともできます。
             </p>
-            {/* #82: 原因（HEVC など）をライトボックス内に残す */}
+            {/* #82 / #84: 原因（HEVC など）をライトボックス内に残す */}
             <p
               data-lightbox-media-reason
               className="m-0 max-w-[480px] rounded-md border border-white/15 bg-white/5 px-3 py-2 text-xs text-white/85"
             >
-              {probeLoading ? 'コーデックを調べています…' : playbackReason(mediaProbe)}
+              {probeLoading
+                ? 'コーデックを調べています…'
+                : probeError
+                  ? `コーデックを調べられませんでした: ${probeError}`
+                  : playbackReason(mediaProbe)}
             </p>
+            {probeError && !probeLoading && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-white"
+                data-lightbox-probe-retry
+                onClick={() => {
+                  if (file) probeCodec(file.id)
+                }}
+              >
+                コーデックを再判定
+              </Button>
+            )}
             {convertError && (
               <p
                 data-lightbox-convert-error
@@ -2226,7 +2270,7 @@ export function Lightbox({
                   className="text-white"
                   data-lightbox-convert-to-h264
                   onClick={convertAndOpen}
-                  disabled={converting}
+                  disabled={converting || probeLoading}
                 >
                   {converting ? (
                     <span className="size-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
