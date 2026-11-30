@@ -1,7 +1,6 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   CSSProperties,
-  DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   ReactNode,
@@ -68,9 +67,6 @@ const DRAG_THRESHOLD = 6
  */
 const TILE_CLICK_SLOP = 4
 
-/** #61: ドラッグ直後の click を捨てる時間（WebView によっては dragstart 後に click が来る）。 */
-const DRAG_CLICK_GUARD_MS = 500
-
 type Props = {
   files: FileSummary[]
   total: number
@@ -103,10 +99,8 @@ type Props = {
   onClearSelection?: () => void
   /** #42: 失敗したサムネイルの再試行が終わったら一覧を読み直す。 */
   onThumbRetried?: () => void
-  /** #59: お気に入り管理画面で、ファイルをフォルダへドラッグする。 */
-  onFileDragStart?: (file: FileSummary, event: ReactDragEvent<HTMLElement>) => void
-  /** #86: ドラッグ終了（キャンセル含む）で、移動先の強調を解除する。 */
-  onFileDragEnd?: () => void
+  /** #86: ファイルの右クリックメニュー（ブックマークの「移動先…」）。 */
+  onFileContextMenu?: (file: FileSummary, event: ReactMouseEvent<HTMLElement>) => void
 }
 
 const KIND_TINT: Record<FileSummary['kind'], string> = {
@@ -143,8 +137,7 @@ function FileTile({
   onOpen,
   onToggleFavorite,
   onThumbRetried,
-  onFileDragStart,
-  onFileDragEnd,
+  onFileContextMenu,
 }: {
   file: FileSummary
   rootLabel: string
@@ -159,8 +152,7 @@ function FileTile({
   onOpen: (file: FileSummary) => void
   onToggleFavorite?: (file: FileSummary, next: boolean, folderId: number | null) => Promise<void>
   onThumbRetried?: () => void
-  onFileDragStart?: (file: FileSummary, event: ReactDragEvent<HTMLElement>) => void
-  onFileDragEnd?: () => void
+  onFileContextMenu?: (file: FileSummary, event: ReactMouseEvent<HTMLElement>) => void
 }) {
   const [imageFailed, setImageFailed] = useState(false)
   /** #51 / #57: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
@@ -214,8 +206,6 @@ function FileTile({
     moved: boolean
     fromControl: boolean
   } | null>(null)
-  /** #61: ドラッグ開始〜直後の click を捨てる。 */
-  const suppressClickUntilRef = useRef(0)
   const openFile = () => {
     const now = performance.now()
     if (now - lastOpenRef.current < 500) return
@@ -251,15 +241,8 @@ function FileTile({
     if (event.detail > 1 || event.button !== 0) return
     const press = pressRef.current
     pressRef.current = null
-    if (performance.now() < suppressClickUntilRef.current) return
     if (press && (press.moved || press.fromControl)) return
     openFile()
-  }
-  const handleTileDragStart = (event: ReactDragEvent<HTMLDivElement>) => {
-    // #61: D&D の後始末で来る click を「開く」にしない
-    suppressClickUntilRef.current = performance.now() + DRAG_CLICK_GUARD_MS
-    pressRef.current = null
-    onFileDragStart?.(file, event)
   }
   const resumeAt = file.kind === 'video' && (file.position_ms ?? 0) > 1_000 ? file.position_ms : null
   /**
@@ -384,15 +367,6 @@ function FileTile({
       data-selected={selected ? 'true' : undefined}
       data-video-previewing={videoPreview.playing ? 'true' : undefined}
       aria-selected={selected}
-      draggable={onFileDragStart ? true : undefined}
-      onDragStart={
-        onFileDragStart
-          ? (event) => {
-              handleTileDragStart(event)
-            }
-          : undefined
-      }
-      onDragEnd={onFileDragEnd}
       title={`${file.work_title} — ${file.rel_path}`}
       aria-label={`${file.name}（${file.work_title}、${formatBytes(file.bytes)}）`}
       onPointerDown={handleTilePointerDown}
@@ -400,8 +374,12 @@ function FileTile({
       onClick={handleTileClick}
       onDoubleClick={openFile}
       onContextMenu={(event) => {
-        // #61: 右クリックでは開かない（将来のメニュー用に既定動作だけ止める）。
+        // #61: 右クリックでは開かない。ブックマークでは「移動先…」を出す。
         event.preventDefault()
+        if (onFileContextMenu) {
+          event.stopPropagation()
+          onFileContextMenu(file, event)
+        }
       }}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
@@ -790,8 +768,7 @@ export function FileGrid({
   onMarqueeSelect,
   onClearSelection,
   onThumbRetried,
-  onFileDragStart,
-  onFileDragEnd,
+  onFileContextMenu,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
@@ -1044,8 +1021,7 @@ export function FileGrid({
                       onOpen={onOpen}
                       onToggleFavorite={onToggleFavorite}
                       onThumbRetried={onThumbRetried}
-                      onFileDragStart={onFileDragStart}
-                      onFileDragEnd={onFileDragEnd}
+                      onFileContextMenu={onFileContextMenu}
                     />
                   ))}
                   {Array.from({ length: columns - rowFiles.length }, (_, index) => (

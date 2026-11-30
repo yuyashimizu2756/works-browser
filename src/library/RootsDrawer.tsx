@@ -36,10 +36,10 @@ type Props = {
   scanningRoot: number | null
   progress: ScanProgress | null
   onCancel: () => void
-  /** フォルダ選択ダイアログで受け取った、深さを選ぶ前の候補。 */
+  /** ダイアログ / ドロップで受け取った、深さを選ぶ前の候補。 */
   pending: PendingRoots | null
   /** 候補（最近・ドライブ・既知）を検証して `pending` に積む。 */
-  onStagePaths: (paths: string[]) => Promise<void>
+  onStagePaths: (paths: string[], source: 'picker' | 'drop') => Promise<void>
   /** OS のフォルダ選択ダイアログを開く。 */
   onPickFolders: () => void
   onClearPending: () => void
@@ -116,7 +116,7 @@ export function RootsDrawer({
 
   const handleSuggestion = (path: string) => {
     setLocalError(null)
-    void onStagePaths([path]).catch((cause: unknown) =>
+    void onStagePaths([path], 'picker').catch((cause: unknown) =>
       setLocalError(describeError(cause)),
     )
   }
@@ -154,8 +154,8 @@ export function RootsDrawer({
           フォルダを選ぶ（複数可）
         </Button>
         <p className="m-0 text-xs text-muted-foreground">
-          OS のフォルダ選択ダイアログが開きます。エクスプローラからのウィンドウへの
-          ドラッグ&ドロップには対応していません。
+          OS のフォルダ選択ダイアログが開きます。エクスプローラからこのウィンドウへ
+          ドラッグ&ドロップしても追加できます。
         </p>
 
         {pending && (
@@ -164,7 +164,8 @@ export function RootsDrawer({
             aria-label="追加するフォルダの確認"
           >
             <p className="m-0 text-[13px] font-semibold">
-              追加するフォルダ（{pending.checks.length}）
+              {pending.source === 'drop' ? 'ドロップされたフォルダ' : '追加するフォルダ'}（
+              {pending.checks.length}）
             </p>
             <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
               {pending.checks.map((check) => (
@@ -180,7 +181,7 @@ export function RootsDrawer({
             </ul>
             {pending.skippedFiles > 0 && (
               <p className="m-0 text-xs text-destructive">
-                {pending.skippedFiles} 件のファイルは追加できません。フォルダを選んでください。
+                {pending.skippedFiles} 件のファイルは追加できません。フォルダをドロップしてください。
               </p>
             )}
             <label className="flex items-center justify-between gap-2 text-[13px] text-muted-foreground">
@@ -362,7 +363,7 @@ export function RootsDrawer({
             </select>
           </form>
           <p className="mt-1.5 mb-0 leading-relaxed text-muted-foreground">
-            コピーしたパスを貼り付ける用途です。通常は上の「フォルダを選ぶ」を使ってください。
+            コピーしたパスを貼り付ける用途です。通常は上の「フォルダを選ぶ」かドラッグ&ドロップを使ってください。
           </p>
         </details>
 

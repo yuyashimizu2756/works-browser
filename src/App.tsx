@@ -54,6 +54,7 @@ import { loadPreferences, readLocalPreferences, savePreferences } from './librar
 import { refreshFavoriteFolders } from './library/favoriteFolders'
 import { pickFolders } from './library/rootPicker'
 import type { PendingRoots } from './library/rootPicker'
+import { useFolderDrop } from './library/useFolderDrop'
 import { useLibraryShortcuts } from './library/useLibraryShortcuts'
 import { ShortcutsHelp } from './library/ShortcutsHelp'
 import { SettingsLauncher } from './settings/SettingsLauncher'
@@ -274,8 +275,9 @@ export default function App() {
   const handleLibraryFiltersChange = useCallback((filters: LibraryFilters) => {
     libraryFiltersRef.current = filters
   }, [])
-  // #25: フォルダ選択ダイアログで受け取った、深さを選ぶ前の候補
+  // #25: ダイアログ / ドラッグ&ドロップで受け取った、深さを選ぶ前の候補
   const [pending, setPending] = useState<PendingRoots | null>(null)
+  const [dropActive, setDropActive] = useState(false)
   // #21 の表示モード。`config.json` に保存して次回起動時に復元する。
   const [viewMode, setViewMode] = useState<LibraryViewMode>(
     () => forcedMode ?? localPreferences?.viewMode ?? 'works',
@@ -653,20 +655,20 @@ export default function App() {
   )
 
   /**
-   * ダイアログで受け取ったパスを検証して、深さを選ぶステップに積む（#25）。
+   * ダイアログ / ドロップで受け取ったパスを検証して、深さを選ぶステップに積む（#25）。
    * フォルダ以外（ファイル）はここで落とし、1 件も無ければ案内を出す。
    */
-  const stagePaths = useCallback(async (paths: string[]) => {
+  const stagePaths = useCallback(async (paths: string[], source: 'picker' | 'drop') => {
     setError(null)
     try {
       const checks = await api.inspectRootPaths(paths)
       const directories = checks.filter((check) => check.kind === 'directory')
       const skippedFiles = checks.length - directories.length
       if (directories.length === 0) {
-        setError('フォルダを選んでください（ファイルは追加できません）')
+        setError('フォルダをドロップしてください（ファイルは追加できません）')
         return
       }
-      setPending({ checks: directories, skippedFiles })
+      setPending({ checks: directories, skippedFiles, source })
       setRootsLoaded(true)
       setRootsOpen(true)
     } catch (cause) {
@@ -680,37 +682,11 @@ export default function App() {
     try {
       const paths = await pickFolders()
       if (paths.length === 0) return
-      await stagePaths(paths)
+      await stagePaths(paths, 'picker')
     } catch (cause) {
       setError(describeError(cause))
     }
   }, [stagePaths])
-
-  /**
-   * #86: `dragDropEnabled: false` でネイティブ D&D を無効にしたため、OS から
-   * ファイルをウィンドウへ落とすと WebView の HTML5 drop になる。パスは取得
-   * できないので、ブラウザの既定動作（ファイルへ遷移）を止めて、ピッカーを案内する。
-   */
-  useEffect(() => {
-    const hasFiles = (event: DragEvent) =>
-      Array.from(event.dataTransfer?.types ?? []).includes('Files')
-    const onDragOver = (event: DragEvent) => {
-      if (!hasFiles(event)) return
-      event.preventDefault()
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
-    }
-    const onDrop = (event: DragEvent) => {
-      if (!hasFiles(event)) return
-      event.preventDefault()
-      setError('フォルダは「＋ルート」→「フォルダを選ぶ」から追加してください')
-    }
-    window.addEventListener('dragover', onDragOver)
-    window.addEventListener('drop', onDrop)
-    return () => {
-      window.removeEventListener('dragover', onDragOver)
-      window.removeEventListener('drop', onDrop)
-    }
-  }, [])
 
   /** 追加 + 即スキャン。複数フォルダは順に処理する（走査は同時に 1 本）。 */
   const handleAddRoots = useCallback(
@@ -744,6 +720,19 @@ export default function App() {
     },
     [reloadAll, handleScan],
   )
+
+  const handleDragActive = useCallback((active: boolean) => setDropActive(active), [])
+  const handleDrop = useCallback(
+    (paths: string[]) => {
+      void stagePaths(paths, 'drop')
+    },
+    [stagePaths],
+  )
+  useFolderDrop({
+    enabled: !bench,
+    onDragActiveChange: handleDragActive,
+    onDrop: handleDrop,
+  })
 
   const handleCancelScan = useCallback(() => {
     void api.cancelScan().catch((cause: unknown) => setError(describeError(cause)))
@@ -1561,6 +1550,21 @@ export default function App() {
               onClearPending={() => setPending(null)}
             />
           </Suspense>
+        )}
+
+        {dropActive && (
+          <div
+            className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-background/70 p-6 backdrop-blur-sm"
+            aria-hidden="true"
+          >
+            <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-card/95 px-10 py-8 text-center shadow-2xl">
+              <FolderPlus className="size-10 text-primary" />
+              <p className="m-0 text-lg font-semibold">ここにドロップして追加</p>
+              <p className="m-0 text-xs text-muted-foreground">
+                フォルダをドロップすると走査ルートに追加します
+              </p>
+            </div>
+          </div>
         )}
 
         {/* #67: 重複・類似の整理。開いたときだけ読み込む。 */}

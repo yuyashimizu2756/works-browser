@@ -12,7 +12,7 @@
  * `api.moveFavoriteFolder` / `api.setFileFavorite` を使う。実ファイルは触らない。
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent as ReactDragEvent, ReactNode, RefObject } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ChevronDown,
@@ -34,11 +34,10 @@ import { Button } from '@/components/ui/button'
 import { ToastMessage, pushToast } from '@/components/ToastStack'
 import type { FavoriteFolder, FileKindFilter, FileSortKey, FileSummary, RootInfo } from '../api'
 import { api } from '../api'
-import { favoriteFolderName, favoriteToastMessage } from '../lib/favorite'
+import { favoriteFolderName, favoriteFolderPath, favoriteToastMessage, flattenFavoriteFolders } from '../lib/favorite'
 import type { FavoriteFolderNode } from '../lib/favorite'
 import {
-  favoriteDropPosition,
-  favoriteFolderDrop,
+  favoriteFolderInSubtree,
   favoriteFolderRemovedCount,
   favoriteFolderSubtreeIds,
   favoriteScopeKey,
@@ -47,7 +46,7 @@ import {
   favoriteSiblings,
   favoriteTreeRows,
 } from '../lib/favorites'
-import type { FavoriteDropPosition, FavoriteScope } from '../lib/favorites'
+import type { FavoriteScope } from '../lib/favorites'
 import { useBackLayer } from '../lib/backLayer'
 import { describeError, formatBytes, formatCount } from '../lib/format'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
@@ -55,6 +54,7 @@ import { selectAllWorks, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { matchesShortcut } from '../lib/shortcuts'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
+import { FavoriteFolderPopover } from './FavoriteFolderPopover'
 import { FileGrid } from './FileGrid'
 import { FolderNameDialog } from './FolderNameDialog'
 import { focusGridItem } from './listFocus'
@@ -87,9 +87,6 @@ import {
 } from './Toolbar'
 import type { FilePageSource } from './useFileFeed'
 import { useFileFeed } from './useFileFeed'
-
-const FILE_DRAG_TYPE = 'application/x-works-favorite-files'
-const FOLDER_DRAG_TYPE = 'application/x-works-favorite-folder'
 
 /** #64: 一覧の並び（お気に入り / 絞り込み結果）のまま開くライトボックス。 */
 const Lightbox = lazy(() =>
@@ -149,18 +146,32 @@ function FolderContextMenu({
   x,
   y,
   busy,
+  cutCount,
+  canMoveUp,
+  canMoveDown,
   onRename,
   onNewFolder,
   onDelete,
+  onMoveHere,
+  onMoveUp,
+  onMoveDown,
+  onChangeParent,
   onClose,
 }: {
   target: FolderMenuTarget
   x: number
   y: number
   busy: boolean
+  cutCount: number
+  canMoveUp: boolean
+  canMoveDown: boolean
   onRename?: () => void
   onNewFolder: () => void
   onDelete?: () => void
+  onMoveHere?: () => void
+  onMoveUp?: () => void
+  onMoveDown?: () => void
+  onChangeParent?: () => void
   onClose: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -171,8 +182,8 @@ function FolderContextMenu({
     target.kind === 'folder'
       ? `「${target.folder.name}」の操作`
       : `「${target.scope === 'all' ? 'すべて' : '未分類'}」の操作`
-  const width = 190
-  const height = fixed ? 112 : 132
+  const width = 210
+  const height = fixed ? 112 : 300
   const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
   const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
 
@@ -206,7 +217,7 @@ function FolderContextMenu({
       data-favorite-folder-menu
       data-favorite-fixed-menu={fixed ? '' : undefined}
       style={{ left, top }}
-      className="fixed z-[130] w-[190px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+      className="fixed z-[130] w-[210px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
     >
       {target.kind === 'folder' && (
         <button
@@ -219,6 +230,48 @@ function FolderContextMenu({
           <Pencil className="size-3.5 flex-none" aria-hidden="true" />
           名前を変更
         </button>
+      )}
+      {target.kind === 'folder' && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            data-move-here
+            className={item}
+            disabled={busy || cutCount === 0}
+            onClick={onMoveHere}
+          >
+            <Folder className="size-3.5 flex-none" aria-hidden="true" />
+            {cutCount > 0 ? `ここへ移動（${cutCount} 件）` : 'ここへ移動'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            disabled={busy || !canMoveUp}
+            onClick={onMoveUp}
+          >
+            上へ移動
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            disabled={busy || !canMoveDown}
+            onClick={onMoveDown}
+          >
+            下へ移動
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            disabled={busy}
+            onClick={onChangeParent}
+          >
+            親フォルダを変更…
+          </button>
+        </>
       )}
       <button
         type="button"
@@ -250,6 +303,166 @@ function FolderContextMenu({
           固定の項目です。名前変更・削除はできません。
         </p>
       )}
+    </div>,
+    document.body,
+  )
+}
+
+/** #86: ファイルの右クリックメニュー（ブックマークの「移動先…」）。 */
+function FileContextMenu({
+  file,
+  x,
+  y,
+  onMove,
+  onClose,
+}: {
+  file: FileSummary
+  x: number
+  y: number
+  onMove: () => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useBackLayer(true, onClose)
+  const left = Math.max(8, Math.min(x, window.innerWidth - 190 - 8))
+  const top = Math.max(8, Math.min(y, window.innerHeight - 80 - 8))
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (ref.current?.contains(event.target as Node)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [onClose])
+
+  return createPortal(
+    <div
+      ref={ref}
+      role="menu"
+      aria-label={`「${file.name}」の操作`}
+      data-file-context-menu
+      style={{ left, top }}
+      className="fixed z-[130] w-[190px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onMove}
+        className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)] focus-visible:outline-none"
+      >
+        <Folder className="size-3.5 flex-none" aria-hidden="true" />
+        移動先…
+      </button>
+    </div>,
+    document.body,
+  )
+}
+
+/** #86: フォルダの親を選ぶポップオーバー（自分自身の子孫は出さない）。 */
+function FolderParentPicker({
+  folder,
+  folders,
+  x,
+  y,
+  busy,
+  onSelect,
+  onClose,
+}: {
+  folder: FavoriteFolder
+  folders: readonly FavoriteFolderNode[]
+  x: number
+  y: number
+  busy: boolean
+  onSelect: (parentId: number | null) => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useBackLayer(true, onClose)
+  const width = 240
+  const height = 320
+  const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
+  const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
+  const candidates = flattenFavoriteFolders(folders).filter(
+    (item) => !favoriteFolderInSubtree(folders, folder.id, item.id),
+  )
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (ref.current?.contains(event.target as Node)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [onClose])
+
+  const item =
+    'flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)] focus-visible:outline-none disabled:opacity-40'
+
+  return createPortal(
+    <div
+      ref={ref}
+      role="menu"
+      aria-label={`「${folder.name}」の親フォルダ`}
+      data-folder-parent-picker
+      style={{ left, top }}
+      className="fixed z-[130] w-[240px] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-1.5 text-[13px] text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+    >
+      <p className="m-0 px-2 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.08em] text-[var(--text-secondary)] uppercase">
+        親フォルダ
+      </p>
+      <div className="max-h-[270px] overflow-y-auto">
+        <button
+          type="button"
+          role="menuitem"
+          disabled={busy}
+          onClick={() => onSelect(null)}
+          className={item}
+        >
+          <Folder className="size-3.5 flex-none text-[var(--text-tertiary)]" aria-hidden="true" />
+          最上位
+        </button>
+        {candidates.map((candidate) => (
+          <button
+            key={candidate.id}
+            type="button"
+            role="menuitem"
+            title={favoriteFolderPath(folders, candidate.id) ?? candidate.name}
+            disabled={busy}
+            onClick={() => onSelect(candidate.id)}
+            style={{ paddingLeft: `${8 + candidate.depth * 14}px` }}
+            className={item}
+          >
+            <Folder className="size-3.5 flex-none text-[var(--text-tertiary)]" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{candidate.name}</span>
+          </button>
+        ))}
+        {candidates.length === 0 && (
+          <p className="m-0 px-2 py-1.5 text-xs text-[var(--text-tertiary)]">
+            移動できる親フォルダがありません
+          </p>
+        )}
+      </div>
     </div>,
     document.body,
   )
@@ -300,18 +513,21 @@ export function FavoritesView({
     | null
   >(null)
   const [menu, setMenu] = useState<FolderMenu | null>(null)
-  const [draggingFiles, setDraggingFiles] = useState<FileSummary[]>([])
-  /**
-   * #86: dataTransfer.types は WebView2 / 環境によって dragstart で setData した
-   * カスタム MIME が見えないことがある。types に頼らず同じ origin のドラッグを
-   * 判定できるよう、dragstart で同期更新する ref も持つ。
-   */
-  const dragKindRef = useRef<'files' | 'folder' | null>(null)
-  const draggingFilesRef = useRef<FileSummary[]>([])
-  const draggingFolderRef = useRef<number | null>(null)
-  const [dropTarget, setDropTarget] = useState<{
-    id: number | null | 'root'
-    position: FavoriteDropPosition
+  const [cutFiles, setCutFiles] = useState<FileSummary[]>([])
+  const [fileMenu, setFileMenu] = useState<{
+    file: FileSummary
+    x: number
+    y: number
+  } | null>(null)
+  const [fileMovePicker, setFileMovePicker] = useState<{
+    file: FileSummary
+    x: number
+    y: number
+  } | null>(null)
+  const [parentPicker, setParentPicker] = useState<{
+    folder: FavoriteFolder
+    x: number
+    y: number
   } | null>(null)
 
   useEffect(() => {
@@ -573,59 +789,6 @@ export function FavoritesView({
     },
   })
 
-  // Delete / Esc / Ctrl+A / F2（入力中とダイアログ表示中は奪わない）
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      // #64: ライトボックス表示中は一覧側の Delete / Ctrl+A / Esc を動かさない
-      if (lightboxIndex !== null) return
-      const target = event.target as HTMLElement | null
-      const tag = target?.tagName
-      if (
-        tag === 'INPUT' ||
-        tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
-        Boolean(target?.isContentEditable)
-      ) {
-        return
-      }
-      if (document.querySelector('[role="dialog"]')) return
-      // #67: フォルダを選んだ状態（「すべて」「未分類」以外）で F2 → 名前変更。
-      // 行にフォーカスがあるときは行側の keydown が先に処理する（stopPropagation）。
-      if (matchesShortcut('rename-folder', event)) {
-        if (typeof scope !== 'number') return
-        const folder = folders.find((item) => item.id === scope)
-        if (!folder) return
-        event.preventDefault()
-        openRenameFolder(folder)
-        return
-      }
-      if (event.key === 'Delete' && selection.size > 0) {
-        event.preventDefault()
-        void removeSelected()
-        return
-      }
-      if (event.key === 'Escape') {
-        clearSelection()
-        return
-      }
-      if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'a') {
-        event.preventDefault()
-        void handleSelectAll()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [
-    clearSelection,
-    folders,
-    handleSelectAll,
-    lightboxIndex,
-    openRenameFolder,
-    removeSelected,
-    scope,
-    selection.size,
-  ])
-
   // -------------------------------------------------------------------------
   // フォルダ操作
   // -------------------------------------------------------------------------
@@ -737,12 +900,12 @@ export function FavoritesView({
   )
 
   const moveFiles = useCallback(
-    async (files: FileSummary[], folderId: number | null) => {
+    async (files: FileSummary[], folderId: number | null): Promise<boolean> => {
       if (bench) {
         toast('ベンチモードでは保存できません')
-        return
+        return false
       }
-      if (files.length === 0 || busy) return
+      if (files.length === 0 || busy) return false
       setBusy(true)
       try {
         await Promise.all(
@@ -757,8 +920,10 @@ export function FavoritesView({
             ? `「${files[0].name}」を「${label}」へ移動しました`
             : `${formatCount(files.length)} 件を「${label}」へ移動しました`,
         )
+        return true
       } catch (cause) {
         toast(`移動できませんでした: ${describeError(cause)}`)
+        return false
       } finally {
         setBusy(false)
       }
@@ -767,142 +932,152 @@ export function FavoritesView({
   )
 
   // -------------------------------------------------------------------------
-  // ドラッグ&ドロップ
+  // カット & ペースト / 右クリックでの移動
   // -------------------------------------------------------------------------
 
-  const handleFileDragStart = useCallback(
-    (file: FileSummary, event: ReactDragEvent<HTMLElement>) => {
-      const files = selection.has(file.id) ? selectedFiles : [file]
-      dragKindRef.current = 'files'
-      draggingFilesRef.current = files
-      draggingFolderRef.current = null
-      setDraggingFiles(files)
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData(FILE_DRAG_TYPE, JSON.stringify(files.map((item) => item.id)))
-      event.dataTransfer.setData('text/plain', files.map((item) => item.name).join('\n'))
+  /** 選択中のファイルを「移動待ち」にする（Ctrl+X）。 */
+  const cutSelected = useCallback(() => {
+    if (bench) {
+      toast('ベンチモードでは移動できません')
+      return
+    }
+    if (selectedFiles.length === 0) return
+    setCutFiles(selectedFiles)
+    toast(
+      `${formatCount(selectedFiles.length)} 件を移動する準備ができました。` +
+        '移動先のフォルダを選んで Ctrl+V してください',
+    )
+  }, [bench, selectedFiles])
+
+  const clearCut = useCallback(() => setCutFiles([]), [])
+
+  /** 現在のフォルダ（未分類を含む）へ移動待ちのファイルを移す（Ctrl+V）。 */
+  const pasteCut = useCallback(async () => {
+    if (cutFiles.length === 0) return
+    if (bench) {
+      toast('ベンチモードでは移動できません')
+      return
+    }
+    if (scope === 'all') {
+      toast('移動先のフォルダを選んでから Ctrl+V してください')
+      return
+    }
+    const moved = await moveFiles(cutFiles, scope === 'uncategorized' ? null : scope)
+    if (moved) setCutFiles([])
+  }, [bench, cutFiles, moveFiles, scope])
+
+  /** 右クリックの「ここへ移動」。 */
+  const moveCutToFolder = useCallback(
+    async (folder: FavoriteFolder) => {
+      if (cutFiles.length === 0) return
+      const moved = await moveFiles(cutFiles, folder.id)
+      if (moved) setCutFiles([])
     },
-    [selectedFiles, selection],
+    [cutFiles, moveFiles],
   )
 
-  const handleFolderDragStart = useCallback(
-    (folder: FavoriteFolder, event: ReactDragEvent<HTMLElement>) => {
-      dragKindRef.current = 'folder'
-      draggingFilesRef.current = []
-      draggingFolderRef.current = folder.id
-      setDraggingFiles([])
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData(FOLDER_DRAG_TYPE, String(folder.id))
-      event.dataTransfer.setData('text/plain', folder.name)
+  /** 右クリックの「上へ移動」「下へ移動」。 */
+  const moveFolderBy = useCallback(
+    (folder: FavoriteFolder, delta: -1 | 1) => {
+      const siblings = favoriteSiblings(nodes, folder.parent_id)
+      const index = siblings.findIndex((item) => item.id === folder.id)
+      const next = index + delta
+      if (index < 0 || next < 0 || next >= siblings.length) {
+        toast('これ以上移動できません')
+        return
+      }
+      void moveFolder(folder.id, folder.parent_id, next)
     },
-    [],
+    [moveFolder, nodes],
   )
 
-  const clearDrag = useCallback(() => {
-    dragKindRef.current = null
-    draggingFilesRef.current = []
-    draggingFolderRef.current = null
-    setDraggingFiles([])
-    setDropTarget(null)
-  }, [])
-
-  const handleDropOnFolder = useCallback(
-    (event: ReactDragEvent<HTMLElement>, target: number | null | 'root') => {
-      event.preventDefault()
-      event.stopPropagation()
-      const position = dropTarget?.position ?? 'inside'
-      setDropTarget(null)
-      const rawFiles =
-        event.dataTransfer.getData(FILE_DRAG_TYPE) ||
-        (dragKindRef.current === 'files' && draggingFilesRef.current.length > 0
-          ? JSON.stringify(draggingFilesRef.current.map((item) => item.id))
-          : '')
-      if (rawFiles) {
-        // 「すべて」はフォルダではないので、ファイルは動かさない
-        if (target === 'root') return
-        const ids = new Set<number>(JSON.parse(rawFiles) as number[])
-        const files = draggingFiles.length > 0
-          ? draggingFiles
-          : draggingFilesRef.current.length > 0
-            ? draggingFilesRef.current
-            : feed.files.filter((file) => ids.has(file.id))
-        void moveFiles(files, target)
+  /** 右クリックの「親フォルダを変更…」。 */
+  const moveFolderToParent = useCallback(
+    async (folder: FavoriteFolder, parentId: number | null) => {
+      if (parentId !== null && favoriteFolderInSubtree(nodes, folder.id, parentId)) {
+        toast('自分自身の子フォルダへは移動できません')
         return
       }
-      const rawFolder =
-        event.dataTransfer.getData(FOLDER_DRAG_TYPE) ||
-        (dragKindRef.current === 'folder' && draggingFolderRef.current !== null
-          ? String(draggingFolderRef.current)
-          : '')
-      if (!rawFolder) return
-      if (target === null) {
-        toast('フォルダは未分類へは移動できません')
-        return
-      }
-      const draggedId = Number(rawFolder)
-      if (target === 'root') {
-        // 「すべて」へ落としたら最上位の末尾へ
-        const drop = favoriteFolderDrop({
-          folders: nodes,
-          draggedId,
-          targetId: null,
-          position: 'inside',
-        })
-        void moveFolder(draggedId, drop.parentId, drop.index)
-        return
-      }
-      const drop = favoriteFolderDrop({
-        folders: nodes,
-        draggedId,
-        targetId: target,
-        position,
-      })
-      if (!drop.valid) {
-        toast(drop.reason ?? '移動できません')
-        return
-      }
-      void moveFolder(draggedId, drop.parentId, drop.index)
+      const index = favoriteSiblings(nodes, parentId, folder.id).length
+      await moveFolder(folder.id, parentId, index)
+      setParentPicker(null)
     },
-    [draggingFiles, dropTarget, feed.files, moveFiles, moveFolder, nodes],
+    [moveFolder, nodes],
   )
 
-  const handleDragOver = useCallback(
-    (event: ReactDragEvent<HTMLElement>, target: number | null | 'root') => {
-      const types = Array.from(event.dataTransfer.types)
-      const kind =
-        dragKindRef.current ??
-        (types.includes(FOLDER_DRAG_TYPE)
-          ? 'folder'
-          : types.includes(FILE_DRAG_TYPE)
-            ? 'files'
-            : null)
-      const hasFile = kind === 'files'
-      const hasFolder = kind === 'folder'
-
-      // #86: まず常に dragover を受け入れる。無効な組み合わせだけ dropEffect を
-      // `none` にして禁止カーソルを出す（types が見えない環境でも判定できる）。
-      event.preventDefault()
-      event.stopPropagation()
-
-      const valid =
-        (hasFile && target !== 'root') || (hasFolder && target !== null)
-      if (!valid) {
-        event.dataTransfer.dropEffect = 'none'
-        setDropTarget(null)
+  // Delete / Esc / Ctrl+A / Ctrl+X / Ctrl+V / F2（入力中とダイアログ表示中は奪わない）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // #64: ライトボックス表示中は一覧側の Delete / Ctrl+A / Esc を動かさない
+      if (lightboxIndex !== null) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable)
+      ) {
         return
       }
-
-      event.dataTransfer.dropEffect = 'move'
-      if (hasFolder && typeof target === 'number') {
-        setDropTarget({
-          id: target,
-          position: favoriteDropPosition(event, event.currentTarget),
-        })
-      } else {
-        setDropTarget({ id: target, position: 'inside' })
+      if (document.querySelector('[role="dialog"]')) return
+      // #67: フォルダを選んだ状態（「すべて」「未分類」以外）で F2 → 名前変更。
+      // 行にフォーカスがあるときは行側の keydown が先に処理する（stopPropagation）。
+      if (matchesShortcut('rename-folder', event)) {
+        if (typeof scope !== 'number') return
+        const folder = folders.find((item) => item.id === scope)
+        if (!folder) return
+        event.preventDefault()
+        openRenameFolder(folder)
+        return
       }
-    },
-    [],
-  )
+      if (event.key === 'Delete' && selection.size > 0) {
+        event.preventDefault()
+        void removeSelected()
+        return
+      }
+      if (event.key === 'Escape') {
+        if (cutFiles.length > 0) {
+          clearCut()
+          toast('移動をキャンセルしました')
+          return
+        }
+        clearSelection()
+        return
+      }
+      if (event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (event.key.toLowerCase() === 'x' && selection.size > 0) {
+          event.preventDefault()
+          cutSelected()
+          return
+        }
+        if (event.key.toLowerCase() === 'v' && cutFiles.length > 0) {
+          event.preventDefault()
+          void pasteCut()
+          return
+        }
+      }
+      if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        void handleSelectAll()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    clearCut,
+    clearSelection,
+    cutFiles.length,
+    cutSelected,
+    folders,
+    handleSelectAll,
+    lightboxIndex,
+    openRenameFolder,
+    pasteCut,
+    removeSelected,
+    scope,
+    selection.size,
+  ])
 
   // -------------------------------------------------------------------------
   // 表示
@@ -991,8 +1166,9 @@ export function FavoritesView({
     bench,
     empty,
     onThumbRetried: feed.retry,
-    onFileDragStart: handleFileDragStart,
-    onFileDragEnd: clearDrag,
+    onFileContextMenu: (file: FileSummary, event: ReactMouseEvent<HTMLElement>) => {
+      setFileMenu({ file, x: event.clientX, y: event.clientY })
+    },
   }
 
   const toggleCollapsed = (id: number) => {
@@ -1012,7 +1188,6 @@ export function FavoritesView({
 
   const folderRow = (folder: FavoriteFolder) => {
     const active = scope === folder.id
-    const drop = dropTarget?.id === folder.id ? dropTarget.position : null
     const children = nodes.some((row) => row.parent_id === folder.id)
     return (
       <div
@@ -1022,12 +1197,6 @@ export function FavoritesView({
         aria-selected={active}
         aria-expanded={children ? !collapsed.has(folder.id) : undefined}
         data-favorite-folder-row={folder.id}
-        data-drop-position={drop ?? undefined}
-        draggable={!bench}
-        onDragStart={(event) => handleFolderDragStart(folder, event)}
-        onDragEnd={clearDrag}
-        onDragOver={(event) => handleDragOver(event, folder.id)}
-        onDrop={(event) => handleDropOnFolder(event, folder.id)}
         tabIndex={0}
         onClick={() => selectScope(folder.id)}
         onDoubleClick={(event) => {
@@ -1071,9 +1240,6 @@ export function FavoritesView({
           active
             ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
             : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-          drop === 'inside' ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
-          drop === 'before' ? 'shadow-[inset_0_2px_0_var(--brand)]' : '',
-          drop === 'after' ? 'shadow-[inset_0_-2px_0_var(--brand)]' : '',
         ].join(' ')}
       >
         {children ? (
@@ -1125,6 +1291,13 @@ export function FavoritesView({
   }
 
   const menuTarget = menu?.target ?? null
+  const menuFolder = menuTarget?.kind === 'folder' ? menuTarget.folder : null
+  const menuSiblings = menuFolder ? favoriteSiblings(nodes, menuFolder.parent_id) : []
+  const menuIndex = menuFolder
+    ? menuSiblings.findIndex((item) => item.id === menuFolder.id)
+    : -1
+  const canMoveUp = menuIndex > 0
+  const canMoveDown = menuIndex >= 0 && menuIndex < menuSiblings.length - 1
 
   return (
     <div className="flex min-h-0 flex-1" data-favorites-view>
@@ -1162,9 +1335,6 @@ export function FavoritesView({
             role="tree"
             aria-label="お気に入りのフォルダツリー"
             className="min-h-0 flex-1 overflow-y-auto p-1.5"
-            onDragOver={(event) => handleDragOver(event, 'root')}
-            onDrop={(event) => handleDropOnFolder(event, 'root')}
-            onDragLeave={() => setDropTarget(null)}
           >
             <div
               className="group/fixed relative"
@@ -1201,14 +1371,11 @@ export function FavoritesView({
                     })
                   }
                 }}
-                onDragOver={(event) => handleDragOver(event, 'root')}
-                onDrop={(event) => handleDropOnFolder(event, 'root')}
                 className={[
                   'flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 pr-7 text-left text-[13px] transition-colors',
                   scope === 'all'
                     ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-                  dropTarget?.id === 'root' ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
                 ].join(' ')}
               >
                 <Star className="size-3.5 flex-none text-[var(--highlight)]" aria-hidden="true" />
@@ -1273,14 +1440,11 @@ export function FavoritesView({
                     })
                   }
                 }}
-                onDragOver={(event) => handleDragOver(event, null)}
-                onDrop={(event) => handleDropOnFolder(event, null)}
                 className={[
                   'flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 pr-7 text-left text-[13px] transition-colors',
                   scope === 'uncategorized'
                     ? 'bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] text-[var(--text-primary)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-                  dropTarget?.id === null ? 'ring-2 ring-inset ring-[var(--brand)]' : '',
                 ].join(' ')}
               >
                 <Inbox className="size-3.5 flex-none" aria-hidden="true" />
@@ -1443,6 +1607,24 @@ export function FavoritesView({
           />
 
           <div className="ml-auto flex flex-none items-center gap-3">
+            {cutFiles.length > 0 && (
+              <span
+                data-cut-count
+                className="flex items-center gap-1 rounded-[var(--radius-control)] border border-[color-mix(in_srgb,var(--brand)_35%,transparent)] bg-[color-mix(in_srgb,var(--brand)_10%,transparent)] px-2 py-1 text-xs text-[var(--brand)] tabular-nums"
+                title="移動先のフォルダを選んで Ctrl+V"
+              >
+                {formatCount(cutFiles.length)} 件を移動待ち
+                <button
+                  type="button"
+                  aria-label="カットを解除"
+                  title="カットを解除（Esc）"
+                  onClick={clearCut}
+                  className="ml-0.5 rounded px-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  ×
+                </button>
+              </span>
+            )}
             <Button
               variant="ghost"
               size="xs"
@@ -1501,6 +1683,9 @@ export function FavoritesView({
           x={menu.x}
           y={menu.y}
           busy={busy}
+          cutCount={0}
+          canMoveUp={false}
+          canMoveDown={false}
           onNewFolder={() => openCreateFolder(null)}
           onClose={() => setMenu(null)}
         />
@@ -1511,10 +1696,70 @@ export function FavoritesView({
           x={menu.x}
           y={menu.y}
           busy={busy}
+          cutCount={cutFiles.length}
+          canMoveUp={canMoveUp}
+          canMoveDown={canMoveDown}
           onRename={() => openRenameFolder(menuTarget.folder)}
           onNewFolder={() => openCreateFolder(menuTarget.folder.id)}
           onDelete={() => void removeFolder(menuTarget.folder)}
+          onMoveHere={() => {
+            const folder = menuTarget.folder
+            setMenu(null)
+            void moveCutToFolder(folder)
+          }}
+          onMoveUp={() => {
+            const folder = menuTarget.folder
+            setMenu(null)
+            moveFolderBy(folder, -1)
+          }}
+          onMoveDown={() => {
+            const folder = menuTarget.folder
+            setMenu(null)
+            moveFolderBy(folder, 1)
+          }}
+          onChangeParent={() => {
+            const folder = menuTarget.folder
+            setMenu(null)
+            setParentPicker({ folder, x: menu.x, y: menu.y })
+          }}
           onClose={() => setMenu(null)}
+        />
+      )}
+
+      {fileMenu && (
+        <FileContextMenu
+          file={fileMenu.file}
+          x={fileMenu.x}
+          y={fileMenu.y}
+          onMove={() => {
+            setFileMovePicker({ file: fileMenu.file, x: fileMenu.x, y: fileMenu.y })
+            setFileMenu(null)
+          }}
+          onClose={() => setFileMenu(null)}
+        />
+      )}
+      {fileMovePicker && (
+        <FavoriteFolderPopover
+          fileId={fileMovePicker.file.id}
+          currentFolderId={fileMovePicker.file.favorite_folder_id}
+          anchor={{ x: fileMovePicker.x, y: fileMovePicker.y }}
+          title="移動先"
+          onSelect={async (folderId) => {
+            const moved = await moveFiles([fileMovePicker.file], folderId)
+            if (!moved) throw new Error('移動できませんでした')
+          }}
+          onClose={() => setFileMovePicker(null)}
+        />
+      )}
+      {parentPicker && (
+        <FolderParentPicker
+          folder={parentPicker.folder}
+          folders={nodes}
+          x={parentPicker.x}
+          y={parentPicker.y}
+          busy={busy}
+          onSelect={(parentId) => void moveFolderToParent(parentPicker.folder, parentId)}
+          onClose={() => setParentPicker(null)}
         />
       )}
 

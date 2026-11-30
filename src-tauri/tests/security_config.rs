@@ -85,23 +85,6 @@ fn csp_allows_the_media_schemes_the_app_uses() {
 }
 
 #[test]
-fn main_window_allows_html5_drag_and_drop() {
-    let config = config();
-    let windows = config["app"]["windows"]
-        .as_array()
-        .expect("app.windows は配列");
-    let main = windows
-        .iter()
-        .find(|window| window["label"] == "main")
-        .expect("label=main のウィンドウが必要");
-    assert_eq!(
-        main["dragDropEnabled"],
-        Value::Bool(false),
-        "Windows で HTML5 D&D を有効にするには dragDropEnabled=false が必要"
-    );
-}
-
-#[test]
 fn asset_protocol_scope_is_limited_to_thumbnails() {
     let config = config();
     let scope = config["app"]["security"]["assetProtocol"]["scope"]
