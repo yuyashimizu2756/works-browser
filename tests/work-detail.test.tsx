@@ -302,6 +302,10 @@ describe('#99 作品詳細', () => {
     // 5,348,966 + 42,000 バイト
     expect(screen.getByText('5.1 MB')).toBeInTheDocument()
 
+    // ツールバーの「全選択」ボタンも同じ処理を呼ぶ
+    fireEvent.click(screen.getByRole('button', { name: '全選択' }))
+    await waitFor(() => expect(screen.getByText('2 件選択')).toBeInTheDocument())
+
     // 検索入力中は全選択しない（ダイアログも同じ）
     const input = document.createElement('input')
     document.body.append(input)

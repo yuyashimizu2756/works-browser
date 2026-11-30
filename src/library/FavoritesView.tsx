@@ -301,6 +301,14 @@ export function FavoritesView({
   >(null)
   const [menu, setMenu] = useState<FolderMenu | null>(null)
   const [draggingFiles, setDraggingFiles] = useState<FileSummary[]>([])
+  /**
+   * #86: dataTransfer.types は WebView2 / 環境によって dragstart で setData した
+   * カスタム MIME が見えないことがある。types に頼らず同じ origin のドラッグを
+   * 判定できるよう、dragstart で同期更新する ref も持つ。
+   */
+  const dragKindRef = useRef<'files' | 'folder' | null>(null)
+  const draggingFilesRef = useRef<FileSummary[]>([])
+  const draggingFolderRef = useRef<number | null>(null)
   const [dropTarget, setDropTarget] = useState<{
     id: number | null | 'root'
     position: FavoriteDropPosition
@@ -765,6 +773,9 @@ export function FavoritesView({
   const handleFileDragStart = useCallback(
     (file: FileSummary, event: ReactDragEvent<HTMLElement>) => {
       const files = selection.has(file.id) ? selectedFiles : [file]
+      dragKindRef.current = 'files'
+      draggingFilesRef.current = files
+      draggingFolderRef.current = null
       setDraggingFiles(files)
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData(FILE_DRAG_TYPE, JSON.stringify(files.map((item) => item.id)))
@@ -775,6 +786,9 @@ export function FavoritesView({
 
   const handleFolderDragStart = useCallback(
     (folder: FavoriteFolder, event: ReactDragEvent<HTMLElement>) => {
+      dragKindRef.current = 'folder'
+      draggingFilesRef.current = []
+      draggingFolderRef.current = folder.id
       setDraggingFiles([])
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData(FOLDER_DRAG_TYPE, String(folder.id))
@@ -784,6 +798,9 @@ export function FavoritesView({
   )
 
   const clearDrag = useCallback(() => {
+    dragKindRef.current = null
+    draggingFilesRef.current = []
+    draggingFolderRef.current = null
     setDraggingFiles([])
     setDropTarget(null)
   }, [])
@@ -794,18 +811,28 @@ export function FavoritesView({
       event.stopPropagation()
       const position = dropTarget?.position ?? 'inside'
       setDropTarget(null)
-      const rawFiles = event.dataTransfer.getData(FILE_DRAG_TYPE)
+      const rawFiles =
+        event.dataTransfer.getData(FILE_DRAG_TYPE) ||
+        (dragKindRef.current === 'files' && draggingFilesRef.current.length > 0
+          ? JSON.stringify(draggingFilesRef.current.map((item) => item.id))
+          : '')
       if (rawFiles) {
         // 「すべて」はフォルダではないので、ファイルは動かさない
         if (target === 'root') return
         const ids = new Set<number>(JSON.parse(rawFiles) as number[])
         const files = draggingFiles.length > 0
           ? draggingFiles
-          : feed.files.filter((file) => ids.has(file.id))
+          : draggingFilesRef.current.length > 0
+            ? draggingFilesRef.current
+            : feed.files.filter((file) => ids.has(file.id))
         void moveFiles(files, target)
         return
       }
-      const rawFolder = event.dataTransfer.getData(FOLDER_DRAG_TYPE)
+      const rawFolder =
+        event.dataTransfer.getData(FOLDER_DRAG_TYPE) ||
+        (dragKindRef.current === 'folder' && draggingFolderRef.current !== null
+          ? String(draggingFolderRef.current)
+          : '')
       if (!rawFolder) return
       if (target === null) {
         toast('フォルダは未分類へは移動できません')
@@ -841,13 +868,29 @@ export function FavoritesView({
   const handleDragOver = useCallback(
     (event: ReactDragEvent<HTMLElement>, target: number | null | 'root') => {
       const types = Array.from(event.dataTransfer.types)
-      const hasFile = types.includes(FILE_DRAG_TYPE)
-      const hasFolder = types.includes(FOLDER_DRAG_TYPE)
-      if (!hasFile && !hasFolder) return
-      if (hasFile && !hasFolder && target === 'root') return
-      if (hasFolder && target === null) return
+      const kind =
+        dragKindRef.current ??
+        (types.includes(FOLDER_DRAG_TYPE)
+          ? 'folder'
+          : types.includes(FILE_DRAG_TYPE)
+            ? 'files'
+            : null)
+      const hasFile = kind === 'files'
+      const hasFolder = kind === 'folder'
+
+      // #86: まず常に dragover を受け入れる。無効な組み合わせだけ dropEffect を
+      // `none` にして禁止カーソルを出す（types が見えない環境でも判定できる）。
       event.preventDefault()
       event.stopPropagation()
+
+      const valid =
+        (hasFile && target !== 'root') || (hasFolder && target !== null)
+      if (!valid) {
+        event.dataTransfer.dropEffect = 'none'
+        setDropTarget(null)
+        return
+      }
+
       event.dataTransfer.dropEffect = 'move'
       if (hasFolder && typeof target === 'number') {
         setDropTarget({
@@ -949,6 +992,7 @@ export function FavoritesView({
     empty,
     onThumbRetried: feed.retry,
     onFileDragStart: handleFileDragStart,
+    onFileDragEnd: clearDrag,
   }
 
   const toggleCollapsed = (id: number) => {
@@ -1229,11 +1273,7 @@ export function FavoritesView({
                     })
                   }
                 }}
-                onDragOver={(event) => {
-                  if (Array.from(event.dataTransfer.types).includes(FILE_DRAG_TYPE)) {
-                    handleDragOver(event, null)
-                  }
-                }}
+                onDragOver={(event) => handleDragOver(event, null)}
                 onDrop={(event) => handleDropOnFolder(event, null)}
                 className={[
                   'flex min-h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 pr-7 text-left text-[13px] transition-colors',
@@ -1403,6 +1443,16 @@ export function FavoritesView({
           />
 
           <div className="ml-auto flex flex-none items-center gap-3">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => void handleSelectAll()}
+              disabled={selectAllBusy || feed.total === 0}
+              title="すべて選択（Ctrl+A）"
+              data-select-all
+            >
+              全選択
+            </Button>
             <ToolbarCount total={feed.total} unit="ファイル" />
             <ThumbnailToggle
               visible={thumbnailsVisible}

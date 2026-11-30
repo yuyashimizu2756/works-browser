@@ -6,7 +6,7 @@
  * - 選択して Delete でお気に入りから外す（ファイルは消さない）
  * - ファイル / フォルダのドラッグ&ドロップ
  */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfig, FavoriteFolder, FilePage, FileQuery, FileSummary } from '../src/api'
 import { api } from '../src/api'
@@ -268,6 +268,62 @@ describe('#59 削除と移動', () => {
     })
 
     await waitFor(() => expect(api.moveFavoriteFolder).toHaveBeenCalledWith(3, 1, 1))
+  })
+
+  it('#86: dataTransfer.types にカスタム MIME が見えなくても、フォルダ行の dragover が move になる', async () => {
+    renderView()
+    await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(3))
+
+    const data = dataTransfer()
+    const tile = document.querySelector('[data-file-id="1"]') as HTMLElement
+    fireEvent.dragStart(tile, { dataTransfer: data })
+    // WebView2 で types が見えないケースを再現する
+    data.types.length = 0
+
+    const row = document.querySelector('[data-favorite-folder-row="3"]') as HTMLElement
+    const over = createEvent.dragOver(row, { dataTransfer: data })
+    fireEvent(row, over)
+    expect(over.defaultPrevented).toBe(true)
+    expect(data.dropEffect).toBe('move')
+
+    fireEvent.drop(row, { dataTransfer: data })
+    await waitFor(() => expect(api.setFileFavorite).toHaveBeenCalledWith(1, true, 3))
+  })
+
+  it('#86: ファイルは未分類へ落とせるが、フォルダは未分類で禁止になる', async () => {
+    renderView()
+    await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(3))
+    const uncategorized = document.querySelector(
+      '[data-favorite-scope="uncategorized"]',
+    ) as HTMLElement
+
+    // ファイル → 未分類は有効（move）
+    const fileData = dataTransfer()
+    fireEvent.dragStart(document.querySelector('[data-file-id="1"]') as HTMLElement, {
+      dataTransfer: fileData,
+    })
+    fileData.types.length = 0
+    const fileOver = createEvent.dragOver(uncategorized, { dataTransfer: fileData })
+    fireEvent(uncategorized, fileOver)
+    expect(fileOver.defaultPrevented).toBe(true)
+    expect(fileData.dropEffect).toBe('move')
+    fireEvent.drop(uncategorized, { dataTransfer: fileData })
+    await waitFor(() => expect(api.setFileFavorite).toHaveBeenCalledWith(1, true))
+
+    // フォルダ → 未分類は不可（none）。drop しても移動しない
+    const folderData = dataTransfer()
+    fireEvent.dragStart(document.querySelector('[data-favorite-folder-row="3"]') as HTMLElement, {
+      dataTransfer: folderData,
+    })
+    folderData.types.length = 0
+    const folderOver = createEvent.dragOver(uncategorized, { dataTransfer: folderData })
+    fireEvent(uncategorized, folderOver)
+    expect(folderOver.defaultPrevented).toBe(true)
+    expect(folderData.dropEffect).toBe('none')
+
+    fireEvent.drop(uncategorized, { dataTransfer: folderData })
+    await Promise.resolve()
+    expect(api.moveFavoriteFolder).not.toHaveBeenCalled()
   })
 
   it('フォルダ削除の確認には未分類へ移る件数を出す', async () => {
@@ -546,6 +602,10 @@ describe('#67 名前変更・メニューを見つけやすくする', () => {
 
     fireEvent.keyDown(window, { key: 'a', code: 'KeyA', ctrlKey: true })
 
+    await waitFor(() => expect(screen.getByText(`${files.length} 件選択`)).toBeInTheDocument())
+
+    // ツールバーの「全選択」ボタンも同じ処理を呼ぶ
+    fireEvent.click(screen.getByRole('button', { name: '全選択' }))
     await waitFor(() => expect(screen.getByText(`${files.length} 件選択`)).toBeInTheDocument())
   })
 })

@@ -126,4 +126,18 @@ describe('#86 Ctrl+A（作品一覧・ファイル一覧）', () => {
     await waitFor(() => expect(screen.getByText('2 件選択')).toBeInTheDocument())
     expect(screen.getByText('2.9 KB')).toBeInTheDocument()
   })
+
+  it.each([
+    ['works', '[data-work-id]'],
+    ['files', '[data-file-id]'],
+    ['timeline', '[data-work-id]'],
+  ] as const)('ツールバーの「全選択」ボタンでも全件選択する（%s）', async (mode, selector) => {
+    renderLibrary(mode)
+    await waitFor(() => expect(document.querySelectorAll(selector).length).toBe(2))
+
+    fireEvent.click(screen.getByRole('button', { name: '全選択' }))
+
+    await waitFor(() => expect(screen.getByText('2 件選択')).toBeInTheDocument())
+    expect(screen.getByText('2.9 KB')).toBeInTheDocument()
+  })
 })

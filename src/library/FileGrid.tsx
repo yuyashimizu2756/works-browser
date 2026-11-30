@@ -105,6 +105,8 @@ type Props = {
   onThumbRetried?: () => void
   /** #59: お気に入り管理画面で、ファイルをフォルダへドラッグする。 */
   onFileDragStart?: (file: FileSummary, event: ReactDragEvent<HTMLElement>) => void
+  /** #86: ドラッグ終了（キャンセル含む）で、移動先の強調を解除する。 */
+  onFileDragEnd?: () => void
 }
 
 const KIND_TINT: Record<FileSummary['kind'], string> = {
@@ -142,6 +144,7 @@ function FileTile({
   onToggleFavorite,
   onThumbRetried,
   onFileDragStart,
+  onFileDragEnd,
 }: {
   file: FileSummary
   rootLabel: string
@@ -157,6 +160,7 @@ function FileTile({
   onToggleFavorite?: (file: FileSummary, next: boolean, folderId: number | null) => Promise<void>
   onThumbRetried?: () => void
   onFileDragStart?: (file: FileSummary, event: ReactDragEvent<HTMLElement>) => void
+  onFileDragEnd?: () => void
 }) {
   const [imageFailed, setImageFailed] = useState(false)
   /** #51 / #57: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
@@ -388,6 +392,7 @@ function FileTile({
             }
           : undefined
       }
+      onDragEnd={onFileDragEnd}
       title={`${file.work_title} — ${file.rel_path}`}
       aria-label={`${file.name}（${file.work_title}、${formatBytes(file.bytes)}）`}
       onPointerDown={handleTilePointerDown}
@@ -786,6 +791,7 @@ export function FileGrid({
   onClearSelection,
   onThumbRetried,
   onFileDragStart,
+  onFileDragEnd,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
@@ -1039,6 +1045,7 @@ export function FileGrid({
                       onToggleFavorite={onToggleFavorite}
                       onThumbRetried={onThumbRetried}
                       onFileDragStart={onFileDragStart}
+                      onFileDragEnd={onFileDragEnd}
                     />
                   ))}
                   {Array.from({ length: columns - rowFiles.length }, (_, index) => (

@@ -1448,6 +1448,16 @@ export function LibraryView({
         />
 
         <div className="ml-auto flex flex-none items-center gap-3">
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => void handleSelectAll()}
+            disabled={selectAllBusy || feed.total === 0}
+            title="すべて選択（Ctrl+A）"
+            data-select-all
+          >
+            全選択
+          </Button>
           <FavoriteToggle active={false} onToggle={showFavoriteFiles} />
           <ToolbarCount total={feed.total} unit="作品" />
           <ThumbnailToggle
