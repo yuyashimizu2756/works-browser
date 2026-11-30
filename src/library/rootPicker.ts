@@ -2,14 +2,12 @@ import { isTauri } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { PathCheck } from '../api'
 
-/** ダイアログ / ドロップで受け取った候補。深さを選んで追加するステップに使う。 */
+/** フォルダ選択ダイアログで受け取った候補。深さを選んで追加するステップに使う。 */
 export type PendingRoots = {
   /** フォルダだけを検証済みで保持する（ファイルは `skippedFiles` に数える）。 */
   checks: PathCheck[]
-  /** 一緒に落とされたファイルなど、フォルダ以外の件数。 */
+  /** 一緒に選ばれたファイルなど、フォルダ以外の件数。 */
   skippedFiles: number
-  /** どこから来たか（文言の出し分け用）。 */
-  source: 'picker' | 'drop'
 }
 
 export const NOT_DESKTOP_MESSAGE =
