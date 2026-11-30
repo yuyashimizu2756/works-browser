@@ -5,9 +5,10 @@
 //! ffmpeg `-i` の出力（stderr）からコンテナ・映像 / 音声コーデックを読み、
 //! ライトボックスに理由を出せるようにする。
 //!
-//! 変換は `libx264`（音声はコピー）で行い、**元ファイルは変更せず**同じ
-//! フォルダへ `<name>.h264.mp4` を書き出す。変換中は `convert://progress`
-//! で 0–100 の進捗を流す。
+//! 変換は常に MP4（H.264 + AAC）で行い、**元ファイルは変更せず**同じ
+//! フォルダへ `<name>.h264.mp4` を書き出す。音声はまずコピーを試し、
+//! MP4 に入らない音声（DTS / TrueHD など）は AAC へ再エンコードして再試行する。
+//! 変換中は `convert://progress` で 0–100 の進捗を流す。
 //!
 //! #84: 出力は一時ファイルに書いて成功時だけ rename する。既に
 //! `<name>.h264.mp4` がある場合は `<name>.h264-2.mp4` のように別名を使い、
@@ -196,35 +197,51 @@ fn temp_output_path(output: &Path) -> PathBuf {
     output.with_file_name(temp)
 }
 
+/// #86: 変換時の音声の扱い。まずコピーを試し、失敗したら AAC へ再エンコードする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioMode {
+    /// `-c:a copy`（MP4 に入る音声なら再エンコードしない）。
+    Copy,
+    /// `-c:a aac`（DTS / TrueHD など MP4 に入らない音声のフォールバック）。
+    Aac,
+}
+
+/// #86: 音声の試行順。テストできるよう純粋な定数にしている。
+pub const AUDIO_FALLBACK_MODES: [AudioMode; 2] = [AudioMode::Copy, AudioMode::Aac];
+
 /// #84: ffmpeg の引数（`-hide_banner` / `-nostdin` を除く）。テストできるよう
 /// 純粋関数にしている。`output` は一時ファイルでも最終ファイルでもよい。
-pub fn ffmpeg_args(input: &Path, output: &Path) -> Vec<OsString> {
+pub fn ffmpeg_args(input: &Path, output: &Path, audio: AudioMode) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-loglevel", "error", "-y", "-i"]
         .iter()
         .map(OsString::from)
         .collect();
     args.push(input.as_os_str().to_os_string());
     for value in [
-        // 映像だけ H.264 へ。音声はコピー（要件どおり再エンコードしない）。
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-crf",
-        "20",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "copy",
+        // 映像だけ H.264 へ。音声は呼び出し側が選んだモード（まずコピー）。
+        "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-c:a",
+    ] {
+        args.push(OsString::from(value));
+    }
+    match audio {
+        AudioMode::Copy => args.push(OsString::from("copy")),
+        AudioMode::Aac => {
+            args.push(OsString::from("aac"));
+            args.push(OsString::from("-b:a"));
+            args.push(OsString::from("192k"));
+        }
+    }
+    for value in [
         "-movflags",
         "+faststart",
         "-progress",
         "pipe:1",
         "-nostats",
+        // #86: 一時ファイルは拡張子が `.part` なので、ffmpeg に MP4 を明示する
+        //（拡張子から出力形式を推測させない）。
+        "-f",
+        "mp4",
     ] {
         args.push(OsString::from(value));
     }
@@ -245,7 +262,7 @@ pub fn parse_progress_line(line: &str, total_us: Option<i64>) -> Option<u8> {
     Some((micros.saturating_mul(100) / total_us).clamp(0, 99) as u8)
 }
 
-/// 実際の ffmpeg で H.264（音声コピー）へ変換する。
+/// 実際の ffmpeg で H.264（音声はコピー、失敗時は AAC）へ変換する。
 ///
 /// 元ファイルは読むだけで、書き込みは常に [`h264_output_path`] の別ファイルへ行う。
 pub fn transcode_to_h264(
@@ -322,9 +339,29 @@ fn run_ffmpeg(
     duration_ms: Option<i64>,
     on_progress: &mut dyn FnMut(u8),
 ) -> Result<(), String> {
+    let mut last_error = None;
+    // #86: まず音声コピー。DTS / TrueHD など MP4 に入らない音声は失敗するので、
+    // AAC へ再エンコードしてもう一度だけ試す。映像が原因の失敗なら同じ理由で終わる。
+    for audio in AUDIO_FALLBACK_MODES {
+        match run_ffmpeg_once(ffmpeg, input, output, duration_ms, on_progress, audio) {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "H.264 に変換できません".to_string()))
+}
+
+fn run_ffmpeg_once(
+    ffmpeg: &Path,
+    input: &Path,
+    output: &Path,
+    duration_ms: Option<i64>,
+    on_progress: &mut dyn FnMut(u8),
+    audio: AudioMode,
+) -> Result<(), String> {
     let mut command = ffmpeg_command(ffmpeg);
     command
-        .args(ffmpeg_args(input, output))
+        .args(ffmpeg_args(input, output, audio))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -498,7 +535,7 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
     fn builds_ffmpeg_arguments_for_h264_with_audio_copy() {
         let input = Path::new("C:\\work\\clip.mp4");
         let output = Path::new("C:\\work\\.clip.h264.mp4.123.part");
-        let args: Vec<String> = ffmpeg_args(input, output)
+        let args: Vec<String> = ffmpeg_args(input, output, AudioMode::Copy)
             .into_iter()
             .map(|value| value.to_string_lossy().into_owned())
             .collect();
@@ -530,9 +567,61 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
                 "-progress",
                 "pipe:1",
                 "-nostats",
+                "-f",
+                "mp4",
                 "C:\\work\\.clip.h264.mp4.123.part",
             ]
         );
+    }
+
+    #[test]
+    fn builds_aac_fallback_arguments_for_audio_that_mp4_cannot_copy() {
+        let input = Path::new("C:\\work\\clip.mkv");
+        let output = Path::new("C:\\work\\.clip.h264.mp4.123.part");
+        let args: Vec<String> = ffmpeg_args(input, output, AudioMode::Aac)
+            .into_iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(
+            args,
+            vec![
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                "C:\\work\\clip.mkv",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "-f",
+                "mp4",
+                "C:\\work\\.clip.h264.mp4.123.part",
+            ]
+        );
+    }
+
+    #[test]
+    fn tries_audio_copy_first_and_aac_second() {
+        assert_eq!(AUDIO_FALLBACK_MODES, [AudioMode::Copy, AudioMode::Aac]);
     }
 
     #[test]

@@ -289,4 +289,25 @@ describe('#99 作品詳細', () => {
     fireEvent.click(back)
     expect(onBack).toHaveBeenCalledTimes(1)
   })
+
+  it('Ctrl+A でこの作品のファイルを全選択し、件数と合計サイズを出す（#86）', async () => {
+    renderDetail()
+    await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(2))
+
+    fireEvent.keyDown(window, { key: 'a', code: 'KeyA', ctrlKey: true })
+
+    await waitFor(() =>
+      expect(screen.getByText('2 件選択')).toBeInTheDocument(),
+    )
+    // 5,348,966 + 42,000 バイト
+    expect(screen.getByText('5.1 MB')).toBeInTheDocument()
+
+    // 検索入力中は全選択しない（ダイアログも同じ）
+    const input = document.createElement('input')
+    document.body.append(input)
+    fireEvent.keyDown(input, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await Promise.resolve()
+    expect(screen.getByText('2 件選択')).toBeInTheDocument()
+    input.remove()
+  })
 })

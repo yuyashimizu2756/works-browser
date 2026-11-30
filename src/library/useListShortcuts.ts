@@ -8,9 +8,13 @@
  */
 import { useEffect, useRef } from 'react'
 import { resolveListShortcut } from '../lib/shortcuts'
+import type { GridDirection } from '../lib/shortcuts'
+import { useHoldRepeat } from '../lib/useHoldRepeat'
 
 export type ListShortcutHandlers = {
   onFocusMove?: (delta: 1 | -1) => void
+  /** #86: 矢印キーによるグリッドのフォーカス移動。 */
+  onFocusGrid?: (direction: GridDirection) => void
   onRate?: (rating: number | null) => void
   onFavorite?: () => void
   onTogglePlay?: () => void
@@ -25,11 +29,18 @@ type Options = ListShortcutHandlers & {
 export function useListShortcuts({ enabled = true, ...handlers }: Options) {
   const handlersRef = useRef(handlers)
   handlersRef.current = handlers
+  const { start: startHold, stop: stopHold } = useHoldRepeat()
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled) {
+      // ライトボックス / ダイアログが開いたら押しっぱなしの移動も止める
+      stopHold()
+      return
+    }
 
     const onKeyDown = (event: KeyboardEvent) => {
+      // 行・ツリーなど先に処理したハンドラのキーは奪わない
+      if (event.defaultPrevented) return
       // 比較ビュー・ライトボックス・設定などのダイアログ表示中は下の画面を動かさない
       if (document.querySelector('[role="dialog"]')) return
 
@@ -43,6 +54,17 @@ export function useListShortcuts({ enabled = true, ...handlers }: Options) {
         case 'focus':
           if (current.onFocusMove) {
             current.onFocusMove(action.delta)
+            handled = true
+          }
+          break
+        case 'focus-grid':
+          if (current.onFocusGrid) {
+            // #86: 初回はすぐ動かし、押しっぱなしの自動リピートは自前のタイマーに任せる
+            //（OS のキーリピートと二重に動かさない）。
+            if (!event.repeat) {
+              current.onFocusGrid(action.direction)
+              startHold(() => handlersRef.current.onFocusGrid?.(action.direction))
+            }
             handled = true
           }
           break
@@ -85,7 +107,17 @@ export function useListShortcuts({ enabled = true, ...handlers }: Options) {
       }
     }
 
+    // 矢印を離したらリピートを止める（押しっぱなしの連続移動）
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key.startsWith('Arrow')) stopHold()
+    }
+
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [enabled])
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      stopHold()
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [enabled, startHold, stopHold])
 }

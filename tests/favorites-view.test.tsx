@@ -537,4 +537,15 @@ describe('#67 名前変更・メニューを見つけやすくする', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.renameFavoriteFolder).not.toHaveBeenCalled()
   })
+
+  it('Ctrl+A でお気に入り一覧の全件を選択する（#86）', async () => {
+    await renderTree()
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-file-id]').length).toBe(files.length),
+    )
+
+    fireEvent.keyDown(window, { key: 'a', code: 'KeyA', ctrlKey: true })
+
+    await waitFor(() => expect(screen.getByText(`${files.length} 件選択`)).toBeInTheDocument())
+  })
 })

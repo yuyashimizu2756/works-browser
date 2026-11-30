@@ -48,7 +48,7 @@ describe('#82 コーデック判定', () => {
 describe('#82 ライトボックスに残す案内', () => {
   it('HEVC は理由と H.264 への変換を案内する', () => {
     expect(playbackReason(probe('hevc'))).toBe(
-      'この動画は HEVC（H.265）のため再生できません。H.264 に変換すると見られます。',
+      'この動画は HEVC（H.265）のため再生できません。H.264 に変換すると見られる場合があります。',
     )
   })
 
@@ -72,16 +72,14 @@ describe('#82 ライトボックスに残す案内', () => {
   })
 })
 
-describe('#82 変換ボタンの出し分け', () => {
-  it('HEVC・不明・その他のコーデックでは変換できる', () => {
+describe('#82 変換ボタンの出し分け（#86 で全ケースに）', () => {
+  it('再生に失敗したら、コーデックが何であっても変換できる', () => {
     expect(canConvertToH264(probe('hevc'))).toBe(true)
     expect(canConvertToH264(probe(null))).toBe(true)
     expect(canConvertToH264(null)).toBe(true)
     expect(canConvertToH264(probe('vp9'))).toBe(true)
-  })
-
-  it('既に H.264 なら変換ボタンを出さない', () => {
-    expect(canConvertToH264(probe('h264'))).toBe(false)
+    // H.264-in-MKV のような「コーデックは対応だがコンテナで再生できない」場合も
+    expect(canConvertToH264(probe('h264'))).toBe(true)
   })
 })
 

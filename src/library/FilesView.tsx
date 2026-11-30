@@ -9,7 +9,7 @@ import { canCompare } from '../lib/compare'
 import { favoriteToastMessage, favoriteFolderName, resolveFavoriteClick } from '../lib/favorite'
 import { describeError, formatBytes, formatCount } from '../lib/format'
 import { clampLightboxIndex } from '../lib/lightbox'
-import { selectWorks } from '../lib/selection'
+import { selectAllWorks, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
 import type { LibraryViewMode } from '../lib/viewMode'
@@ -17,6 +17,7 @@ import type { DeleteIntent } from './DeleteFlow'
 import { FileGrid } from './FileGrid'
 import type { SortDir } from './sortPrefs'
 import { useThumbnailVisibility } from './thumbnailVisibility'
+import { focusGridItem } from './listFocus'
 import { useListShortcuts } from './useListShortcuts'
 import type { ActiveFilterChip } from './Toolbar'
 import {
@@ -242,6 +243,7 @@ export function FilesView({
     () => new Map((initialSelection ?? []).map((file) => [file.id, file])),
   )
   const anchorRef = useRef<number | null>(null)
+  const [selectAllBusy, setSelectAllBusy] = useState(false)
   const selectedIds = useMemo(() => new Set(selection.keys()), [selection])
   const selectedFiles = useMemo(() => [...selection.values()], [selection])
   const selectedBytes = useMemo(
@@ -277,6 +279,23 @@ export function FilesView({
     },
     [feed.files, selection],
   )
+
+  /** #86: Ctrl+A で絞り込み結果の全件（未読み込み分も）を選択する。 */
+  const handleSelectAll = useCallback(async () => {
+    if (selectAllBusy || feed.total === 0) return
+    setSelectAllBusy(true)
+    showToast('全件を読み込み中…')
+    try {
+      const all = await feed.loadAll()
+      setSelection(selectAllWorks(all))
+      anchorRef.current = all[0]?.id ?? null
+      showToast(`${formatCount(all.length)} 件を選択しました`)
+    } catch (cause) {
+      showToast(`全選択に失敗しました: ${describeError(cause)}`)
+    } finally {
+      setSelectAllBusy(false)
+    }
+  }, [feed.total, feed.loadAll, selectAllBusy, showToast])
 
   /** F: フォーカス中（1 件だけ選択中ならそのファイル）の★を切り替える。 */
   const handleKeyboardFavorite = useCallback(() => {
@@ -314,6 +333,9 @@ export function FilesView({
   useListShortcuts({
     enabled: lightboxIndex === null,
     onFavorite: handleKeyboardFavorite,
+    onFocusGrid: (direction) => {
+      focusGridItem({ selector: '[data-file-id]', direction })
+    },
   })
 
 
@@ -332,6 +354,12 @@ export function FilesView({
       ) {
         return
       }
+      if (event.ctrlKey && !event.altKey && event.metaKey === false && event.key.toLowerCase() === 'a') {
+        if (document.querySelector('[role="dialog"]')) return
+        event.preventDefault()
+        void handleSelectAll()
+        return
+      }
       if (event.key === 'Delete' && selection.size > 0) {
         if (document.querySelector('[role="dialog"]')) return
         event.preventDefault()
@@ -343,7 +371,7 @@ export function FilesView({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [clearSelection, handleDelete, lightboxIndex, selection.size])
+  }, [clearSelection, handleDelete, handleSelectAll, lightboxIndex, selection.size])
 
   const rootLabels = new Map(roots.map(({ root }) => [root.id, root.label]))
   const activeFilterCount =

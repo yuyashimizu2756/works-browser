@@ -46,6 +46,8 @@ function singlePage(works: WorkSummary[]): (query: WorkQuery) => Promise<WorkPag
 function renderTimeline(options: {
   source: (query: WorkQuery) => Promise<WorkPage>
   thumbnailsVisible?: boolean
+  onSelectAll?: (works: WorkSummary[]) => void
+  selectionBytes?: number
 }) {
   const view = render(
     <TimelineView
@@ -59,6 +61,8 @@ function renderTimeline(options: {
       selectedIds={new Set<number>()}
       onOpenWork={() => {}}
       onToggle={() => {}}
+      onSelectAll={options.onSelectAll}
+      selectionBytes={options.selectionBytes}
     />,
   )
   const scroller = view.container.querySelector('[data-timeline]') as HTMLDivElement
@@ -206,5 +210,25 @@ describe('TimelineView', () => {
     const sticky = container.querySelector('[aria-hidden="true"] h2')
     expect(sticky).not.toBeNull()
     expect(sticky).toHaveTextContent('2026-11-25（水）・1 件')
+  })
+
+  it('Ctrl+A で全件を読み出して選択し、検索入力中は動かさない', async () => {
+    const works = [
+      makeWork({ id: 1, mtime: local(2026, 10, 26, 9) }),
+      makeWork({ id: 2, mtime: local(2026, 10, 25, 18) }),
+    ]
+    const onSelectAll = vi.fn()
+    const { scroller } = renderTimeline({ source: singlePage(works), onSelectAll })
+    await waitFor(() => expect(scroller).toHaveAttribute('data-sections', '2'))
+
+    fireEvent.keyDown(window, { key: 'a', code: 'KeyA', ctrlKey: true })
+    await waitFor(() => expect(onSelectAll).toHaveBeenCalledTimes(1))
+    expect(onSelectAll.mock.calls[0][0].map((work: WorkSummary) => work.id)).toEqual([1, 2])
+
+    const input = document.createElement('input')
+    document.body.append(input)
+    fireEvent.keyDown(input, { key: 'a', code: 'KeyA', ctrlKey: true })
+    expect(onSelectAll).toHaveBeenCalledTimes(1)
+    input.remove()
   })
 })

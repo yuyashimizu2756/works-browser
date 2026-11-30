@@ -82,11 +82,25 @@ describe('resolveListShortcut', () => {
     expect(resolveListShortcut(press(' ', { ctrlKey: true }))).toBeNull()
   })
 
-  it('既存の / 検索・Delete・矢印キーは奪わない', () => {
+  it('既存の / 検索・Delete は奪わず、矢印はグリッドのフォーカス移動に解決する（#86）', () => {
     expect(resolveListShortcut(press('/'))).toBeNull()
     expect(resolveListShortcut(press('Delete'))).toBeNull()
-    expect(resolveListShortcut(press('ArrowLeft'))).toBeNull()
-    expect(resolveListShortcut(press('ArrowRight'))).toBeNull()
+    expect(resolveListShortcut(press('ArrowLeft'))).toEqual({
+      kind: 'focus-grid',
+      direction: 'left',
+    })
+    expect(resolveListShortcut(press('ArrowRight'))).toEqual({
+      kind: 'focus-grid',
+      direction: 'right',
+    })
+    expect(resolveListShortcut(press('ArrowUp'))).toEqual({
+      kind: 'focus-grid',
+      direction: 'up',
+    })
+    expect(resolveListShortcut(press('ArrowDown'))).toEqual({
+      kind: 'focus-grid',
+      direction: 'down',
+    })
   })
 
   it('IME 変換中は無効', () => {

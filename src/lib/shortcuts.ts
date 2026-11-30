@@ -28,11 +28,16 @@ export type KeyInput = {
 
 export type ListShortcut =
   | { kind: 'focus'; delta: 1 | -1 }
+  /** #86: グリッドの矢印フォーカス移動。 */
+  | { kind: 'focus-grid'; direction: GridDirection }
   | { kind: 'rate'; rating: number | null }
   | { kind: 'favorite' }
   | { kind: 'toggle-play' }
   | { kind: 'open' }
   | { kind: 'close' }
+
+/** #86: グリッドのフォーカス移動方向。 */
+export type GridDirection = 'left' | 'right' | 'up' | 'down'
 
 /**
  * ショートカット一覧の分類。並び順がそのままモーダルの表示順になる。
@@ -66,6 +71,7 @@ export type ShortcutMatch = {
 /** 一覧・詳細の `resolveListShortcut` が返す動作。 */
 type ListIntent =
   | { kind: 'focus'; delta: 1 | -1 }
+  | { kind: 'focus-grid'; direction: GridDirection }
   | { kind: 'rate' }
   | { kind: 'favorite' }
   | { kind: 'toggle-play' }
@@ -113,6 +119,39 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     description: '前の作品・ファイルへフォーカス',
     match: { key: ['k', 'K'] },
     list: { kind: 'focus', delta: -1 },
+  },
+  // #86: グリッドのフォーカス移動。押しっぱなしで連続移動する（選択は変えない）。
+  {
+    id: 'focus-grid-left',
+    group: 'list',
+    keys: '←',
+    description: '左の作品・ファイルへフォーカス',
+    match: { key: 'ArrowLeft' },
+    list: { kind: 'focus-grid', direction: 'left' },
+  },
+  {
+    id: 'focus-grid-right',
+    group: 'list',
+    keys: '→',
+    description: '右の作品・ファイルへフォーカス',
+    match: { key: 'ArrowRight' },
+    list: { kind: 'focus-grid', direction: 'right' },
+  },
+  {
+    id: 'focus-grid-up',
+    group: 'list',
+    keys: '↑',
+    description: '上の作品・ファイルへフォーカス',
+    match: { key: 'ArrowUp' },
+    list: { kind: 'focus-grid', direction: 'up' },
+  },
+  {
+    id: 'focus-grid-down',
+    group: 'list',
+    keys: '↓',
+    description: '下の作品・ファイルへフォーカス',
+    match: { key: 'ArrowDown' },
+    list: { kind: 'focus-grid', direction: 'down' },
   },
   {
     id: 'rate',

@@ -51,12 +51,14 @@ import type { FavoriteDropPosition, FavoriteScope } from '../lib/favorites'
 import { useBackLayer } from '../lib/backLayer'
 import { describeError, formatBytes, formatCount } from '../lib/format'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
-import { selectWorks } from '../lib/selection'
+import { selectAllWorks, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
 import { matchesShortcut } from '../lib/shortcuts'
 import { FILE_KIND_FILTERS, FILE_SORTS } from '../lib/viewMode'
 import { FileGrid } from './FileGrid'
 import { FolderNameDialog } from './FolderNameDialog'
+import { focusGridItem } from './listFocus'
+import { useListShortcuts } from './useListShortcuts'
 import type { FolderNameDialogMode } from './FolderNameDialog'
 import {
   createFavoriteFolder,
@@ -405,6 +407,7 @@ export function FavoritesView({
   }, [folders, scope])
 
   const [selection, setSelection] = useState<Map<number, FileSummary>>(new Map())
+  const [selectAllBusy, setSelectAllBusy] = useState(false)
   const anchorRef = useRef<number | null>(null)
   const selectedIds = useMemo(() => new Set(selection.keys()), [selection])
   const selectedFiles = useMemo(() => [...selection.values()], [selection])
@@ -429,6 +432,23 @@ export function FavoritesView({
     },
     [feed.files, selection],
   )
+
+  /** #86: Ctrl+A でこの一覧（フォルダ / 検索の絞り込み結果）の全件を選択する。 */
+  const handleSelectAll = useCallback(async () => {
+    if (selectAllBusy || feed.total === 0) return
+    setSelectAllBusy(true)
+    toast('全件を読み込み中…')
+    try {
+      const all = await feed.loadAll()
+      setSelection(selectAllWorks(all))
+      anchorRef.current = all[0]?.id ?? null
+      toast(`${formatCount(all.length)} 件を選択しました`)
+    } catch (cause) {
+      toast(`全選択に失敗しました: ${describeError(cause)}`)
+    } finally {
+      setSelectAllBusy(false)
+    }
+  }, [feed.loadAll, feed.total, selectAllBusy])
 
   /**
    * 星を外す / 付ける（この画面ではほぼ「外す」）。
@@ -537,6 +557,14 @@ export function FavoritesView({
     [bench, busy],
   )
 
+  // #86: グリッドの矢印フォーカス（押しっぱなしで連続移動。選択は変えない）。
+  useListShortcuts({
+    enabled: lightboxIndex === null,
+    onFocusGrid: (direction) => {
+      focusGridItem({ selector: '[data-file-id]', direction })
+    },
+  })
+
   // Delete / Esc / Ctrl+A / F2（入力中とダイアログ表示中は奪わない）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -574,16 +602,15 @@ export function FavoritesView({
       }
       if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'a') {
         event.preventDefault()
-        const all = new Map(feed.files.map((file) => [file.id, file]))
-        setSelection(all)
+        void handleSelectAll()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
     clearSelection,
-    feed.files,
     folders,
+    handleSelectAll,
     lightboxIndex,
     openRenameFolder,
     removeSelected,
