@@ -6,6 +6,7 @@ pub mod dupes;
 pub mod exclude;
 pub mod index;
 pub mod media;
+pub mod media_probe;
 pub mod meta;
 mod move_work;
 pub mod playback_log;
@@ -118,6 +119,9 @@ pub fn run() {
             commands::update_settings,
             commands::clear_thumb_cache,
             commands::ffmpeg_probe,
+            // #82: 再生できない動画のコーデック判定と H.264 変換
+            commands::probe_media,
+            commands::convert_to_h264,
             commands::update_root,
             commands::delete_root,
             commands::generate_thumbs,
