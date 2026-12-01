@@ -693,11 +693,46 @@ pub fn get_work_summary(state: State<'_, AppState>, work_id: i64) -> Result<Work
         .ok_or_else(|| format!("作品 {work_id} が見つかりません"))
 }
 
+/// 作品詳細のファイル一覧の条件を組み立てる（#93）。
+///
+/// `dir` をそのまま `FileFilter` へ渡す。`None` のときの向きは
+/// `db::file_order_clause` の既定（`name` は昇順、それ以外は降順）。
+#[allow(clippy::too_many_arguments)]
+fn work_file_filter(
+    work_id: i64,
+    limit: Option<i64>,
+    offset: Option<i64>,
+    sort: Option<String>,
+    kind: Option<String>,
+    query: Option<String>,
+    meta_query: Option<String>,
+    dir: Option<String>,
+    include_intermediate: bool,
+) -> FileFilter {
+    FileFilter {
+        search: query,
+        kind: kind.filter(|value| !value.trim().is_empty()),
+        root_id: None,
+        work_id: Some(work_id),
+        favorite: None,
+        favorite_folder_id: None,
+        favorite_uncategorized: false,
+        meta_query: meta_query.filter(|value| !value.trim().is_empty()),
+        sort: sort.unwrap_or_else(|| "name".to_string()),
+        dir,
+        limit: limit.unwrap_or(300).clamp(1, 1000),
+        offset: offset.unwrap_or(0).max(0),
+        after_id: None,
+        include_intermediate,
+    }
+}
+
 /// 作品内のファイル一覧（#5 の作品詳細ギャラリー）。
 ///
 /// `list_files` と同じ絞り込み・並び順を受けるが、`work_id` で作品 1 件に固定する。
 /// UI は 300 件ずつ読み、仮想スクロールで 1,000 ファイルでも軽く動かす。
 /// `get_work_files` は `list_files` と同じ絞り込みを受けるため引数が多い。
+/// #93: `dir`（`asc` / `desc`）も UI の ↑/↓ から渡ってくる。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn get_work_files(
@@ -709,23 +744,19 @@ pub fn get_work_files(
     kind: Option<String>,
     query: Option<String>,
     meta_query: Option<String>,
+    dir: Option<String>,
 ) -> Result<FilePage, String> {
-    let filter = FileFilter {
-        search: query,
-        kind: kind.filter(|value| !value.trim().is_empty()),
-        root_id: None,
-        work_id: Some(work_id),
-        favorite: None,
-        favorite_folder_id: None,
-        favorite_uncategorized: false,
-        meta_query: meta_query.filter(|value| !value.trim().is_empty()),
-        sort: sort.unwrap_or_else(|| "name".to_string()),
-        dir: None,
-        limit: limit.unwrap_or(300).clamp(1, 1000),
-        offset: offset.unwrap_or(0).max(0),
-        after_id: None,
-        include_intermediate: include_intermediate(&state),
-    };
+    let filter = work_file_filter(
+        work_id,
+        limit,
+        offset,
+        sort,
+        kind,
+        query,
+        meta_query,
+        dir,
+        include_intermediate(&state),
+    );
     let conn = open(&state)?;
     db::find_files(&conn, &filter).map_err(|error| error_message(&error))
 }
@@ -1549,5 +1580,67 @@ mod tests {
         assert!(ConvertingGuard::acquire(&flag).is_none());
         drop(guard);
         assert!(ConvertingGuard::acquire(&flag).is_some());
+    }
+
+    /// #93: 作品詳細の ↑/↓。`dir` がコマンド層で捨てられず `find_files` まで届く。
+    #[test]
+    fn work_file_filter_keeps_dir_and_reaches_find_files() {
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+             VALUES ('C:\\root', 'C:\\root', 'root', 1, 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO works(id, root_id, rel_path, title, kind, file_count, total_bytes,
+                mtime, created_at, updated_at)
+             VALUES (1, 1, '作品A', '作品A', 'mixed', 3, 0, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        for (rel, name, kind, bytes, mtime) in [
+            ("作品A/b.png", "b.png", "image", 200_i64, 2_i64),
+            ("作品A/a.mp4", "a.mp4", "video", 1000, 1),
+            ("作品A/c.mp4", "c.mp4", "video", 3000, 3),
+        ] {
+            conn.execute(
+                "INSERT INTO files(work_id, rel_path, name, kind, bytes, duration_ms, mtime)
+                 VALUES (1, ?1, ?2, ?3, ?4, NULL, ?5)",
+                rusqlite::params![rel, name, kind, bytes, mtime],
+            )
+            .unwrap();
+        }
+
+        let names = |sort: &str, dir: Option<&str>| {
+            let filter = work_file_filter(
+                1,
+                None,
+                None,
+                Some(sort.to_string()),
+                None,
+                None,
+                None,
+                dir.map(str::to_string),
+                false,
+            );
+            assert_eq!(filter.dir.as_deref(), dir, "dir が条件に残る");
+            db::find_files(&conn, &filter)
+                .unwrap()
+                .files
+                .into_iter()
+                .map(|file| file.name)
+                .collect::<Vec<_>>()
+        };
+
+        // 名前は昇順 / 降順の両方が実際の並びに反映される。
+        assert_eq!(names("name", Some("asc")), ["a.mp4", "b.png", "c.mp4"]);
+        assert_eq!(names("name", Some("desc")), ["c.mp4", "b.png", "a.mp4"]);
+        // 更新日も同じ（mtime は a < b < c）。
+        assert_eq!(names("mtime", Some("asc")), ["a.mp4", "b.png", "c.mp4"]);
+        assert_eq!(names("mtime", Some("desc")), ["c.mp4", "b.png", "a.mp4"]);
+        // dir 省略時は従来どおり（name は昇順、それ以外は降順）。
+        assert_eq!(names("name", None), ["a.mp4", "b.png", "c.mp4"]);
+        assert_eq!(names("mtime", None), ["c.mp4", "b.png", "a.mp4"]);
     }
 }
