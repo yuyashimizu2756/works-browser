@@ -1707,17 +1707,24 @@ pub fn find_works(conn: &Connection, filter: &WorkFilter) -> Result<WorkPage> {
     Ok(WorkPage { works, total })
 }
 
-/// ファイルモードの並び順。未知の値はエラーにする。
-///
-/// `duration` は動画だけ値があるので、NULL（画像）を末尾へ送る。
-/// `DESC` では SQLite が NULL を最後に並べるため、`IS NULL` の式を挟まずに索引の順序で
-/// そのまま満たせる（#50: キーセットで全件ソートさせない）。
-fn file_order_clause(sort: &str, dir: Option<&str>) -> Result<String> {
-    let asc = match dir {
+/// ファイルモードの並び順の向き。`name` だけ昇順、ほかは降順が既定（#59）。
+fn file_sort_is_asc(sort: &str, dir: Option<&str>) -> bool {
+    match dir {
         Some("asc") => true,
         Some("desc") => false,
         _ => matches!(sort, "name"),
-    };
+    }
+}
+
+/// ファイルモードの並び順。未知の値はエラーにする。
+///
+/// `duration` は動画だけ値がある。#95 で「長さ」のときは画像を対象外にしたため、
+/// NULL は尺が未計測の動画だけになり実質ほぼ入らない。
+/// それでも SQLite は `ASC` で NULL を先頭、`DESC` で末尾に並べるので、向きによって
+/// NULL の位置は変わる。`IS NULL` の式を挟まず、索引の順序をそのまま満たせる
+/// （#50: キーセットで全件ソートさせない）。
+fn file_order_clause(sort: &str, dir: Option<&str>) -> Result<String> {
+    let asc = file_sort_is_asc(sort, dir);
     let dir = if asc { "ASC" } else { "DESC" };
     Ok(match sort {
         "mtime" | "" => format!("f.mtime {dir}, f.id {dir}"),
@@ -1768,6 +1775,12 @@ fn file_filter_clause(filter: &FileFilter) -> (String, Vec<Value>) {
         Some("video") => clauses.push("f.kind = 'video'".to_string()),
         Some("image") => clauses.push("f.kind = 'image'".to_string()),
         _ => {}
+    }
+    // #95: 「長さ」で並べるときは、長さを持つファイルだけを見せる。
+    // 画像は duration_ms が NULL なので対象外にする（件数・ページング・キーセットも
+    // この `WHERE` を共有する）。
+    if filter.sort == "duration" {
+        clauses.push("f.kind = 'video'".to_string());
     }
     if let Some(root_id) = filter.root_id {
         clauses.push("w.root_id = ?".to_string());
@@ -1859,12 +1872,23 @@ fn load_file_cursor(conn: &Connection, id: i64) -> Result<Option<FileCursor>> {
 }
 
 /// `after_id` の次から読むための条件と、ORDER BY を索引で満たすための索引名。
-fn file_keyset_clause(sort: &str, cursor: &FileCursor) -> (&'static str, String, Vec<Value>) {
+///
+/// #96: 比較の向き（`>` / `<`）と `f.id` の同値割りの向きは `dir` に合わせる。
+/// `dir` 未指定時の既定は `file_order_clause` と同じ（`name` は昇順、ほかは降順）。
+fn file_keyset_clause(
+    sort: &str,
+    dir: Option<&str>,
+    cursor: &FileCursor,
+) -> (&'static str, String, Vec<Value>) {
     // 並び順は `file_order_clause` と 1 対 1。最後の `f.id` で同値を割る。
+    let asc = file_sort_is_asc(sort, dir);
+    let cmp = if asc { ">" } else { "<" };
     match sort {
         "name" => (
             "idx_files_name",
-            "(f.name COLLATE NOCASE > ? OR (f.name COLLATE NOCASE = ? AND f.id > ?))".to_string(),
+            format!(
+                "(f.name COLLATE NOCASE {cmp} ? OR (f.name COLLATE NOCASE = ? AND f.id {cmp} ?))"
+            ),
             vec![
                 Value::Text(cursor.name.clone()),
                 Value::Text(cursor.name.clone()),
@@ -1873,17 +1897,34 @@ fn file_keyset_clause(sort: &str, cursor: &FileCursor) -> (&'static str, String,
         ),
         "size" => (
             "idx_files_bytes",
-            "(f.bytes, f.id) < (?, ?)".to_string(),
+            format!("(f.bytes, f.id) {cmp} (?, ?)"),
             vec![Value::Integer(cursor.bytes), Value::Integer(cursor.id)],
         ),
-        // 尺の無い画像（NULL）は末尾。NULL 群の中では id の降順が続く。
-        "duration" => match cursor.duration_ms {
-            None => (
+        // 尺の NULL は `ASC` で先頭、`DESC` で末尾（SQLite の仕様）。#95 により
+        // `sort=duration` は画像を含まないので、NULL は「尺が未計測の動画」だけ。
+        "duration" => match (asc, cursor.duration_ms) {
+            // 昇順: NULL 群（先頭）を抜けたら、残りはすべて後続。
+            (true, None) => (
+                "idx_files_duration",
+                "((f.duration_ms IS NULL AND f.id > ?) OR f.duration_ms IS NOT NULL)".to_string(),
+                vec![Value::Integer(cursor.id)],
+            ),
+            (true, Some(value)) => (
+                "idx_files_duration",
+                "(f.duration_ms > ? OR (f.duration_ms = ? AND f.id > ?))".to_string(),
+                vec![
+                    Value::Integer(value),
+                    Value::Integer(value),
+                    Value::Integer(cursor.id),
+                ],
+            ),
+            // 降順: NULL 群は末尾。NULL 群の中では id の降順が続く。
+            (false, None) => (
                 "idx_files_duration",
                 "(f.duration_ms IS NULL AND f.id < ?)".to_string(),
                 vec![Value::Integer(cursor.id)],
             ),
-            Some(value) => (
+            (false, Some(value)) => (
                 "idx_files_duration",
                 "(f.duration_ms IS NULL
                   OR f.duration_ms < ? OR (f.duration_ms = ? AND f.id < ?))"
@@ -1898,7 +1939,7 @@ fn file_keyset_clause(sort: &str, cursor: &FileCursor) -> (&'static str, String,
         // `mtime` / 空（`file_order_clause` が未知の並び順を先に弾く）
         _ => (
             "idx_files_mtime",
-            "(f.mtime, f.id) < (?, ?)".to_string(),
+            format!("(f.mtime, f.id) {cmp} (?, ?)"),
             vec![Value::Integer(cursor.mtime), Value::Integer(cursor.id)],
         ),
     }
@@ -1938,7 +1979,8 @@ fn file_page_query(
     if let Some(after_id) = filter.after_id.filter(|id| *id > 0) {
         match load_file_cursor(conn, after_id)? {
             Some(cursor) => {
-                let (hint, clause, cursor_values) = file_keyset_clause(&filter.sort, &cursor);
+                let (hint, clause, cursor_values) =
+                    file_keyset_clause(&filter.sort, filter.dir.as_deref(), &cursor);
                 index = Some(hint);
                 page_where = format!("({page_where}) AND {clause}");
                 values.extend(cursor_values);

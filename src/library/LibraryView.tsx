@@ -42,6 +42,7 @@ import {
 } from './smartFolders'
 import { marqueeSelect, selectAllWorks, selectedBytes as sumSelectedBytes, selectWorks } from '../lib/selection'
 import type { SelectModifiers } from '../lib/selection'
+import { fileKindForSort } from '../lib/viewMode'
 import type { LibraryViewMode } from '../lib/viewMode'
 import type { ThumbnailScopeTarget } from '../lib/thumbnailScope'
 import { compareItemsFromFiles, compareItemsFromWorks } from './compareItems'
@@ -260,7 +261,10 @@ export function LibraryView({
 
   // ファイルモードの絞り込み。モードを切り替えても保つため LibraryView が持つ
   const [fileSearch, setFileSearch] = useState('')
-  const [fileKind, setFileKind] = useState<FileKindFilter>('all')
+  // #95: 保存値が「長さ」なら、復元時も種類を「動画のみ」に揃える。
+  const [fileKind, setFileKind] = useState<FileKindFilter>(() =>
+    fileKindForSort(readFileSortPreference().sort, 'all'),
+  )
   const [fileRootId, setFileRootId] = useState<number | null>(initial.fileRootId)
   // #39: ファイルモードの並び順も保存値から始める（既定は更新日の新しい順）
   const [fileSort, setFileSort] = useState<FileSortKey>(() => readFileSortPreference().sort)
@@ -269,6 +273,9 @@ export function LibraryView({
   const changeFileSort = useCallback((key: FileSortKey) => {
     setFileSort(key)
     setFileSortDir(defaultFileDirFor(key))
+    // #95: 長さは動画にしか無いので、選んだら種類も「動画のみ」に切り替える
+    // （「画像のみ」＋「長さ」で空の一覧にならないように）。
+    setFileKind((current) => fileKindForSort(key, current))
   }, [])
   const toggleFileSortDir = useCallback(() => {
     setFileSortDir((current) => flipDir(current))
