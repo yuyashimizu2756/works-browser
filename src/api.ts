@@ -858,6 +858,8 @@ export const api = {
       limit: query.limit,
       offset: query.offset,
       sort: query.sort,
+      // #93: 作品詳細の ↑/↓ を最後の 1 ホップで捨てない（未指定は Rust 側の既定）。
+      dir: query.dir ?? null,
       kind: query.kind ?? null,
       query: query.search ?? null,
       metaQuery: query.metaQuery ?? null,

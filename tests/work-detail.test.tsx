@@ -100,6 +100,7 @@ function renderDetail(overrides: {
   thumbnailVisible?: boolean
   bench?: boolean
   onShowFavoriteFiles?: () => void
+  source?: (query: FileQuery) => Promise<FilePage>
 } = {}) {
   const onBack = overrides.onBack ?? vi.fn()
   const onDeleteWork = overrides.onDeleteWork ?? vi.fn()
@@ -112,7 +113,7 @@ function renderDetail(overrides: {
       thumbnailVisible={overrides.thumbnailVisible ?? false}
       onToggleThumbnails={vi.fn()}
       shielded={false}
-      source={source}
+      source={overrides.source ?? source}
       bench={overrides.bench ?? true}
       refreshToken={0}
       onDeleteWork={onDeleteWork}
@@ -257,6 +258,49 @@ describe('#99 作品詳細', () => {
     expect(
       within(toolbar).getByRole('button', { name: 'この作品のサムネイルを表示にする' }),
     ).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('#93 並び替えの ↑/↓ が 4 キーすべて feed の query に載る', async () => {
+    const queries: FileQuery[] = []
+    const capture = async (query: FileQuery): Promise<FilePage> => {
+      queries.push(query)
+      return { files: query.offset === 0 ? FILES : [], total: FILES.length }
+    }
+    renderDetail({ source: capture })
+
+    const lastQuery = () => queries[queries.length - 1]
+    const dirButton = () => screen.getByRole('button', { name: /クリックで(昇順|降順)/ })
+
+    // 既定は「更新日（新しい順）」
+    await waitFor(() => expect(lastQuery()?.dir).toBe('desc'))
+    expect(dirButton()).toHaveAccessibleName('降順（クリックで昇順）')
+
+    const cases = [
+      { label: '名前', sort: 'name', defaultDir: 'asc' },
+      { label: '更新日', sort: 'mtime', defaultDir: 'desc' },
+      { label: 'サイズ', sort: 'size', defaultDir: 'desc' },
+      { label: '長さ', sort: 'duration', defaultDir: 'desc' },
+    ] as const
+
+    for (const item of cases) {
+      fireEvent.click(screen.getByRole('button', { name: /^並び替え/ }))
+      fireEvent.click(screen.getByRole('menuitemradio', { name: item.label }))
+
+      await waitFor(() => expect(lastQuery()?.sort).toBe(item.sort))
+      // キーを変えるとそのキーの既定の向きへ戻る
+      await waitFor(() => expect(lastQuery()?.dir).toBe(item.defaultDir))
+      // アイコンの向き（aria-label）と実際に送る向きが一致する
+      expect(dirButton()).toHaveAccessibleName(
+        item.defaultDir === 'asc' ? '昇順（クリックで降順）' : '降順（クリックで昇順）',
+      )
+
+      const flipped = item.defaultDir === 'asc' ? 'desc' : 'asc'
+      fireEvent.click(dirButton())
+      await waitFor(() => expect(lastQuery()?.dir).toBe(flipped))
+      expect(dirButton()).toHaveAccessibleName(
+        flipped === 'asc' ? '昇順（クリックで降順）' : '降順（クリックで昇順）',
+      )
+    }
   })
 
   it('ファイルカードは 4:3・角丸 12・名前 1 行・メタ 2 行', async () => {
