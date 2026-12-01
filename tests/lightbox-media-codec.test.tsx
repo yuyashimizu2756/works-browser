@@ -116,24 +116,61 @@ function renderVideo(name = 'clip.mp4') {
   return { ...view, file, video }
 }
 
+const convertResult = {
+  path: 'D:\\Works\\root-1\\work-1\\clip.h264.mp4',
+  name: 'clip.h264.mp4',
+  bytes: 1024,
+  elapsed_ms: 500,
+  opened: true,
+}
+
+/**
+ * #98: API モックを既定値へ戻す。
+ *
+ * `mockRejectedValueOnce` / `mockImplementationOnce` は「次の 1 回」にしか効かない。
+ * 前のテストが残した呼び出しや実装を次へ持ち越さないよう、毎回まっさらに戻して
+ * から既定値を入れ直し、テスト本文で必要な分だけ上書きする。
+ */
+function resetApiMocks() {
+  vi.mocked(api.getFilePosition).mockReset().mockResolvedValue(null)
+  vi.mocked(api.saveFilePosition).mockReset().mockResolvedValue(undefined)
+  vi.mocked(api.openFile).mockReset().mockResolvedValue({ opened: true, removed: false })
+  vi.mocked(api.filePath)
+    .mockReset()
+    .mockResolvedValue('D:\\Works\\root-1\\work-1\\clip.mp4')
+  vi.mocked(api.playbackLog).mockReset().mockResolvedValue(undefined)
+  vi.mocked(api.dropMissingFile).mockReset().mockResolvedValue(false)
+  vi.mocked(api.probeMedia).mockReset().mockResolvedValue(hevcProbe)
+  vi.mocked(api.convertToH264).mockReset().mockResolvedValue(convertResult)
+}
+
+/**
+ * #98: 「H.264 に変換して開く」を、押せる状態になってから押す。
+ *
+ * このボタンは再生エラーが出た瞬間に描画されるが、コーデック判定（probe）が
+ * 終わるまでは `disabled`。要素が出た直後に押すとクリックが捨てられ、変換が
+ * 始まらないまま待ち続けてしまう（高負荷時にだけ起きる flaky の正体）。
+ * 押下後は API が実際に呼ばれたことまで待ち、クリックが届いたことを確かめる。
+ */
+async function clickConvertToH264() {
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'H.264 に変換して開く' })).toBeEnabled(),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'H.264 に変換して開く' }))
+  await waitFor(() => expect(api.convertToH264).toHaveBeenCalledTimes(1))
+}
+
 beforeEach(() => {
   events.handler = null
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  vi.mocked(api.probeMedia).mockReset()
-  vi.mocked(api.probeMedia).mockResolvedValue(hevcProbe)
-  vi.mocked(api.convertToH264).mockReset()
-  vi.mocked(api.convertToH264).mockResolvedValue({
-    path: 'D:\\Works\\root-1\\work-1\\clip.h264.mp4',
-    name: 'clip.h264.mp4',
-    bytes: 1024,
-    elapsed_ms: 500,
-    opened: true,
-  })
+  resetApiMocks()
 })
 
-afterEach(() => {
+afterEach(async () => {
+  // #98: 前のテストが残した非同期の状態更新を、次のテストへ持ち越さない
+  await act(async () => {})
   vi.restoreAllMocks()
 })
 
@@ -299,12 +336,9 @@ describe('#82 H.264 に変換して開く', () => {
     const { video } = renderVideo()
     fireEvent(video, new Event('error'))
 
-    const button = await screen.findByRole('button', {
-      name: 'H.264 に変換して開く',
-    })
-    fireEvent.click(button)
+    await clickConvertToH264()
 
-    await waitFor(() => expect(api.convertToH264).toHaveBeenCalledWith(7))
+    expect(api.convertToH264).toHaveBeenCalledWith(7)
     await waitFor(() =>
       expect(document.querySelector('[data-lightbox-converted]')?.textContent).toContain(
         'clip.h264.mp4',
@@ -324,10 +358,7 @@ describe('#82 H.264 に変換して開く', () => {
     const { video } = renderVideo()
     fireEvent(video, new Event('error'))
 
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'H.264 に変換して開く' }),
-    )
-    await waitFor(() => expect(api.convertToH264).toHaveBeenCalled())
+    await clickConvertToH264()
     await waitFor(() => expect(events.handler).not.toBeNull())
 
     act(() => {
@@ -336,13 +367,7 @@ describe('#82 H.264 に変換して開く', () => {
     expect(screen.getByText('変換中… 42%')).toBeInTheDocument()
 
     await act(async () => {
-      resolve({
-        path: 'D:\\Works\\root-1\\work-1\\clip.h264.mp4',
-        name: 'clip.h264.mp4',
-        bytes: 1024,
-        elapsed_ms: 500,
-        opened: true,
-      })
+      resolve(convertResult)
       await Promise.resolve()
     })
     await waitFor(() =>
@@ -367,10 +392,8 @@ describe('#82 H.264 に変換して開く', () => {
     const view = renderLightbox(files, 0)
     failVideo(getVideo(view.container))
 
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'H.264 に変換して開く' }),
-    )
-    await waitFor(() => expect(api.convertToH264).toHaveBeenCalledWith(7))
+    await clickConvertToH264()
+    expect(api.convertToH264).toHaveBeenCalledWith(7)
 
     // 変換はバックグラウンドで続く。表示だけ次のファイルに移る
     view.rerender(
@@ -393,13 +416,7 @@ describe('#82 H.264 に変換して開く', () => {
     )
 
     await act(async () => {
-      resolve({
-        path: 'D:\\Works\\root-1\\work-1\\clip.h264.mp4',
-        name: 'clip.h264.mp4',
-        bytes: 1024,
-        elapsed_ms: 500,
-        opened: true,
-      })
+      resolve(convertResult)
       await Promise.resolve()
     })
 
@@ -416,21 +433,15 @@ describe('#82 H.264 に変換して開く', () => {
     const { video } = renderVideo()
     fireEvent(video, new Event('error'))
 
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'H.264 に変換して開く' }),
-    )
+    // #98: probe が終わってボタンが押せるようになってから押す（押下は API 呼び出しまで確認）
+    await clickConvertToH264()
 
-    // CI の高負荷時でも描画が追いつくよう、待ち時間を明示する
-    await waitFor(
-      () =>
-        expect(document.querySelector('[data-lightbox-convert-error]')?.textContent).toContain(
-          'libx264 がありません',
-        ),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(document.querySelector('[data-lightbox-convert-error]')?.textContent).toContain(
+        'libx264 がありません',
+      ),
     )
-    // 既存の外部プレイヤーは引き続き使える（表示の追いつきを条件待ちする）
-    expect(
-      await screen.findByRole('button', { name: '外部プレイヤーで開く' }, { timeout: 3000 }),
-    ).toBeInTheDocument()
+    // 既存の外部プレイヤーは引き続き使える（同じ案内の中に並ぶ）
+    expect(screen.getByRole('button', { name: '外部プレイヤーで開く' })).toBeInTheDocument()
   })
 })
