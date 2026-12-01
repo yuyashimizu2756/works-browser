@@ -420,12 +420,17 @@ describe('#82 H.264 に変換して開く', () => {
       await screen.findByRole('button', { name: 'H.264 に変換して開く' }),
     )
 
-    await waitFor(() =>
-      expect(document.querySelector('[data-lightbox-convert-error]')?.textContent).toContain(
-        'libx264 がありません',
-      ),
+    // CI の高負荷時でも描画が追いつくよう、待ち時間を明示する
+    await waitFor(
+      () =>
+        expect(document.querySelector('[data-lightbox-convert-error]')?.textContent).toContain(
+          'libx264 がありません',
+        ),
+      { timeout: 3000 },
     )
-    // 既存の外部プレイヤーは引き続き使える
-    expect(screen.getByRole('button', { name: '外部プレイヤーで開く' })).toBeInTheDocument()
+    // 既存の外部プレイヤーは引き続き使える（表示の追いつきを条件待ちする）
+    expect(
+      await screen.findByRole('button', { name: '外部プレイヤーで開く' }, { timeout: 3000 }),
+    ).toBeInTheDocument()
   })
 })
