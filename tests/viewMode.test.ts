@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  fileKindForSort,
   initialShieldFromUrl,
   initialTabFromUrl,
   initialThumbnailsFromUrl,
@@ -63,5 +64,20 @@ describe('表示ラベル', () => {
     expect(VIEW_MODE_SHORTCUT.works).toBe('Alt+1')
     expect(VIEW_MODE_SHORTCUT.files).toBe('Alt+2')
     expect(VIEW_MODE_SHORTCUT.timeline).toBe('Alt+3')
+  })
+})
+
+describe('#95 長さで並べるときの種類', () => {
+  it('「長さ」を選ぶと種類は動画のみになる', () => {
+    expect(fileKindForSort('duration', 'all')).toBe('video')
+    expect(fileKindForSort('duration', 'image')).toBe('video')
+    expect(fileKindForSort('duration', 'video')).toBe('video')
+  })
+
+  it('ほかの並び順では種類を勝手に変えない', () => {
+    for (const sort of ['mtime', 'name', 'size'] as const) {
+      expect(fileKindForSort(sort, 'all')).toBe('all')
+      expect(fileKindForSort(sort, 'image')).toBe('image')
+    }
   })
 })

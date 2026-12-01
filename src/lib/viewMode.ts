@@ -60,6 +60,14 @@ export const FILE_KIND_FILTERS: { key: FileKindFilter; label: string }[] = [
 ]
 
 /**
+ * #95: 「長さ」で並べるときは画像を対象外にする（DB 側も `f.kind = 'video'` で絞る）。
+ * UI の種類表示もそれに追従させ、ほかの並び順では種類を勝手に変えない。
+ */
+export function fileKindForSort(sort: FileSortKey, kind: FileKindFilter): FileKindFilter {
+  return sort === 'duration' ? 'video' : kind
+}
+
+/**
  * 表示モードを順に切り替える（`works` → `files` → `timeline` → `works`）。
  *
  * ヘッダーのタブは直接モードを指定するが、トグル操作（将来のキーバインドや
