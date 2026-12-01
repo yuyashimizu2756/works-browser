@@ -1,10 +1,11 @@
-//! お気に入りフォルダ（#57）のテスト。
+//! お気に入りフォルダ（#57 / #88）のテスト。
 //!
 //! - フォルダの CRUD（並び順・件数）
 //! - 同じ親の同名拒否 / 別の親なら同名可
 //! - 削除で中身が未分類へ移り、ファイルは消えない（子孫フォルダも）
-//! - `set_file_favorite` のフォルダ指定と、解除時の `favorite_folder_id` クリア
-//! - 既存のお気に入り（v14 以前）は未分類のまま
+//! - 1 ファイル複数フォルダの所属・件数・未分類・移動
+//! - `set_file_favorite` の 1 クリック互換（追加 / 解除）
+//! - 既存のお気に入り（v15 以前）は未分類のまま
 
 use rusqlite::Connection;
 
@@ -35,13 +36,8 @@ fn seed(conn: &Connection) {
     .unwrap();
 }
 
-fn favorite_folder_id(conn: &Connection, file_id: i64) -> Option<i64> {
-    conn.query_row(
-        "SELECT favorite_folder_id FROM files WHERE id = ?1",
-        [file_id],
-        |row| row.get(0),
-    )
-    .unwrap()
+fn file_folders(conn: &Connection, file_id: i64) -> Vec<i64> {
+    db::list_file_folders(conn, file_id).unwrap()
 }
 
 fn favorite_flag(conn: &Connection, file_id: i64) -> bool {
@@ -52,6 +48,15 @@ fn favorite_flag(conn: &Connection, file_id: i64) -> bool {
     )
     .unwrap()
         != 0
+}
+
+fn folder_count(conn: &Connection, folder_id: i64) -> i64 {
+    db::list_favorite_folders(conn)
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.id == folder_id)
+        .unwrap()
+        .count
 }
 
 #[test]
@@ -149,7 +154,7 @@ fn delete_moves_files_to_uncategorized_and_keeps_children_out_of_the_way() {
     db::set_file_favorite(&conn, 2, true, Some(child.id)).unwrap();
     db::set_file_favorite(&conn, 3, true, None).unwrap();
 
-    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 1);
+    assert_eq!(folder_count(&conn, parent.id), 1);
 
     let removed = db::delete_favorite_folder(&conn, parent.id).unwrap();
     assert_eq!(removed.len(), 2, "親と子の両方が消える");
@@ -158,7 +163,7 @@ fn delete_moves_files_to_uncategorized_and_keeps_children_out_of_the_way() {
     // ファイルは消えず、お気に入りのまま未分類へ移る
     for id in [1, 2, 3] {
         assert!(favorite_flag(&conn, id));
-        assert_eq!(favorite_folder_id(&conn, id), None);
+        assert!(file_folders(&conn, id).is_empty());
     }
     let total: i64 = conn
         .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
@@ -176,26 +181,116 @@ fn set_file_favorite_moves_between_folders_and_clears_on_unfavorite() {
     let second = db::create_favorite_folder(&conn, None, "Second").unwrap();
 
     db::set_file_favorite(&conn, 1, true, Some(first.id)).unwrap();
-    assert_eq!(favorite_folder_id(&conn, 1), Some(first.id));
-    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 1);
+    assert_eq!(file_folders(&conn, 1), vec![first.id]);
+    assert_eq!(folder_count(&conn, first.id), 1);
 
-    // 未分類へ移動
+    // 未分類へ移動（所属をすべて外す）
     db::set_file_favorite(&conn, 1, true, None).unwrap();
-    assert_eq!(favorite_folder_id(&conn, 1), None);
-    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 0);
+    assert!(file_folders(&conn, 1).is_empty());
+    assert_eq!(folder_count(&conn, first.id), 0);
+    // 未分類でもお気に入り
+    assert!(favorite_flag(&conn, 1));
+    assert_eq!(db::favorite_file_counts(&conn).unwrap().uncategorized, 1);
 
-    // フォルダ間の移動
+    // フォルダ間の移動（1 クリックは単一所属に置き換える）
     db::set_file_favorite(&conn, 1, true, Some(second.id)).unwrap();
-    assert_eq!(favorite_folder_id(&conn, 1), Some(second.id));
+    assert_eq!(file_folders(&conn, 1), vec![second.id]);
 
-    // 解除すると favorite_folder_id も必ず NULL（favorite = 0 の不変条件）
+    // 解除すると所属も全部外れる
     db::set_file_favorite(&conn, 1, false, None).unwrap();
     assert!(!favorite_flag(&conn, 1));
-    assert_eq!(favorite_folder_id(&conn, 1), None);
+    assert!(file_folders(&conn, 1).is_empty());
 
     // 存在しないフォルダは db 層では拒否する（Tauri コマンドは未分類へ倒す）
     let error = db::set_file_favorite(&conn, 1, true, Some(9999)).unwrap_err();
     assert!(matches!(error, IndexError::FavoriteFolderNotFound(9999)));
+}
+
+/// #88: 1 ファイルを複数フォルダに所属させ、件数・未分類・「すべて」を数える。
+#[test]
+fn file_can_belong_to_multiple_folders() {
+    let conn = seeded();
+    let first = db::create_favorite_folder(&conn, None, "First").unwrap();
+    let second = db::create_favorite_folder(&conn, None, "Second").unwrap();
+
+    let folders = db::set_file_folders(&conn, 1, &[first.id, second.id]).unwrap();
+    assert_eq!(folders, vec![first.id, second.id]);
+    assert!(favorite_flag(&conn, 1));
+    assert_eq!(folder_count(&conn, first.id), 1);
+    assert_eq!(folder_count(&conn, second.id), 1);
+
+    // 「すべて」は重複を除いたお気に入り総数（同じファイルを 2 回数えない）
+    let counts = db::favorite_file_counts(&conn).unwrap();
+    assert_eq!(counts.all, 1);
+    assert_eq!(counts.uncategorized, 0);
+
+    // 片方だけ外すと、もう片方に残る（移動の「移動元の 1 つだけ外す」）
+    let remaining = db::remove_file_from_folders(&conn, 1, &[first.id]).unwrap();
+    assert_eq!(remaining, vec![second.id]);
+    assert_eq!(folder_count(&conn, first.id), 0);
+    assert_eq!(folder_count(&conn, second.id), 1);
+    assert!(favorite_flag(&conn, 1));
+
+    // 最後の所属を外すと未分類になる（お気に入りは解除しない）
+    let remaining = db::remove_file_from_folders(&conn, 1, &[second.id]).unwrap();
+    assert!(remaining.is_empty());
+    assert!(favorite_flag(&conn, 1));
+    assert_eq!(db::favorite_file_counts(&conn).unwrap().uncategorized, 1);
+
+    // 追加は既にある所属を増やさない
+    db::add_file_to_folders(&conn, 1, &[first.id, first.id]).unwrap();
+    assert_eq!(file_folders(&conn, 1), vec![first.id]);
+    assert_eq!(folder_count(&conn, first.id), 1);
+
+    // 空配列の置き換えは未分類
+    db::set_file_folders(&conn, 1, &[]).unwrap();
+    assert!(file_folders(&conn, 1).is_empty());
+    assert!(favorite_flag(&conn, 1));
+}
+
+/// #88: フォルダを消しても、他のフォルダに所属していればそこに残る。
+#[test]
+fn deleting_a_folder_only_removes_its_membership() {
+    let conn = seeded();
+    let kept = db::create_favorite_folder(&conn, None, "Kept").unwrap();
+    let removed = db::create_favorite_folder(&conn, None, "Removed").unwrap();
+    db::set_file_folders(&conn, 1, &[kept.id, removed.id]).unwrap();
+
+    db::delete_favorite_folder(&conn, removed.id).unwrap();
+
+    assert!(favorite_flag(&conn, 1));
+    assert_eq!(file_folders(&conn, 1), vec![kept.id]);
+    assert_eq!(folder_count(&conn, kept.id), 1);
+    assert_eq!(db::favorite_file_counts(&conn).unwrap().uncategorized, 0);
+
+    let total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(total, 3, "ファイルは消えない");
+}
+
+/// #88: カット＆ペーストは「追加＋移動元から削除」。複数所属なら移動元の 1 つだけ外す。
+#[test]
+fn moving_between_folders_adds_and_removes_only_the_source() {
+    let conn = seeded();
+    let source = db::create_favorite_folder(&conn, None, "Source").unwrap();
+    let target = db::create_favorite_folder(&conn, None, "Target").unwrap();
+    let other = db::create_favorite_folder(&conn, None, "Other").unwrap();
+    db::set_file_folders(&conn, 1, &[source.id, other.id]).unwrap();
+
+    db::add_file_to_folders(&conn, 1, &[target.id]).unwrap();
+    db::remove_file_from_folders(&conn, 1, &[source.id]).unwrap();
+
+    assert_eq!(file_folders(&conn, 1), vec![target.id, other.id]);
+    assert_eq!(folder_count(&conn, source.id), 0);
+    assert_eq!(folder_count(&conn, target.id), 1);
+    assert_eq!(folder_count(&conn, other.id), 1);
+
+    // 未分類からの移動は「追加」だけ
+    db::set_file_folders(&conn, 2, &[]).unwrap();
+    db::add_file_to_folders(&conn, 2, &[target.id]).unwrap();
+    assert_eq!(file_folders(&conn, 2), vec![target.id]);
+    assert_eq!(folder_count(&conn, target.id), 2);
 }
 
 #[test]
@@ -217,13 +312,13 @@ fn folders_and_membership_survive_reopen() {
     assert_eq!(folders[0].id, folder_id);
     assert_eq!(folders[0].name, "残るフォルダ");
     assert_eq!(folders[0].count, 1);
-    assert_eq!(favorite_folder_id(&conn, 1), Some(folder_id));
+    assert_eq!(file_folders(&conn, 1), vec![folder_id]);
 }
 
 #[test]
 fn existing_favorites_are_uncategorized_after_new_schema() {
-    // v15 より前の DB 相当: favorite = 1 だけを立てた行は、
-    // マイグレーション後に favorite_folder_id = NULL のまま未分類になる。
+    // v15 より前の DB 相当: favorite = 1 だけを立てた行は、所属行が無いので
+    // マイグレーション後も未分類になる。
     let conn = seeded();
     conn.execute("UPDATE files SET favorite = 1 WHERE id IN (1, 2)", [])
         .unwrap();
@@ -238,14 +333,13 @@ fn existing_favorites_are_uncategorized_after_new_schema() {
     )
     .unwrap();
     assert_eq!(favorites.total, 2);
-    assert!(favorites
-        .files
-        .iter()
-        .all(|file| file.favorite_folder_id.is_none()));
+    assert!(file_folders(&conn, 1).is_empty());
+    assert!(file_folders(&conn, 2).is_empty());
+    assert_eq!(db::favorite_file_counts(&conn).unwrap().uncategorized, 2);
 
     // 未分類はどのフォルダの count にも入らない
-    db::create_favorite_folder(&conn, None, "空").unwrap();
-    assert_eq!(db::list_favorite_folders(&conn).unwrap()[0].count, 0);
+    let folder = db::create_favorite_folder(&conn, None, "空").unwrap();
+    assert_eq!(folder_count(&conn, folder.id), 0);
 }
 
 /// #59: フォルダを別の親へ移す / 兄弟の中で並び替える。

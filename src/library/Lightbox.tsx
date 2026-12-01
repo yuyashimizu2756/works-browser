@@ -64,7 +64,7 @@ import {
   clickFileFavorite,
   ensureFavoriteFolders,
   favoriteFoldersState,
-  saveFileFavorite,
+  saveFileFolders,
 } from './favoriteFolders'
 
 type Props = {
@@ -249,11 +249,8 @@ export function Lightbox({
   /** #13: マークの読み込みが終わるまでは操作させない（既存の評価を消さない）。 */
   const [markLoaded, setMarkLoaded] = useState(false)
   const [markError, setMarkError] = useState<string | null>(null)
-  /** #51 / #57: 表示中ファイルの★（ファイル単位）と保存先フォルダ。 */
+  /** #51 / #57 / #88: 表示中ファイルの★（ファイル単位）。 */
   const [fileFavorite, setFileFavorite] = useState(file?.favorite ?? false)
-  const [fileFavoriteFolder, setFileFavoriteFolder] = useState(
-    file?.favorite_folder_id ?? null,
-  )
   const [fileFavoriteBusy, setFileFavoriteBusy] = useState(false)
   const [folderPicker, setFolderPicker] = useState<FavoriteFolderAnchor | null>(null)
   const favoriteButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -367,11 +364,10 @@ export function Lightbox({
   const fileId = file?.id ?? null
   activeFileIdRef.current = fileId
   const direct = file ? mediaSrc(file.id) : null
-  /** #51 / #57: 表示中ファイルが変わったら、保存済みの★とフォルダへ合わせる。 */
+  /** #51 / #57: 表示中ファイルが変わったら、保存済みの★へ合わせる。 */
   useEffect(() => {
     setFileFavorite(file?.favorite ?? false)
-    setFileFavoriteFolder(file?.favorite_folder_id ?? null)
-  }, [file?.id, file?.favorite, file?.favorite_folder_id])
+  }, [file?.id, file?.favorite])
 
   // #47: プレビュー専用の `<video>`（本体とは別要素・ミュート固定）。
   // ベンチ / シールド / 再生エラー中 / シーク不可のファイルでは出さない。
@@ -1160,7 +1156,6 @@ export function Lightbox({
       try {
         // 未登録 → 最後に使ったフォルダ（無ければ未分類）、登録済み → 解除
         const result = await clickFileFavorite({ id: target.id, favorite: previous })
-        setFileFavoriteFolder(result.next ? result.folderId : null)
         onFileFavoriteChange?.(target.id, result.next)
         pushNotice(
           favoriteToastMessage({
@@ -1181,9 +1176,9 @@ export function Lightbox({
     })()
   }, [bench, file, fileFavorite, fileFavoriteBusy, onFileFavoriteChange, pushNotice])
 
-  /** #57: 右クリックで選んだフォルダへ保存する（既に★なら移動）。 */
-  const saveFavoriteToFolder = useCallback(
-    async (folderId: number | null) => {
+  /** #57 / #88: ★ポップオーバーで所属フォルダをまとめて切り替える。 */
+  const saveFavoriteToFolders = useCallback(
+    async (folderIds: number[]) => {
       const target = file
       if (!target) return
       if (bench) {
@@ -1191,23 +1186,20 @@ export function Lightbox({
         throw new Error('bench')
       }
       try {
-        await saveFileFavorite(target.id, true, folderId)
+        await saveFileFolders(target.id, folderIds)
         setFileFavorite(true)
-        setFileFavoriteFolder(folderId)
         onFileFavoriteChange?.(target.id, true)
         pushNotice(
-          favoriteToastMessage({
-            wasFavorite: fileFavorite,
-            next: true,
-            folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
-          }),
+          folderIds.length === 0
+            ? '未分類にしました'
+            : 'お気に入りのフォルダを変更しました',
         )
       } catch (cause) {
         pushNotice(`保存できませんでした: ${describeError(cause)}`, 'error')
         throw cause
       }
     },
-    [bench, file, fileFavorite, onFileFavoriteChange, pushNotice],
+    [bench, file, onFileFavoriteChange, pushNotice],
   )
 
   const applyRating = useCallback(
@@ -1736,7 +1728,6 @@ export function Lightbox({
               }
               disabled={fileFavoriteBusy}
               data-lightbox-favorite-toggle
-              data-lightbox-favorite-folder={fileFavoriteFolder ?? ''}
               onClick={toggleFavorite}
               onContextMenu={(event) => {
                 event.preventDefault()
@@ -1757,9 +1748,8 @@ export function Lightbox({
             {folderPicker && file && (
               <FavoriteFolderPopover
                 fileId={file.id}
-                currentFolderId={fileFavoriteFolder}
                 anchor={folderPicker}
-                onSelect={saveFavoriteToFolder}
+                onChange={saveFavoriteToFolders}
                 onClose={() => setFolderPicker(null)}
                 returnFocus={() => favoriteButtonRef.current?.focus()}
               />

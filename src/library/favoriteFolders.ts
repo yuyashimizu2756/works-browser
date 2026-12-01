@@ -112,7 +112,9 @@ export async function saveFileFavorite(
   if (next) rememberLastFolder(folderId)
 }
 
-/** ★の 1 クリック。最後に使ったフォルダ（無ければ未分類）を決めて保存する。 */
+/**
+ * ★の 1 クリック。最後に使ったフォルダ（無ければ未分類）を決めて保存する。
+ */
 export async function clickFileFavorite(
   file: { id: number; favorite: boolean },
 ): Promise<FavoriteClick> {
@@ -122,6 +124,21 @@ export async function clickFileFavorite(
   if (!current.loaded) void ensureFavoriteFolders()
   await saveFileFavorite(file.id, target.next, target.folderId)
   return target
+}
+
+/**
+ * #88: ★ポップオーバーの複数選択を保存する（全量）。
+ *
+ * 空配列は「未分類」なので、お気に入り自体は外さない。チェックを付けたときだけ
+ * その最後のフォルダを「次回の 1 クリック」に覚える（外しただけでは変えない）。
+ */
+export async function saveFileFolders(
+  fileId: number,
+  folderIds: readonly number[],
+): Promise<number[]> {
+  const saved = await api.setFileFolders(fileId, folderIds)
+  if (folderIds.length > 0) rememberLastFolder(folderIds[folderIds.length - 1])
+  return saved
 }
 
 /** フォルダを作る。同名エラーは呼び出し側がトーストで見せる。 */

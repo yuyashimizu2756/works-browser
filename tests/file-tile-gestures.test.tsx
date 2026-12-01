@@ -66,6 +66,7 @@ function renderGrid() {
       onOpen={onOpen}
       onToggle={() => {}}
       onToggleFavorite={vi.fn(async () => {})}
+      onSetFavoriteFolders={vi.fn(async () => {})}
       selectedIds={new Set()}
       rootLabels={new Map()}
       rootAccents={new Map()}

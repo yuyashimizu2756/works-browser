@@ -79,6 +79,8 @@ type Props = {
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
   /** #51 / #57: ファイルの★。保存先は最後に使ったフォルダ（無ければ未分類）。 */
   onToggleFavorite?: (file: FileSummary, next: boolean, folderId: number | null) => Promise<void>
+  /** #88: ★ポップオーバーの複数選択（選択後の全量。空 = 未分類）。 */
+  onSetFavoriteFolders?: (file: FileSummary, folderIds: number[]) => Promise<void>
   selectedIds: ReadonlySet<number>
   rootLabels: Map<number, string>
   rootAccents: Map<number, string>
@@ -136,6 +138,7 @@ function FileTile({
   onToggle,
   onOpen,
   onToggleFavorite,
+  onSetFavoriteFolders,
   onThumbRetried,
   onFileContextMenu,
 }: {
@@ -151,20 +154,20 @@ function FileTile({
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
   onOpen: (file: FileSummary) => void
   onToggleFavorite?: (file: FileSummary, next: boolean, folderId: number | null) => Promise<void>
+  /** #88: ★ポップオーバーの複数選択（全量）。 */
+  onSetFavoriteFolders?: (file: FileSummary, folderIds: number[]) => Promise<void>
   onThumbRetried?: () => void
   onFileContextMenu?: (file: FileSummary, event: ReactMouseEvent<HTMLElement>) => void
 }) {
   const [imageFailed, setImageFailed] = useState(false)
   /** #51 / #57: ★は押した瞬間に切り替え、保存に失敗したら戻す（楽観更新）。 */
   const [favorite, setFavorite] = useState(file.favorite)
-  const [favoriteFolderId, setFavoriteFolderId] = useState(file.favorite_folder_id)
   const [favoriteBusy, setFavoriteBusy] = useState(false)
   const [folderPicker, setFolderPicker] = useState<FavoriteFolderAnchor | null>(null)
   const favoriteButtonRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     setFavorite(file.favorite)
-    setFavoriteFolderId(file.favorite_folder_id)
-  }, [file.id, file.favorite, file.favorite_folder_id])
+  }, [file.id, file.favorite])
   /** #42: 再試行の間はスピナーを出し、成功したら URL を変えて読み直す。 */
   const [retrying, setRetrying] = useState(false)
   const thumbVersion = useThumbVersion(file.id)
@@ -252,10 +255,8 @@ function FileTile({
   const toggleFavorite = async () => {
     if (!onToggleFavorite || favoriteBusy) return
     const previous = favorite
-    const previousFolder = favoriteFolderId
     const next = !previous
     setFavorite(next)
-    if (!next) setFavoriteFolderId(null)
     setFavoriteBusy(true)
     try {
       // 1 クリックの保存先。初回の読み込み前は未分類（読み込みはマウント時に開始済み）。
@@ -264,28 +265,23 @@ function FileTile({
         ? resolveFavoriteClick({ favorite: previous }, current.lastFolderId, current.folders)
             .folderId
         : null
-      if (next) setFavoriteFolderId(folderId)
       await onToggleFavorite(file, next, folderId)
     } catch {
       setFavorite(previous)
-      setFavoriteFolderId(previousFolder)
     } finally {
       setFavoriteBusy(false)
     }
   }
 
-  /** ポップオーバーでフォルダを選んだとき（保存先の変更も同じ経路）。 */
-  const saveToFolder = async (folderId: number | null) => {
-    if (!onToggleFavorite) return
+  /** #88: ポップオーバーのチェック（複数所属）を保存する。 */
+  const saveFolders = async (folderIds: number[]) => {
+    if (!onSetFavoriteFolders) return
     const previousFavorite = favorite
-    const previousFolder = favoriteFolderId
     setFavorite(true)
-    setFavoriteFolderId(folderId)
     try {
-      await onToggleFavorite(file, true, folderId)
+      await onSetFavoriteFolders(file, folderIds)
     } catch (cause) {
       setFavorite(previousFavorite)
-      setFavoriteFolderId(previousFolder)
       throw cause
     }
   }
@@ -544,7 +540,6 @@ function FileTile({
             ref={favoriteButtonRef}
             type="button"
             data-file-favorite
-            data-file-favorite-folder={favoriteFolderId ?? ''}
             aria-pressed={favorite}
             aria-label={`${file.name} を${favoriteLabel}`}
             title={`${favoriteLabel}（右クリックでフォルダを選択）`}
@@ -583,12 +578,11 @@ function FileTile({
             <Star className={cn('size-3.5', favorite && 'fill-current')} aria-hidden="true" />
           </button>
         )}
-        {folderPicker && onToggleFavorite && (
+        {folderPicker && onSetFavoriteFolders && (
           <FavoriteFolderPopover
             fileId={file.id}
-            currentFolderId={favoriteFolderId}
             anchor={folderPicker}
-            onSelect={saveToFolder}
+            onChange={saveFolders}
             onClose={() => setFolderPicker(null)}
             returnFocus={() => favoriteButtonRef.current?.focus()}
           />
@@ -755,6 +749,7 @@ export function FileGrid({
   onOpen,
   onToggle,
   onToggleFavorite,
+  onSetFavoriteFolders,
   selectedIds,
   rootLabels,
   rootAccents,
@@ -1020,6 +1015,7 @@ export function FileGrid({
                       onToggle={onToggle}
                       onOpen={onOpen}
                       onToggleFavorite={onToggleFavorite}
+                      onSetFavoriteFolders={onSetFavoriteFolders}
                       onThumbRetried={onThumbRetried}
                       onFileContextMenu={onFileContextMenu}
                     />

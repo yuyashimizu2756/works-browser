@@ -275,16 +275,47 @@ ALTER TABLE files ADD COLUMN favorite_folder_id INTEGER
 CREATE INDEX idx_files_favorite_folder ON files(favorite_folder_id);
 ```
 
-- `favorite = 1` かつ `favorite_folder_id IS NULL` = **未分類**。既存のお気に入りは
-  そのまま未分類になるのでバックフィル不要
-- `favorite = 0` のときは `favorite_folder_id` を必ず `NULL` にする（コードで守る）
+- `favorite = 1` かつ所属行なし = **未分類**（v16 以降は `favorite_folder_id` を
+  読まず、`favorite_folder_items` の有無で判定する）。既存のお気に入りは
+  そのまま未分類になるのでバックフィル不要（v15 時点）
+- `favorite = 0` のときは所属を必ず空にする（コードで守る）
 - 同じ親に同名フォルダは作れない（大文字小文字を無視）。別の親なら同名でよい
-- `delete_favorite_folder` は**先に**子孫フォルダ配下の `favorite_folder_id` を `NULL` に
-  してから削除する。ファイルは消さず未分類へ移る（子フォルダも一緒に消える）
+- `delete_favorite_folder` は**先に**子孫フォルダ配下の所属行を消してから削除する。
+  ファイルは消さず、他の所属が無ければ未分類へ移る（子フォルダも一緒に消える）
 - `list_favorite_folders` は親 → 子のツリー順（兄弟は `sort_order` → `id`）で平坦に返し、
-  `count` は直下の `favorite = 1` の件数（子フォルダは含めない）
+  `count` は直下の所属数（子フォルダは含めない）
 - 最後に使ったフォルダは `config.json` の `last_favorite_folder`（整数 / `null` = 未分類）。
   フォルダを削除したら `null` に戻す
+
+### お気に入りを 1 ファイル複数フォルダに（#88 / スキーマ v16）
+
+所属を `files.favorite_folder_id`（単一）から `favorite_folder_items`（多対多）へ移す。
+`files.favorite_folder_id` は残すが、読み書きしない。
+
+```sql
+CREATE TABLE favorite_folder_items (
+  folder_id  INTEGER NOT NULL REFERENCES favorite_folders(id) ON DELETE CASCADE,
+  file_id    INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (folder_id, file_id)
+);
+CREATE INDEX idx_favorite_folder_items_file ON favorite_folder_items(file_id);
+
+-- 既存の単一所属を移す（お気に入りだけ）
+INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
+  SELECT favorite_folder_id, id, <now_ms>
+    FROM files
+   WHERE favorite = 1 AND favorite_folder_id IS NOT NULL;
+```
+
+- **所属は `favorite_folder_items` だけが正**。`files.favorite` は「どれかに入っている
+  または未分類」の真偽として維持する
+- 未分類 = `favorite = 1` かつ所属行なし
+- フォルダの `count` は所属数、「すべて」は `files.favorite = 1` の件数（重複なし）
+- フォルダ削除は所属行だけ消す（`ON DELETE CASCADE`）。ファイルは消さない
+- API: `list_file_folders` / `add_file_to_folders` / `remove_file_from_folders` /
+  `set_file_folders`（空配列 = 未分類）。`set_file_favorite` は ★の 1 クリック互換で、
+  オンなら指定フォルダ 1 件だけの所属、オフなら全所属を外す
 
 ## 5. 書き込み手順
 

@@ -367,8 +367,6 @@ export type FileSummary = {
   thumb_error: string | null
   /** #51: このファイルがお気に入りか（★はファイル単位）。 */
   favorite: boolean
-  /** #57: 所属するお気に入りフォルダ。`favorite` かつ null は未分類。 */
-  favorite_folder_id: number | null
 }
 
 /** `list_files` / `get_work_files` に渡す条件。 */
@@ -791,6 +789,18 @@ export const api = {
   /** #51 / #57: ファイルのお気に入りを切り替える（保存先フォルダは省略で未分類）。 */
   setFileFavorite: (fileId: number, favorite: boolean, folderId?: number | null) =>
     invoke<boolean>('set_file_favorite', { fileId, favorite, folderId: folderId ?? null }),
+  /** #88: ファイルの所属フォルダ（★ポップオーバーの初期チェック）。 */
+  listFileFolders: (fileId: number) =>
+    invoke<number[]>('list_file_folders', { fileId }),
+  /** #88: 所属フォルダをまとめて置き換える（空配列 = 未分類）。 */
+  setFileFolders: (fileId: number, folderIds: readonly number[]) =>
+    invoke<number[]>('set_file_folders', { fileId, folderIds: [...folderIds] }),
+  /** #88: ファイルをフォルダへ追加する（既にある所属はそのまま）。 */
+  addFileToFolders: (fileId: number, folderIds: readonly number[]) =>
+    invoke<number[]>('add_file_to_folders', { fileId, folderIds: [...folderIds] }),
+  /** #88: ファイルを指定フォルダから外す（他の所属は残る）。 */
+  removeFileFromFolders: (fileId: number, folderIds: readonly number[]) =>
+    invoke<number[]>('remove_file_from_folders', { fileId, folderIds: [...folderIds] }),
   /** #6: 作品詳細を開いた記録（`open_count += 1`）。 */
   recordOpen: (workId: number) => invoke<WorkMark>('record_open', { workId }),
   /** ファイルモード（#21）。`files` + `works` を JOIN して 600 件ずつ返す。 */

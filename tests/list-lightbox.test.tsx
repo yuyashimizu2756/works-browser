@@ -98,8 +98,8 @@ async function pressEscape() {
 // ---------------------------------------------------------------------------
 
 const favoriteFiles: FileSummary[] = [
-  makeFile({ id: 1, name: 'a.png', favorite: true, favorite_folder_id: 1 }),
-  makeFile({ id: 2, name: 'b.png', favorite: true, favorite_folder_id: 2 }),
+  makeFile({ id: 1, name: 'a.png', favorite: true }),
+  makeFile({ id: 2, name: 'b.png', favorite: true }),
   makeFile({ id: 3, name: 'not-favorite.png', favorite: false }),
 ]
 

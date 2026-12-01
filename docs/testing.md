@@ -99,7 +99,7 @@ npm run test:watch  # 変更を監視
 | `tests/lightbox-slideshow.test.ts` | 終端で停止・`hasMore` 中は追加読み込み・読み込み中は待つ |
 | `tests/lightbox-menu-gestures.test.tsx` | メニューの `Esc` / 外側クリックとフォーカス復帰、タグ入力中の `t` / `1`、動画の再生完了で次へ |
 | `tests/lightbox-delete-index.test.tsx` | 削除 → 一覧の読み直し後に履歴（`fileIndex`）も 1 つ前へ / 空なら閉じる |
-| `tests/favorite-folder-popover.test.tsx` | #57 の★（1 クリック保存 / 解除 / 失敗時のロールバック）と保存先ポップオーバー（未分類・フォルダ選択・新規作成・同名エラー） |
+| `tests/favorite-folder-popover.test.tsx` | #57 / #88 の★（1 クリック保存 / 解除 / 失敗時のロールバック）と保存先ポップオーバー（複数選択チェック・未分類にする・初期チェック・新規作成・同名エラー） |
 | `tests/list-lightbox-back.test.tsx` | #73: 一覧のライトボックスを「戻る」で閉じる（ブックマーク / ファイル一覧・二度目でライブラリ・Esc の非干渉） |
 | `tests/back-layer.test.tsx` | #74: 共通の層スタック（積み降ろし・二重登録なし・最前面だけ閉じる）、`Dialog` の自動登録、比較ビュー / 保存先ポップオーバー、ダイアログを閉じたあとに履歴が進む・Esc の非干渉 |
 

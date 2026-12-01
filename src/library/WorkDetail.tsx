@@ -46,7 +46,12 @@ import {
 import { FavoriteToggle, SortMenu, ThumbnailToggle } from './Toolbar'
 import type { FilePageSource } from './useFileFeed'
 import { dbWorkFileSource, useFileFeed, WORK_FILE_PAGE_SIZE } from './useFileFeed'
-import { clickFileFavorite, favoriteFoldersState, saveFileFavorite } from './favoriteFolders'
+import {
+  clickFileFavorite,
+  favoriteFoldersState,
+  saveFileFavorite,
+  saveFileFolders,
+} from './favoriteFolders'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
 import { lightboxVisualFromUrl } from './visualLightbox'
 
@@ -483,16 +488,34 @@ export function WorkDetail({
       }
       try {
         await saveFileFavorite(file.id, next, folderId)
-        feed.updateFile(file.id, {
-          favorite: next,
-          favorite_folder_id: next ? folderId : null,
-        })
+        feed.updateFile(file.id, { favorite: next })
         showToast(
           favoriteToastMessage({
             wasFavorite: file.favorite,
             next,
             folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
           }),
+        )
+      } catch (cause) {
+        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [bench, feed, showToast],
+  )
+
+  /** #88: ★ポップオーバーの複数選択（空 = 未分類。★は点けたまま）。 */
+  const handleFileFolders = useCallback(
+    async (file: FileSummary, folderIds: number[]) => {
+      if (bench) {
+        showToast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        await saveFileFolders(file.id, folderIds)
+        feed.updateFile(file.id, { favorite: true })
+        showToast(
+          folderIds.length === 0 ? '未分類にしました' : 'お気に入りのフォルダを変更しました',
         )
       } catch (cause) {
         showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
@@ -518,7 +541,6 @@ export function WorkDetail({
         const target = await clickFileFavorite(file)
         feed.updateFile(file.id, {
           favorite: target.next,
-          favorite_folder_id: target.next ? target.folderId : null,
         })
         showToast(
           favoriteToastMessage({
@@ -931,6 +953,7 @@ export function WorkDetail({
           onOpen={openLightbox}
           onToggle={handleToggle}
           onToggleFavorite={handleFileFavorite}
+          onSetFavoriteFolders={handleFileFolders}
           selectedIds={selectedIds}
           rootLabels={rootLabels}
           rootAccents={rootAccents}

@@ -375,8 +375,6 @@ function buildFiles(count: number, demo: DemoThumbs = null): FileSummary[] {
     // #59: お気に入りはフォルダに散らし、1 件だけ未分類にする
     //（管理画面のツリーと「未分類」の件数をスクショで確認できるようにする）。
     const favorite = index % 5 === 0
-    const folderSlot = Math.floor(index / 5) % 5
-    const favoriteFolderId = !favorite ? null : folderSlot === 3 ? null : folderSlot + 1
     return {
       id: index + 1,
       work_id: workId,
@@ -399,13 +397,26 @@ function buildFiles(count: number, demo: DemoThumbs = null): FileSummary[] {
       thumb_state: withThumbs ? 'ready' : 'pending',
       thumb_error: null,
       favorite,
-      favorite_folder_id: favoriteFolderId,
     }
   })
 }
 
+/**
+ * #88: ベンチのお気に入り所属。1 ファイル複数フォルダをスクショでも確認できるよう、
+ * 一部を 2 フォルダ（参考 / 動画）に入れ、5 件に 1 件は未分類にする。
+ */
+function benchFileFolderIds(index: number): number[] {
+  if (index % 5 !== 0) return []
+  if (index % 20 === 0) return [2, 4]
+  const slot = Math.floor(index / 5) % 5
+  return slot === 3 ? [] : [slot + 1]
+}
+
 /** 合成ファイル配列を `list_files` / `get_work_files` 互換のソースにする。 */
-function filePageSourceFor(files: FileSummary[]): FilePageSource {
+function filePageSourceFor(
+  files: FileSummary[],
+  folderIdsFor: (file: FileSummary) => number[] = () => [],
+): FilePageSource {
   let cachedKey = ''
   let cachedRows: FileSummary[] = files
   const rowsFor = (key: string, build: () => FileSummary[]): FileSummary[] => {
@@ -431,11 +442,12 @@ function filePageSourceFor(files: FileSummary[]): FilePageSource {
       )
       if (query.favorite) rows = rows.filter((file) => file.favorite)
       if (query.favoriteFolderId != null) {
+        const folderId = query.favoriteFolderId
         rows = rows.filter(
-          (file) => file.favorite && file.favorite_folder_id === query.favoriteFolderId,
+          (file) => file.favorite && folderIdsFor(file).includes(folderId),
         )
       } else if (query.favoriteUncategorized) {
-        rows = rows.filter((file) => file.favorite && file.favorite_folder_id === null)
+        rows = rows.filter((file) => file.favorite && folderIdsFor(file).length === 0)
       }
       return rows
     })
@@ -449,14 +461,16 @@ function filePageSourceFor(files: FileSummary[]): FilePageSource {
 
 /** `list_files` 互換のメモリ内ソース。 */
 export function createBenchFileSource(count: number, demo: DemoThumbs = null): FilePageSource {
-  return filePageSourceFor(buildFiles(count, demo))
+  return filePageSourceFor(buildFiles(count, demo), (file) => benchFileFolderIds(file.id - 1))
 }
 
-/** #59: ベンチのお気に入りフォルダ（管理画面のツリー確認用）。 */
+/** #59 / #88: ベンチのお気に入りフォルダ（管理画面のツリー確認用）。 */
 export function createBenchFavoriteFolders(count: number): FavoriteFolder[] {
   const files = buildFiles(count)
   const direct = (id: number) =>
-    files.filter((file) => file.favorite && file.favorite_folder_id === id).length
+    files.filter(
+      (file) => file.favorite && benchFileFolderIds(file.id - 1).includes(id),
+    ).length
   return [
     { id: 1, parent_id: null, name: '参考', sort_order: 0, created_at: 0, count: direct(1) },
     { id: 2, parent_id: 1, name: '人物', sort_order: 0, created_at: 0, count: direct(2) },
@@ -466,13 +480,13 @@ export function createBenchFavoriteFolders(count: number): FavoriteFolder[] {
   ]
 }
 
-/** #59: ベンチの「すべて」「未分類」件数。 */
+/** #59 / #88: ベンチの「すべて」「未分類」件数（すべては重複除去）。 */
 export function benchFavoriteCounts(count: number): { all: number; uncategorized: number } {
   const files = buildFiles(count)
   return {
     all: files.filter((file) => file.favorite).length,
     uncategorized: files.filter(
-      (file) => file.favorite && file.favorite_folder_id === null,
+      (file) => file.favorite && benchFileFolderIds(file.id - 1).length === 0,
     ).length,
   }
 }
@@ -508,7 +522,6 @@ function buildWorkFiles(workId: number, count: number, demo: DemoThumbs = null):
       thumb_state: 'ready',
       thumb_error: null,
       favorite: index % 4 === 0,
-      favorite_folder_id: null,
     }
   })
 }

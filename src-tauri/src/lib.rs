@@ -141,6 +141,10 @@ pub fn run() {
             commands::favorite::rename_favorite_folder,
             commands::favorite::move_favorite_folder,
             commands::favorite::delete_favorite_folder,
+            commands::favorite::list_file_folders,
+            commands::favorite::set_file_folders,
+            commands::favorite::add_file_to_folders,
+            commands::favorite::remove_file_from_folders,
             // #73: ComfyUI 連携
             comfy::comfy_check,
             comfy::comfy_open,
