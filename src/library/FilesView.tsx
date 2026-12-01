@@ -36,7 +36,7 @@ import {
 } from './Toolbar'
 import type { FilePageSource } from './useFileFeed'
 import { useFileFeed } from './useFileFeed'
-import { favoriteFoldersState, saveFileFavorite } from './favoriteFolders'
+import { favoriteFoldersState, saveFileFavorite, saveFileFolders } from './favoriteFolders'
 
 /** #64: 一覧の並び（絞り込み結果を含む）のまま開くライトボックス。 */
 const Lightbox = lazy(() =>
@@ -199,10 +199,7 @@ export function FilesView({
       }
       try {
         await saveFileFavorite(file.id, next, folderId)
-        feed.updateFile(file.id, {
-          favorite: next,
-          favorite_folder_id: next ? folderId : null,
-        })
+        feed.updateFile(file.id, { favorite: next })
         onFileFavoriteChanged?.(file, next)
         showToast(
           favoriteToastMessage({
@@ -210,6 +207,33 @@ export function FilesView({
             next,
             folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
           }),
+        )
+      } catch (cause) {
+        showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [bench, feed, onFileFavoriteChanged, showToast],
+  )
+
+  /**
+   * #88: ★ポップオーバーの複数選択。所属が空でも「未分類のお気に入り」なので
+   * ★は点けたままにする。
+   */
+  const handleSetFavoriteFolders = useCallback(
+    async (file: FileSummary, folderIds: number[]) => {
+      if (bench) {
+        showToast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        await saveFileFolders(file.id, folderIds)
+        feed.updateFile(file.id, { favorite: true })
+        onFileFavoriteChanged?.(file, true)
+        showToast(
+          folderIds.length === 0
+            ? '未分類にしました'
+            : `「${favoriteFolderName(favoriteFoldersState().folders, folderIds[folderIds.length - 1]) ?? 'フォルダ'}」に保存しました`,
         )
       } catch (cause) {
         showToast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
@@ -441,6 +465,7 @@ export function FilesView({
     onOpen: openLightbox,
     onToggle: handleToggle,
     onToggleFavorite: handleToggleFavorite,
+    onSetFavoriteFolders: handleSetFavoriteFolders,
     selectedIds,
     rootLabels,
     rootAccents,

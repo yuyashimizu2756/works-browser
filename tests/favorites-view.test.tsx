@@ -62,13 +62,23 @@ const folders: FavoriteFolder[] = [
 
 function makeFiles(): FileSummary[] {
   return [
-    makeFile({ id: 1, name: 'a.png', favorite: true, favorite_folder_id: 1 }),
-    makeFile({ id: 2, name: 'b.png', favorite: true, favorite_folder_id: 2 }),
-    makeFile({ id: 3, name: 'c.png', favorite: true, favorite_folder_id: null }),
+    makeFile({ id: 1, name: 'a.png', favorite: true }),
+    makeFile({ id: 2, name: 'b.png', favorite: true }),
+    makeFile({ id: 3, name: 'c.png', favorite: true }),
   ]
 }
 
 let files = makeFiles()
+/** #88: ファイル id → 所属フォルダ id（未分類は空）。 */
+let fileFolders = new Map<number, number[]>()
+
+function makeFileFolders(): Map<number, number[]> {
+  return new Map([
+    [1, [1]],
+    [2, [2]],
+    [3, []],
+  ])
+}
 
 const source: FilePageSource = async (query: FileQuery): Promise<FilePage> => {
   const needle = query.search?.trim().toLowerCase() ?? ''
@@ -77,9 +87,10 @@ const source: FilePageSource = async (query: FileQuery): Promise<FilePage> => {
   )
   if (query.kind) rows = rows.filter((file) => file.kind === query.kind)
   if (query.favoriteFolderId != null) {
-    rows = rows.filter((file) => file.favorite_folder_id === query.favoriteFolderId)
+    const folderId = query.favoriteFolderId
+    rows = rows.filter((file) => (fileFolders.get(file.id) ?? []).includes(folderId))
   } else if (query.favoriteUncategorized) {
-    rows = rows.filter((file) => file.favorite_folder_id === null)
+    rows = rows.filter((file) => (fileFolders.get(file.id) ?? []).length === 0)
   }
   return { total: rows.length, files: rows }
 }
@@ -109,22 +120,37 @@ beforeEach(() => {
   vi.restoreAllMocks()
   resetFavoriteFoldersForTests()
   files = makeFiles()
+  fileFolders = makeFileFolders()
   vi.spyOn(api, 'listFavoriteFolders').mockImplementation(async () => folders)
   vi.spyOn(api, 'loadConfig').mockResolvedValue({ last_favorite_folder: null } as AppConfig)
   vi.spyOn(api, 'favoriteFileCounts').mockImplementation(async () => ({
     all: files.length,
-    uncategorized: files.filter((file) => file.favorite_folder_id === null).length,
+    uncategorized: files.filter((file) => (fileFolders.get(file.id) ?? []).length === 0)
+      .length,
   }))
-  vi.spyOn(api, 'setFileFavorite').mockImplementation(async (fileId, favorite) => {
-    files = files.map((file) =>
-      file.id === fileId
-        ? {
-            ...file,
-            favorite,
-            favorite_folder_id: favorite ? file.favorite_folder_id : null,
-          }
-        : file,
+  vi.spyOn(api, 'listFileFolders').mockImplementation(
+    async (fileId) => fileFolders.get(fileId) ?? [],
+  )
+  vi.spyOn(api, 'addFileToFolders').mockImplementation(async (fileId, folderIds) => {
+    const next = [...new Set([...(fileFolders.get(fileId) ?? []), ...folderIds])].sort(
+      (left, right) => left - right,
     )
+    fileFolders.set(fileId, next)
+    return next
+  })
+  vi.spyOn(api, 'removeFileFromFolders').mockImplementation(async (fileId, folderIds) => {
+    const next = (fileFolders.get(fileId) ?? []).filter((id) => !folderIds.includes(id))
+    fileFolders.set(fileId, next)
+    return next
+  })
+  vi.spyOn(api, 'setFileFolders').mockImplementation(async (fileId, folderIds) => {
+    const next = [...folderIds].sort((left, right) => left - right)
+    fileFolders.set(fileId, next)
+    return next
+  })
+  vi.spyOn(api, 'setFileFavorite').mockImplementation(async (fileId, favorite) => {
+    files = files.map((file) => (file.id === fileId ? { ...file, favorite } : file))
+    if (!favorite) fileFolders.set(fileId, [])
     return favorite
   })
   vi.spyOn(api, 'moveFavoriteFolder').mockResolvedValue(folders[0])
@@ -231,20 +257,25 @@ describe('#59 削除と移動', () => {
     fireEvent.click(document.querySelector('[data-favorite-folder-row="3"]') as HTMLElement)
     fireEvent.keyDown(window, { key: 'v', code: 'KeyV', ctrlKey: true })
 
-    await waitFor(() => expect(api.setFileFavorite).toHaveBeenCalledWith(1, true, 3))
+    // #88: 移動先へ追加する（「すべて」からは移動元が無いので削除しない）
+    await waitFor(() => expect(api.addFileToFolders).toHaveBeenCalledWith(1, [3]))
     await waitFor(() => expect(document.querySelector('[data-cut-count]')).toBeNull())
   })
 
-  it('未分類を選んで Ctrl+V でも移動できる', async () => {
+  it('フォルダから未分類へ Ctrl+V すると、そのフォルダからだけ外れる', async () => {
     renderView()
     await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(3))
 
+    // 参考フォルダ（ファイル 1 が所属）を開いてカット
+    fireEvent.click(document.querySelector('[data-favorite-folder-row="1"]') as HTMLElement)
+    await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(1))
     fireEvent.click(screen.getByRole('checkbox', { name: 'a.png を選択' }))
     fireEvent.keyDown(window, { key: 'x', code: 'KeyX', ctrlKey: true })
     fireEvent.click(document.querySelector('[data-favorite-scope="uncategorized"]') as HTMLElement)
     fireEvent.keyDown(window, { key: 'v', code: 'KeyV', ctrlKey: true })
 
-    await waitFor(() => expect(api.setFileFavorite).toHaveBeenCalledWith(1, true))
+    await waitFor(() => expect(api.removeFileFromFolders).toHaveBeenCalledWith(1, [1]))
+    expect(api.addFileToFolders).not.toHaveBeenCalled()
   })
 
   it('Esc でカットを解除し、入力欄の Ctrl+V は奪わない', async () => {
@@ -277,19 +308,26 @@ describe('#59 削除と移動', () => {
     fireEvent.contextMenu(document.querySelector('[data-favorite-folder-row="3"]') as HTMLElement)
     fireEvent.click(await screen.findByRole('menuitem', { name: /ここへ移動/ }))
 
-    await waitFor(() => expect(api.setFileFavorite).toHaveBeenCalledWith(1, true, 3))
+    await waitFor(() => expect(api.addFileToFolders).toHaveBeenCalledWith(1, [3]))
   })
 
-  it('ファイルの右クリック「移動先…」からフォルダを選んで移動できる', async () => {
+  it('ファイルの右クリック「フォルダ…」で複数選択できる', async () => {
     renderView()
     await waitFor(() => expect(document.querySelectorAll('[data-file-id]').length).toBe(3))
 
     fireEvent.contextMenu(document.querySelector('[data-file-id="1"]') as HTMLElement)
-    fireEvent.click(await screen.findByRole('menuitem', { name: '移動先…' }))
-    await screen.findByRole('dialog', { name: '移動先' })
-    fireEvent.click(screen.getByRole('option', { name: /素材/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'フォルダ…' }))
+    await screen.findByRole('dialog', { name: 'フォルダ' })
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '参考' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: '素材' }))
 
-    await waitFor(() => expect(api.setFileFavorite).toHaveBeenCalledWith(1, true, 3))
+    // #88: 既存の所属を残したまま、選んだフォルダを追加する
+    await waitFor(() => expect(api.setFileFolders).toHaveBeenCalledWith(1, [1, 3]))
   })
 
   it('フォルダ行の右クリックから上下移動・親変更ができる（自分の子は選べない）', async () => {

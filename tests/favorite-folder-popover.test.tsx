@@ -1,9 +1,10 @@
 /**
- * #57: ★の保存操作とフォルダ選択ポップオーバー。
+ * #57 / #88: ★の保存操作とフォルダ選択ポップオーバー。
  *
  * - 未登録 → 1 クリックで最後に使ったフォルダ（無ければ未分類）
  * - 登録済み → 1 クリックで解除
- * - 右クリック → フォルダ一覧 / 未分類 / 新しいフォルダ…
+ * - 右クリック → 複数選択チェックボックス（チェックの付け外しで即保存）
+ * - 「未分類にする」= すべてのチェックを外す（★は維持）
  * - 同名フォルダの作成失敗では保存しない（ロールバック）
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -54,7 +55,8 @@ beforeAll(() => {
   )
 })
 
-const folders: FavoriteFolder[] = [  { id: 10, parent_id: null, name: '参考', sort_order: 0, created_at: 0, count: 1 },
+const folders: FavoriteFolder[] = [
+  { id: 10, parent_id: null, name: '参考', sort_order: 0, created_at: 0, count: 1 },
   { id: 11, parent_id: null, name: '素材', sort_order: 1, created_at: 0, count: 0 },
 ]
 
@@ -64,16 +66,18 @@ function configWith(last: number | null): AppConfig {
 
 function renderGrid(options: {
   favorite?: boolean
-  folderId?: number | null
+  folderIds?: number[]
   onToggleFavorite?: ReturnType<typeof vi.fn>
+  onSetFavoriteFolders?: ReturnType<typeof vi.fn>
 } = {}) {
   const file = makeFile({
     id: 1,
     name: 'a.png',
     favorite: options.favorite ?? false,
-    favorite_folder_id: options.folderId ?? null,
   })
   const onToggleFavorite = options.onToggleFavorite ?? vi.fn(async () => {})
+  const onSetFavoriteFolders = options.onSetFavoriteFolders ?? vi.fn(async () => {})
+  vi.mocked(api.listFileFolders).mockResolvedValue(options.folderIds ?? [])
   render(
     <FileGrid
       files={[file]}
@@ -85,6 +89,7 @@ function renderGrid(options: {
       onOpen={() => {}}
       onToggle={() => {}}
       onToggleFavorite={onToggleFavorite}
+      onSetFavoriteFolders={onSetFavoriteFolders}
       selectedIds={new Set()}
       rootLabels={new Map()}
       rootAccents={new Map()}
@@ -94,7 +99,7 @@ function renderGrid(options: {
       empty={null}
     />,
   )
-  return { file, onToggleFavorite }
+  return { file, onToggleFavorite, onSetFavoriteFolders }
 }
 
 async function star(): Promise<HTMLElement> {
@@ -109,6 +114,7 @@ beforeEach(() => {
   vi.spyOn(api, 'listFavoriteFolders').mockResolvedValue(folders)
   vi.spyOn(api, 'loadConfig').mockResolvedValue(configWith(10))
   vi.spyOn(api, 'setFileFavorite').mockResolvedValue(true)
+  vi.spyOn(api, 'listFileFolders').mockResolvedValue([])
   vi.spyOn(api, 'createFavoriteFolder').mockResolvedValue({
     id: 12,
     parent_id: null,
@@ -128,7 +134,6 @@ describe('#57 ★の保存操作', () => {
 
     await waitFor(() => expect(onToggleFavorite).toHaveBeenCalledWith(file, true, 10))
     expect(await star()).toHaveAttribute('aria-pressed', 'true')
-    expect(await star()).toHaveAttribute('data-file-favorite-folder', '10')
   })
 
   it('最後のフォルダが無ければ未分類へ保存する', async () => {
@@ -142,7 +147,7 @@ describe('#57 ★の保存操作', () => {
   })
 
   it('登録済みの 1 クリックは解除する', async () => {
-    const { file, onToggleFavorite } = renderGrid({ favorite: true, folderId: 10 })
+    const { file, onToggleFavorite } = renderGrid({ favorite: true, folderIds: [10] })
     await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
 
     fireEvent.click(await star())
@@ -161,44 +166,103 @@ describe('#57 ★の保存操作', () => {
 
     const button = await star()
     await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'false'))
-    expect(button).toHaveAttribute('data-file-favorite-folder', '')
   })
 })
 
-describe('#57 フォルダ選択ポップオーバー', () => {
-  it('右クリックでフォルダ一覧を開き、選んだフォルダへ保存する', async () => {
-    const { file, onToggleFavorite } = renderGrid({ favorite: true })
+describe('#88 フォルダ選択ポップオーバー（複数選択）', () => {
+  it('右クリックで開くと、所属フォルダにチェックが付いている', async () => {
+    renderGrid({ favorite: true, folderIds: [10] })
     await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
 
     fireEvent.contextMenu(await star(), { clientX: 40, clientY: 40 })
 
     const dialog = await screen.findByRole('dialog', { name: 'お気に入りの保存先' })
     expect(dialog).toHaveAttribute('data-favorite-folder-panel')
-    expect(screen.getByRole('option', { name: '未分類' })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('option', { name: /素材/ }))
-
-    await waitFor(() => expect(onToggleFavorite).toHaveBeenCalledWith(file, true, 11))
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'お気に入りの保存先' })).toBeNull(),
+      expect(screen.getByRole('checkbox', { name: '参考' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
+    expect(screen.getByRole('checkbox', { name: '素材' })).toHaveAttribute(
+      'aria-checked',
+      'false',
     )
   })
 
-  it('未分類を選ぶと null で保存する', async () => {
-    const { file, onToggleFavorite } = renderGrid({ favorite: true, folderId: 10 })
+  it('チェックを付けると複数フォルダに保存する', async () => {
+    const { file, onSetFavoriteFolders } = renderGrid({ favorite: true, folderIds: [10] })
     await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
 
     fireEvent.contextMenu(await star(), { clientX: 40, clientY: 40 })
-    fireEvent.click(await screen.findByRole('option', { name: '未分類' }))
+    await screen.findByRole('dialog', { name: 'お気に入りの保存先' })
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '参考' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
 
-    await waitFor(() => expect(onToggleFavorite).toHaveBeenCalledWith(file, true, null))
+    fireEvent.click(screen.getByRole('checkbox', { name: '素材' }))
+
+    await waitFor(() => expect(onSetFavoriteFolders).toHaveBeenCalledWith(file, [10, 11]))
+    expect(screen.getByRole('checkbox', { name: '素材' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
   })
 
-  it('新しいフォルダを作ってそのまま保存先にできる', async () => {
-    const { file, onToggleFavorite } = renderGrid()
+  it('チェックを外すとそのフォルダからだけ外れる', async () => {
+    const { file, onSetFavoriteFolders } = renderGrid({
+      favorite: true,
+      folderIds: [10, 11],
+    })
     await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
 
     fireEvent.contextMenu(await star(), { clientX: 40, clientY: 40 })
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '素材' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '素材' }))
+
+    await waitFor(() => expect(onSetFavoriteFolders).toHaveBeenCalledWith(file, [10]))
+  })
+
+  it('「未分類にする」はすべてのチェックを外す', async () => {
+    const { file, onSetFavoriteFolders } = renderGrid({
+      favorite: true,
+      folderIds: [10, 11],
+    })
+    await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
+
+    fireEvent.contextMenu(await star(), { clientX: 40, clientY: 40 })
+    const uncategorized = await screen.findByRole('button', { name: '未分類にする' })
+    await waitFor(() => expect(uncategorized).not.toBeDisabled())
+    fireEvent.click(uncategorized)
+
+    await waitFor(() => expect(onSetFavoriteFolders).toHaveBeenCalledWith(file, []))
+    expect(screen.getByRole('checkbox', { name: '参考' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    )
+  })
+
+  it('新しいフォルダを作ってそのままチェックする', async () => {
+    const { file, onSetFavoriteFolders } = renderGrid({ favorite: true, folderIds: [10] })
+    await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
+
+    fireEvent.contextMenu(await star(), { clientX: 40, clientY: 40 })
+    await screen.findByRole('dialog', { name: 'お気に入りの保存先' })
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '参考' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
     fireEvent.click(await screen.findByRole('button', { name: '新しいフォルダ…' }))
 
     fireEvent.change(screen.getByRole('textbox', { name: '新しいフォルダ名' }), {
@@ -207,17 +271,18 @@ describe('#57 フォルダ選択ポップオーバー', () => {
     fireEvent.click(screen.getByRole('button', { name: '作成' }))
 
     await waitFor(() => expect(api.createFavoriteFolder).toHaveBeenCalledWith(null, '新規'))
-    await waitFor(() => expect(onToggleFavorite).toHaveBeenCalledWith(file, true, 12))
+    await waitFor(() => expect(onSetFavoriteFolders).toHaveBeenCalledWith(file, [10, 12]))
   })
 
   it('同名フォルダの失敗では保存せず、開いたままにする', async () => {
     vi.mocked(api.createFavoriteFolder).mockRejectedValue(
       new Error('「新規」は同じ階層に既にあります'),
     )
-    const { onToggleFavorite } = renderGrid()
+    const { onSetFavoriteFolders } = renderGrid()
     await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
 
     fireEvent.contextMenu(await star(), { clientX: 40, clientY: 40 })
+    await screen.findByRole('dialog', { name: 'お気に入りの保存先' })
     fireEvent.click(await screen.findByRole('button', { name: '新しいフォルダ…' }))
     fireEvent.change(screen.getByRole('textbox', { name: '新しいフォルダ名' }), {
       target: { value: '新規' },
@@ -225,7 +290,36 @@ describe('#57 フォルダ選択ポップオーバー', () => {
     fireEvent.click(screen.getByRole('button', { name: '作成' }))
 
     await waitFor(() => expect(api.createFavoriteFolder).toHaveBeenCalled())
-    expect(onToggleFavorite).not.toHaveBeenCalled()
+    expect(onSetFavoriteFolders).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog', { name: 'お気に入りの保存先' })).toBeInTheDocument()
+  })
+
+  it('保存に失敗したらチェックを元へ戻す', async () => {
+    const onSetFavoriteFolders = vi.fn(async () => {
+      throw new Error('failed')
+    })
+    renderGrid({ favorite: true, folderIds: [10], onSetFavoriteFolders })
+    await waitFor(() => expect(api.listFavoriteFolders).toHaveBeenCalled())
+
+    fireEvent.contextMenu(await star(), { clientX: 40, clientY: 40 })
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '参考' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '素材' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: '素材' })).toHaveAttribute(
+        'aria-checked',
+        'false',
+      ),
+    )
+    expect(screen.getByRole('checkbox', { name: '参考' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
   })
 })

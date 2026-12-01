@@ -68,6 +68,7 @@ import {
   refreshFavoriteFolders,
   renameFavoriteFolder,
   saveFileFavorite,
+  saveFileFolders,
   useFavoriteFolders,
 } from './favoriteFolders'
 import { benchFavoriteCounts, createBenchFavoriteFolders } from './bench'
@@ -308,7 +309,7 @@ function FolderContextMenu({
   )
 }
 
-/** #86: ファイルの右クリックメニュー（ブックマークの「移動先…」）。 */
+/** #86 / #88: ファイルの右クリックメニュー（ブックマークの「フォルダ…」）。 */
 function FileContextMenu({
   file,
   x,
@@ -362,7 +363,7 @@ function FileContextMenu({
         className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)] focus-visible:outline-none"
       >
         <Folder className="size-3.5 flex-none" aria-hidden="true" />
-        移動先…
+        フォルダ…
       </button>
     </div>,
     document.body,
@@ -514,6 +515,8 @@ export function FavoritesView({
   >(null)
   const [menu, setMenu] = useState<FolderMenu | null>(null)
   const [cutFiles, setCutFiles] = useState<FileSummary[]>([])
+  /** #88: カットしたときの移動元フォルダ（「すべて」/ 未分類は null）。 */
+  const [cutSource, setCutSource] = useState<number | null>(null)
   const [fileMenu, setFileMenu] = useState<{
     file: FileSummary
     x: number
@@ -702,10 +705,7 @@ export function FavoritesView({
             return updated
           })
         } else {
-          feed.updateFile(file.id, {
-            favorite: next,
-            favorite_folder_id: next ? folderId : null,
-          })
+          feed.updateFile(file.id, { favorite: next })
         }
         onFileFavoriteChanged?.(file, next)
         toast(
@@ -714,6 +714,55 @@ export function FavoritesView({
             next,
             folderName: favoriteFolderName(favoriteFoldersState().folders, folderId),
           }),
+        )
+        await reloadFoldersAndCounts()
+      } catch (cause) {
+        toast(`お気に入りを保存できませんでした: ${describeError(cause)}`)
+        throw cause
+      }
+    },
+    [
+      bench,
+      feed,
+      onFileFavoriteChanged,
+      reloadFoldersAndCounts,
+      scopeQuery.favoriteFolderId,
+      scopeQuery.favoriteUncategorized,
+    ],
+  )
+
+  /**
+   * #88: ★ポップオーバーの複数選択。空配列は未分類で、お気に入りは維持する。
+   * 選択中のフォルダから外れたら、この一覧からもローカルで除く。
+   */
+  const handleSetFavoriteFolders = useCallback(
+    async (file: FileSummary, folderIds: number[]) => {
+      if (bench) {
+        toast('ベンチモードでは保存されません')
+        throw new Error('bench')
+      }
+      try {
+        await saveFileFolders(file.id, folderIds)
+        const scopeFolderId = scopeQuery.favoriteFolderId
+        const outOfScope =
+          (scopeFolderId !== null && !folderIds.includes(scopeFolderId)) ||
+          (scopeQuery.favoriteUncategorized && folderIds.length > 0)
+        if (outOfScope) {
+          feed.removeFile(file.id)
+          setSelection((current) => {
+            if (!current.has(file.id)) return current
+            const updated = new Map(current)
+            updated.delete(file.id)
+            return updated
+          })
+        } else {
+          feed.updateFile(file.id, { favorite: true })
+        }
+        onFileFavoriteChanged?.(file, true)
+        toast(
+          folderIds.length === 0
+            ? '未分類にしました'
+            : 'お気に入りのフォルダを変更しました',
         )
         await reloadFoldersAndCounts()
       } catch (cause) {
@@ -899,8 +948,19 @@ export function FavoritesView({
     [bench, busy, nodes],
   )
 
+  /**
+   * #88: カット＆ペースト /「ここへ移動」。
+   *
+   * 移動先へ**追加**し、移動元のフォルダ（`sourceFolderId`）から**外す**。
+   * 複数フォルダに所属していても、外すのは移動元の 1 つだけ。未分類からは
+   * 追加だけ、未分類へは削除だけになる。
+   */
   const moveFiles = useCallback(
-    async (files: FileSummary[], folderId: number | null): Promise<boolean> => {
+    async (
+      files: FileSummary[],
+      folderId: number | null,
+      sourceFolderId: number | null = null,
+    ): Promise<boolean> => {
       if (bench) {
         toast('ベンチモードでは保存できません')
         return false
@@ -909,7 +969,12 @@ export function FavoritesView({
       setBusy(true)
       try {
         await Promise.all(
-          files.map((file) => saveFileFavorite(file.id, true, folderId)),
+          files.map(async (file) => {
+            if (folderId !== null) await api.addFileToFolders(file.id, [folderId])
+            if (sourceFolderId !== null && sourceFolderId !== folderId) {
+              await api.removeFileFromFolders(file.id, [sourceFolderId])
+            }
+          }),
         )
         clearSelection()
         feed.retry()
@@ -943,13 +1008,17 @@ export function FavoritesView({
     }
     if (selectedFiles.length === 0) return
     setCutFiles(selectedFiles)
+    setCutSource(typeof scope === 'number' ? scope : null)
     toast(
       `${formatCount(selectedFiles.length)} 件を移動する準備ができました。` +
         '移動先のフォルダを選んで Ctrl+V してください',
     )
-  }, [bench, selectedFiles])
+  }, [bench, scope, selectedFiles])
 
-  const clearCut = useCallback(() => setCutFiles([]), [])
+  const clearCut = useCallback(() => {
+    setCutFiles([])
+    setCutSource(null)
+  }, [])
 
   /** 現在のフォルダ（未分類を含む）へ移動待ちのファイルを移す（Ctrl+V）。 */
   const pasteCut = useCallback(async () => {
@@ -962,18 +1031,28 @@ export function FavoritesView({
       toast('移動先のフォルダを選んでから Ctrl+V してください')
       return
     }
-    const moved = await moveFiles(cutFiles, scope === 'uncategorized' ? null : scope)
-    if (moved) setCutFiles([])
-  }, [bench, cutFiles, moveFiles, scope])
+    const moved = await moveFiles(
+      cutFiles,
+      scope === 'uncategorized' ? null : scope,
+      cutSource,
+    )
+    if (moved) {
+      setCutFiles([])
+      setCutSource(null)
+    }
+  }, [bench, cutFiles, cutSource, moveFiles, scope])
 
   /** 右クリックの「ここへ移動」。 */
   const moveCutToFolder = useCallback(
     async (folder: FavoriteFolder) => {
       if (cutFiles.length === 0) return
-      const moved = await moveFiles(cutFiles, folder.id)
-      if (moved) setCutFiles([])
+      const moved = await moveFiles(cutFiles, folder.id, cutSource)
+      if (moved) {
+        setCutFiles([])
+        setCutSource(null)
+      }
     },
-    [cutFiles, moveFiles],
+    [cutFiles, cutSource, moveFiles],
   )
 
   /** 右クリックの「上へ移動」「下へ移動」。 */
@@ -1157,6 +1236,7 @@ export function FavoritesView({
     onOpen: openLightbox,
     onToggle: handleToggle,
     onToggleFavorite: handleToggleFavorite,
+    onSetFavoriteFolders: handleSetFavoriteFolders,
     selectedIds,
     rootLabels,
     rootAccents,
@@ -1741,12 +1821,10 @@ export function FavoritesView({
       {fileMovePicker && (
         <FavoriteFolderPopover
           fileId={fileMovePicker.file.id}
-          currentFolderId={fileMovePicker.file.favorite_folder_id}
           anchor={{ x: fileMovePicker.x, y: fileMovePicker.y }}
-          title="移動先"
-          onSelect={async (folderId) => {
-            const moved = await moveFiles([fileMovePicker.file], folderId)
-            if (!moved) throw new Error('移動できませんでした')
+          title="フォルダ"
+          onChange={async (folderIds) => {
+            await handleSetFavoriteFolders(fileMovePicker.file, folderIds)
           }}
           onClose={() => setFileMovePicker(null)}
         />

@@ -1,11 +1,11 @@
-//! お気に入りフォルダ（#57、スキーマ v15）。
+//! お気に入りフォルダ（#57 / #88、スキーマ v15 / v16）。
 //!
-//! ブラウザのブックマークと同じ親子構造を返す。この Issue は**データと保存操作**
-//! までで、ツリー＋一覧の管理画面は第 2 段階。UI は `list_favorite_folders` の
-//! フラットな配列を受け取り、`parent_id` でツリーを組み立てる。
+//! ブラウザのブックマークと同じ親子構造を返す。所属は `favorite_folder_items`
+//! （多対多）だけが正で、1 ファイルを複数のフォルダに入れられる。UI は
+//! `list_file_folders` で ★ポップオーバーの初期チェックを作る。
 //!
-//! 削除はファイルを消さない。フォルダの中身（と子孫フォルダの中身）は
-//! **未分類**（`favorite = 1` かつ `favorite_folder_id IS NULL`）へ移す。
+//! 削除はファイルを消さない。フォルダの中身（と子孫フォルダの中身）は所属行
+//! だけが消え、**未分類**（`favorite = 1` かつ所属行なし）へ移る。
 
 use tauri::State;
 
@@ -63,6 +63,46 @@ pub fn move_favorite_folder(
 ) -> Result<FavoriteFolder, String> {
     let conn = open(&state)?;
     db::move_favorite_folder(&conn, id, parent_id, index).map_err(|error| error.to_string())
+}
+
+/// #88: ファイルの所属フォルダ（id の昇順）。★ポップオーバーの初期チェックに使う。
+#[tauri::command]
+pub fn list_file_folders(state: State<'_, AppState>, file_id: i64) -> Result<Vec<i64>, String> {
+    let conn = open(&state)?;
+    db::list_file_folders(&conn, file_id).map_err(|error| error.to_string())
+}
+
+/// #88: 所属フォルダをまとめて置き換える（空配列 = 未分類）。
+#[tauri::command]
+pub fn set_file_folders(
+    state: State<'_, AppState>,
+    file_id: i64,
+    folder_ids: Vec<i64>,
+) -> Result<Vec<i64>, String> {
+    let conn = open(&state)?;
+    db::set_file_folders(&conn, file_id, &folder_ids).map_err(|error| error.to_string())
+}
+
+/// #88: ファイルをフォルダへ追加する（既にある所属はそのまま）。
+#[tauri::command]
+pub fn add_file_to_folders(
+    state: State<'_, AppState>,
+    file_id: i64,
+    folder_ids: Vec<i64>,
+) -> Result<Vec<i64>, String> {
+    let conn = open(&state)?;
+    db::add_file_to_folders(&conn, file_id, &folder_ids).map_err(|error| error.to_string())
+}
+
+/// #88: ファイルを指定フォルダから外す（他の所属は残る。最後の 1 つなら未分類）。
+#[tauri::command]
+pub fn remove_file_from_folders(
+    state: State<'_, AppState>,
+    file_id: i64,
+    folder_ids: Vec<i64>,
+) -> Result<Vec<i64>, String> {
+    let conn = open(&state)?;
+    db::remove_file_from_folders(&conn, file_id, &folder_ids).map_err(|error| error.to_string())
 }
 
 /// フォルダを消す。**中身は未分類へ移し、ファイルは消さない。**
