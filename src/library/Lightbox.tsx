@@ -1,5 +1,10 @@
 ﻿import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from 'react'
 import {
   ChevronLeft,
   ChevronRight,
@@ -1054,6 +1059,97 @@ export function Lightbox({
     window.addEventListener('keyup', onKeyUp, true)
     return () => window.removeEventListener('keyup', onKeyUp, true)
   }, [stopHoldNext, stopHoldPrev])
+
+  // #90: 前後ボタンの押しっぱなし。pointerdown で 1 回動かしてから #86 と同じ
+  // タイマー（最初 300ms・以降 80ms）でリピートし、離す・外れる・キャンセル・
+  // blur・アンマウントで止める。ボタンは押した瞬間に index が変わって
+  // 消えることがあるため、window の pointerup でもタイマーを止める。
+  const holdPointerId = useRef<number | null>(null)
+  const skipPointerClick = useRef(false)
+
+  const stopButtonHold = useCallback(() => {
+    holdPointerId.current = null
+    stopHoldNext()
+    stopHoldPrev()
+  }, [stopHoldNext, stopHoldPrev])
+
+  const startButtonHold = useCallback(
+    (direction: 'prev' | 'next', event: ReactPointerEvent<HTMLButtonElement>) => {
+      if (event.button !== 0) return
+      // 直後に来る click は pointerdown で処理済みなので捨てる。
+      skipPointerClick.current = true
+      holdPointerId.current = event.pointerId
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+      } catch {
+        // ポインタキャプチャ非対応の環境（jsdom など）でも長押しは動かす。
+      }
+      if (direction === 'next') {
+        stopHoldPrev()
+        goNextRef.current()
+        startHoldNext(() => goNextRef.current())
+      } else {
+        stopHoldNext()
+        goPrevRef.current()
+        startHoldPrev(() => goPrevRef.current())
+      }
+    },
+    [startHoldNext, startHoldPrev, stopHoldNext, stopHoldPrev],
+  )
+
+  const endButtonHold = useCallback(
+    (event: ReactPointerEvent<HTMLButtonElement>) => {
+      // 別のポインタ（マルチタッチ）の離反では止めない。
+      if (holdPointerId.current !== null && holdPointerId.current !== event.pointerId) return
+      stopButtonHold()
+      try {
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId)
+        }
+      } catch {
+        // すでにキャプチャが外れている場合は無視する。
+      }
+    },
+    [stopButtonHold],
+  )
+
+  useEffect(() => {
+    const onPointerEnd = () => {
+      if (holdPointerId.current === null) return
+      stopButtonHold()
+    }
+    // 押した瞬間にボタンが消えても、どこで離しても止まるようにする。
+    window.addEventListener('pointerup', onPointerEnd)
+    window.addEventListener('pointercancel', onPointerEnd)
+    return () => {
+      window.removeEventListener('pointerup', onPointerEnd)
+      window.removeEventListener('pointercancel', onPointerEnd)
+    }
+  }, [stopButtonHold])
+
+  const buttonClick = useCallback(
+    (action: () => void) => (event: ReactMouseEvent<HTMLButtonElement>) => {
+      if (skipPointerClick.current) {
+        skipPointerClick.current = false
+        // マウス / タッチが生んだ click（detail > 0）は pointerdown で移動済み。
+        // キーボードや支援技術の click（detail === 0）は 1 回だけ通す。
+        if (event.detail > 0) return
+      }
+      action()
+    },
+    [],
+  )
+
+  const buttonKeyDown = useCallback(
+    (action: () => void) => (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      // ネイティブの click と合わせて 2 回動かないよう、キー側で 1 回に固定する。
+      event.preventDefault()
+      if (event.repeat) return
+      action()
+    },
+    [],
+  )
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current
@@ -2201,7 +2297,13 @@ export function Lightbox({
             aria-label="前のファイル（← / Shift+←）"
             title="前のファイル（← / Shift+←）"
             className="absolute top-1/2 left-2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 backdrop-blur-sm hover:bg-black/75 hover:text-white"
-            onClick={goPrev}
+            onClick={buttonClick(goPrev)}
+            onKeyDown={buttonKeyDown(goPrev)}
+            onPointerDown={(event) => startButtonHold('prev', event)}
+            onPointerUp={endButtonHold}
+            onPointerLeave={endButtonHold}
+            onPointerCancel={endButtonHold}
+            onLostPointerCapture={endButtonHold}
           >
             <ChevronLeft />
           </button>
@@ -2212,7 +2314,13 @@ export function Lightbox({
             aria-label="次のファイル（→ / Shift+→）"
             title="次のファイル（→ / Shift+→）"
             className="absolute top-1/2 right-2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 backdrop-blur-sm hover:bg-black/75 hover:text-white"
-            onClick={goNext}
+            onClick={buttonClick(goNext)}
+            onKeyDown={buttonKeyDown(goNext)}
+            onPointerDown={(event) => startButtonHold('next', event)}
+            onPointerUp={endButtonHold}
+            onPointerLeave={endButtonHold}
+            onPointerCancel={endButtonHold}
+            onLostPointerCapture={endButtonHold}
           >
             {index + 1 < total || !loadingMore ? (
               <ChevronRight />
