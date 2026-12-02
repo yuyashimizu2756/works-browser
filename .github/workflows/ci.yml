@@ -15,6 +15,7 @@ on:
       - 'vite.config.*'
       - 'tsconfig*.json'
       - 'index.html'
+      - 'scripts/check-tauri-versions.mjs'
       - '.github/workflows/ci.yml'
   push:
     branches: [main]
@@ -27,6 +28,7 @@ on:
       - 'vite.config.*'
       - 'tsconfig*.json'
       - 'index.html'
+      - 'scripts/check-tauri-versions.mjs'
       - '.github/workflows/ci.yml'
   workflow_dispatch:
 
@@ -56,6 +58,13 @@ jobs:
 
       - name: Install frontend deps
         run: npm ci --no-audit --no-fund
+        shell: bash
+
+      # #106: `tauri build` は回さないが、npm と Rust の Tauri バージョン (major.minor) は
+      # ここで突き合わせる。v0.2.33 は api 2.13.0 / tauri 2.12.7 の不一致を PR 時に
+      # 検出できずリリースビルドで落ちたため、数秒で終わる検査をビルド前に置く。
+      - name: Check Tauri versions
+        run: npm run check:tauri
         shell: bash
 
       - name: Typecheck

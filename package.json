@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "visual:check": "node scripts/visual-check.mjs",
+    "check:tauri": "node scripts/check-tauri-versions.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
