@@ -221,6 +221,35 @@ describe('#8 上部バーとキーボード', () => {
     fireEvent.click(document.querySelector('[data-lightbox-trash]') as HTMLElement)
     expect(onDeleteFile).toHaveBeenCalledWith(file)
   })
+
+  it('#102 バッククォート付きコピーをメニューとファイル名横の両方から使える', async () => {
+    const file = makeFile({ id: 11, rel_path: 'work-1/001.png' })
+    vi.spyOn(api, 'filePath').mockResolvedValue('D:\\Works\\root-1\\work-1\\001.png')
+    renderLightbox({ files: [file] })
+
+    fireEvent.click(screen.getByLabelText('その他の操作'))
+    await waitFor(() => expect(document.querySelector('[data-lightbox-menu]')).not.toBeNull())
+
+    const menuItem = document.querySelector<HTMLElement>('[data-lightbox-copy-path-quoted]')
+    expect(menuItem).not.toBeNull()
+    fireEvent.click(menuItem!)
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        '`D:\\Works\\root-1\\work-1\\001.png`',
+      ),
+    )
+    await waitFor(() =>
+      expect(document.querySelector('[data-lightbox-notice]')?.textContent).toContain(
+        'パスをコピーしました（バッククォート付き）',
+      ),
+    )
+
+    const icon = document.querySelector<HTMLElement>('[data-lightbox-copy-path-quoted-icon]')
+    expect(icon).not.toBeNull()
+    expect(icon).toHaveAttribute('aria-label', 'バッククォート付きでパスをコピー')
+    fireEvent.click(icon!)
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(2))
+  })
 })
 
 describe('#10 音量・ミュート', () => {
