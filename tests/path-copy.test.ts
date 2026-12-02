@@ -1,7 +1,7 @@
 /**
- * #102: パスを `「」` 付きでコピーする。
+ * #102: パスをバッククォート付きでコピーする。
  *
- * 既存の `copyFilePath`（そのままコピー）は挙動を変えず、括弧を付けるのは
+ * 既存の `copyFilePath`（そのままコピー）は挙動を変えず、囲み文字を付けるのは
  * オプション / 別関数だけであることを、クリップボードへ渡る文字列で確認する。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,8 +27,8 @@ beforeEach(() => {
 })
 
 describe('#102 quotePath', () => {
-  it('前後に空白を入れず「」で囲む', () => {
-    expect(quotePath(PATH)).toBe(`「${PATH}」`)
+  it('前後に空白を入れずバッククォートで囲む', () => {
+    expect(quotePath(PATH)).toBe(`\`${PATH}\``)
   })
 })
 
@@ -41,19 +41,19 @@ describe('#102 pathCopy', () => {
     expect(result).toEqual({ ok: true, path: PATH })
   })
 
-  it('copyFilePathQuoted は「」付きでコピーする', async () => {
+  it('copyFilePathQuoted はバッククォート付きでコピーする', async () => {
     const result = await copyFilePathQuoted(7)
 
     expect(mocks.filePath).toHaveBeenCalledWith(7)
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`「${PATH}」`)
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`\`${PATH}\``)
     // 呼び出し側が通知に使うパスは括弧なしのまま
     expect(result).toEqual({ ok: true, path: PATH })
   })
 
-  it('オプションでも「」を切り替えられる', async () => {
+  it('オプションでもバッククォートを切り替えられる', async () => {
     const result = await copyFilePath(7, { quote: true })
 
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`「${PATH}」`)
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`\`${PATH}\``)
     expect(result.ok).toBe(true)
   })
 

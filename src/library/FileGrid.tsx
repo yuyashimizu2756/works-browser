@@ -306,7 +306,7 @@ function FileTile({
   /**
    * #24: カードのコピーアイコン。パスは Rust の `file_path` で解決し、
    * UI では組み立てない。結果は既存のトーストへ出す。
-   * #102: `quote` のときだけ `「」` 付きでコピーし、通知文言も分ける。
+   * #102: `quote` のときだけバッククォート付きでコピーし、通知文言も分ける。
    */
   const copyPath = async (quote = false) => {
     if (copyBusy.current) return
@@ -320,7 +320,7 @@ function FileTile({
             message={
               result.ok
                 ? quote
-                  ? 'パスをコピーしました（「」付き）'
+                  ? 'パスをコピーしました（バッククォート付き）'
                   : 'パスをコピーしました'
                 : result.message
             }
@@ -585,7 +585,7 @@ function FileTile({
             onDoubleClick={(event) => event.stopPropagation()}
             className={cn(
               'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
-              // 右から 6px（チェック）+ 24 + 8 = 38（「」付きコピー）。
+              // 右から 6px（チェック）+ 24 + 8 = 38（バッククォート付きコピー）。
               // 通常コピーはさらに 32px 左（70）。★はその左（102）。
               globalHidden ? 'right-[134px]' : 'right-[102px]',
               // #61: 当たり判定だけ左右上下へ 4px 広げる（★の 1〜2px 外の押し損ない対策）。
@@ -608,7 +608,7 @@ function FileTile({
           />
         )}
 
-        {/* #24: ホバーでフルパスをコピー。右から 38px は「」付き、こちらは 70px。 */}
+        {/* #24: ホバーでフルパスをコピー。右から 38px はバッククォート付き、こちらは 70px。 */}
         <button
           type="button"
           data-file-copy
@@ -626,7 +626,7 @@ function FileTile({
           }}
           className={cn(
             'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
-            // #102: 右から 6px（チェック）+ 24 + 8 = 38 は「」付きコピー。
+            // #102: 右から 6px（チェック）+ 24 + 8 = 38 はバッククォート付きコピー。
             // 通常コピーはさらに 32px 左。目アイコンがある間は全部 32px 左へ。
             globalHidden ? 'right-[102px]' : 'right-[70px]',
             'pointer-events-none opacity-0 group-hover/file:pointer-events-auto group-hover/file:opacity-100 group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
@@ -635,12 +635,12 @@ function FileTile({
           <Copy className="size-3.5" aria-hidden="true" />
         </button>
 
-        {/* #102: 既存コピーの右横。「」付きでコピーして画像パス扱いを避ける。 */}
+        {/* #102: 既存コピーの右横。バッククォート付きでコピーして画像パス扱いを避ける。 */}
         <button
           type="button"
           data-file-copy-quoted
-          aria-label={`${file.name} のパスを「」付きでコピー`}
-          title="「」付きでパスをコピー"
+          aria-label={`${file.name} のパスをバッククォート付きでコピー`}
+          title="バッククォート付きでパスをコピー"
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation()
@@ -667,7 +667,7 @@ function FileTile({
             className={cn(
               'absolute top-1.5 left-1.5 truncate rounded border border-white/10 bg-black/70 px-1.5 py-0.5 text-xs leading-tight font-medium text-white/85 backdrop-blur-sm',
               // #112: 右上のボタン群に重ならないよう、非表示中はバッジの右端を
-              // 手前で止める。#102: 「」付きコピーが増えて右のクラスタは 158px。
+              // 手前で止める。#102: バッククォート付きコピーが増えて右のクラスタは 158px。
               globalHidden ? 'max-w-[calc(100%_-_168px)]' : 'max-w-[78%]',
             )}
           >

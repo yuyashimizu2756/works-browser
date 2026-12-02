@@ -12,11 +12,13 @@ export type PathCopyResult =
   | { ok: false; message: string }
 
 /**
- * #102: 貼り付け先（opencode など）が画像パスとして解釈しないよう、`「」` で
- * 囲む。前後に空白は入れない（オーナーが実機で確認した形式）。
+ * #102: 貼り付け先（opencode など）が画像パスとして解釈しないよう、
+ * バッククォートで囲む。前後に空白は入れない。
  */
+const PATH_QUOTE = '`'
+
 export function quotePath(path: string): string {
-  return `「${path}」`
+  return `${PATH_QUOTE}${path}${PATH_QUOTE}`
 }
 
 /**
@@ -52,7 +54,7 @@ export async function copyFilePath(
   }
 }
 
-/** #102: `「」` 付きでコピーする（既存の `copyFilePath` はそのまま）。 */
+/** #102: バッククォート付きでコピーする（既存の `copyFilePath` はそのまま）。 */
 export function copyFilePathQuoted(fileId: number): Promise<PathCopyResult> {
   return copyFilePath(fileId, { quote: true })
 }

@@ -75,7 +75,7 @@ describe('#24 カードのパスコピー', () => {
     const quoted = card.querySelector<HTMLElement>('[data-file-copy-quoted]')
 
     expect(copy).not.toBeNull()
-    // サムネ表示中は目アイコンのスロット（右から 38px）を「」付きコピーが使い、
+    // サムネ表示中は目アイコンのスロット（右から 38px）をバッククォート付きコピーが使い、
     // 既存コピーはその左隣（右から 70px）へ並ぶ。
     expect(copy).toHaveClass('right-[70px]')
     expect(copy).toHaveClass('size-6')
@@ -101,25 +101,25 @@ describe('#24 カードのパスコピー', () => {
     expect(document.querySelector('[data-work-detail]')).toBeNull()
   })
 
-  it('「」付きコピーのボタンは「」で囲んだパスをコピーする', async () => {
+  it('バッククォート付きコピーのボタンはバッククォートで囲んだパスをコピーする', async () => {
     vi.spyOn(api, 'filePath').mockResolvedValue('D:\\Works\\root-1\\work-1\\001.png')
     render(<App />)
     const card = await firstCard()
     const quoted = card.querySelector<HTMLElement>('[data-file-copy-quoted]')
 
     expect(quoted).not.toBeNull()
-    expect(quoted).toHaveAttribute('title', '「」付きでパスをコピー')
-    expect(quoted).toHaveAttribute('aria-label', expect.stringContaining('「」付き'))
+    expect(quoted).toHaveAttribute('title', 'バッククォート付きでパスをコピー')
+    expect(quoted).toHaveAttribute('aria-label', expect.stringContaining('バッククォート付き'))
 
     fireEvent.click(quoted!)
     await waitFor(() =>
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-        '「D:\\Works\\root-1\\work-1\\001.png」',
+        '`D:\\Works\\root-1\\work-1\\001.png`',
       ),
     )
     await waitFor(() =>
       expect(document.querySelector('[data-toast-stack]')?.textContent).toContain(
-        'パスをコピーしました（「」付き）',
+        'パスをコピーしました（バッククォート付き）',
       ),
     )
     // カードの「開く」へ伝播しない

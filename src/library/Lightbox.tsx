@@ -1410,7 +1410,7 @@ export function Lightbox({
   }, [bench, file, pushNotice])
 
   /**
-   * #102: 画像パスとして解釈されないよう `「」` 付きでコピーする。
+   * #102: 画像パスとして解釈されないようバッククォート付きでコピーする。
    * 既存の `copyPath`（そのまま）はそのまま残し、成功通知だけ分ける。
    */
   const copyPathQuoted = useCallback(() => {
@@ -1422,7 +1422,7 @@ export function Lightbox({
     }
     void copyFilePathQuoted(file.id).then((result) => {
       pushNotice(
-        result.ok ? 'パスをコピーしました（「」付き）' : result.message,
+        result.ok ? 'パスをコピーしました（バッククォート付き）' : result.message,
         result.ok ? 'info' : 'error',
       )
     })
@@ -1797,13 +1797,13 @@ export function Lightbox({
           >
             <Copy />
           </Button>
-          {/* #102: 「」付きでコピー（画像パスとして扱われないように） */}
+          {/* #102: バッククォート付きでコピー（画像パスとして扱われないように） */}
           <Button
             variant="ghost"
             size="icon-xs"
             className="text-white/70 hover:bg-white/10 hover:text-white"
-            aria-label="「」付きでパスをコピー"
-            title="ファイルのフルパスを「」付きでコピー"
+            aria-label="バッククォート付きでパスをコピー"
+            title="ファイルのフルパスをバッククォート付きでコピー"
             data-lightbox-copy-path-quoted-icon
             disabled={bench}
             onClick={copyPathQuoted}
@@ -1977,8 +1977,8 @@ export function Lightbox({
               />
               <MenuItem
                 icon={<Quote className="size-3.5" aria-hidden="true" />}
-                label="「」付きでパスをコピー"
-                title="画像パスとして扱われないよう「」で囲んでコピー"
+                label="バッククォート付きでパスをコピー"
+                title="画像パスとして扱われないようバッククォートで囲んでコピー"
                 disabled={bench}
                 dataAttr="data-lightbox-copy-path-quoted"
                 onClick={copyPathQuoted}
