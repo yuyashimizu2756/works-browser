@@ -7,6 +7,11 @@
 // `tauri build` を回さないため PR 時点では検出できなかった。
 // `tauri build` の代わりに、数秒で終わるテキスト比較だけを行う（Issue #106）。
 //
+// 比較の基準は `src-tauri/Cargo.lock` の **解決済みバージョン**。
+// 当時の Cargo.toml は `tauri = "2"` のように minor を書いていなかったため、
+// 指定を見るだけでは 2.12.7 が解決されていても検出できない。
+// Cargo.lock に該当パッケージが無いときだけ Cargo.toml の指定にフォールバックする。
+//
 // `npm run check:tauri` で実行する。不一致なら 1 行ずつ理由を出して exit 1。
 
 import { readFileSync } from 'node:fs'
@@ -15,6 +20,7 @@ import { pathToFileURL } from 'node:url'
 
 const PACKAGE_JSON = 'package.json'
 const CARGO_TOML = 'src-tauri/Cargo.toml'
+const CARGO_LOCK = 'src-tauri/Cargo.lock'
 
 const NPM_API = '@tauri-apps/api'
 const NPM_CLI = '@tauri-apps/cli'
@@ -43,17 +49,27 @@ export function parseVersionSpec(spec) {
  * Cargo.toml の依存値をバージョン指定に変換する。
  * 文字列（`"2.13"`）とテーブル（`{ version = "2.13", ... }`）の両方を受ける。
  * @param {string} rawValue
- * @returns {{ major: number, minor: number | null } | null}
+ * @returns {string | null} クォート内のバージョン指定（例: `2.13`, `2`）
  */
-export function parseCargoVersion(rawValue) {
+export function extractCargoVersion(rawValue) {
   if (typeof rawValue !== 'string') return null
   const value = rawValue.trim()
   if (value.startsWith('{')) {
     const match = /version\s*=\s*"([^"]+)"/.exec(value)
-    return match ? parseVersionSpec(match[1]) : null
+    return match ? match[1] : null
   }
   const match = /^"([^"]+)"/.exec(value)
-  return match ? parseVersionSpec(match[1]) : null
+  return match ? match[1] : null
+}
+
+/**
+ * Cargo.toml の依存値をバージョン指定に変換する。
+ * @param {string} rawValue
+ * @returns {{ major: number, minor: number | null } | null}
+ */
+export function parseCargoVersion(rawValue) {
+  const spec = extractCargoVersion(rawValue)
+  return spec === null ? null : parseVersionSpec(spec)
 }
 
 /** @param {string} header `[target.'cfg(windows)'.dependencies]` など */
@@ -61,6 +77,10 @@ function isDependencySection(header) {
   const name = header.trim().replace(/^\[+/, '').replace(/\]+$/, '')
   return /(^|\.)(dev-dependencies|build-dependencies|dependencies)$/.test(name)
 }
+
+/**
+ * @typedef {{ display: string, parsed: { major: number, minor: number | null }, source: string }} RustVersion
+ */
 
 /**
  * package.json から Tauri 関連の npm 依存（dependencies / devDependencies など）を集める。
@@ -84,9 +104,10 @@ export function collectNpmTauriVersions(packageJson) {
 }
 
 /**
- * Cargo.toml から `tauri` / `tauri-plugin-*` の依存を集める（最初の定義を採用）。
+ * Cargo.toml から `tauri` / `tauri-plugin-*` の**指定**を集める（最初の定義を採用）。
+ * Cargo.lock に無いときのフォールバック用。
  * @param {string} cargoToml
- * @returns {Map<string, { spec: string, parsed: { major: number, minor: number | null } }>}
+ * @returns {Map<string, RustVersion>}
  */
 export function collectRustTauriVersions(cargoToml) {
   const result = new Map()
@@ -104,30 +125,75 @@ export function collectRustTauriVersions(cargoToml) {
     const name = match[1]
     if (name !== RUST_TAURI && !name.startsWith(RUST_PLUGIN_PREFIX)) continue
     if (result.has(name)) continue
-    const parsed = parseCargoVersion(match[2])
-    if (parsed) result.set(name, { spec: match[2].trim(), parsed })
+    const display = extractCargoVersion(match[2])
+    const parsed = display === null ? null : parseVersionSpec(display)
+    if (display !== null && parsed) result.set(name, { display, parsed, source: CARGO_TOML })
   }
   return result
 }
 
 /**
- * npm 依存と Rust 依存の対応表（比較対象）を作る。
- * @param {Map<string, unknown>} npmDeps
- * @param {Map<string, unknown>} rustDeps
+ * Cargo.lock の `[[package]]` から `tauri` / `tauri-plugin-*` の
+ * **解決済みバージョン**を集める（最初の定義を採用）。
+ * @param {string} cargoLock
+ * @returns {Map<string, RustVersion>}
  */
-function buildPairs(npmDeps, rustDeps) {
+export function collectRustLockVersions(cargoLock) {
+  const result = new Map()
+  let name = null
+  let version = null
+
+  const flush = () => {
+    if (name !== null && version !== null) {
+      const parsed = parseVersionSpec(version)
+      const wanted = name === RUST_TAURI || name.startsWith(RUST_PLUGIN_PREFIX)
+      if (wanted && parsed && !result.has(name)) {
+        result.set(name, { display: version, parsed, source: CARGO_LOCK })
+      }
+    }
+    name = null
+    version = null
+  }
+
+  for (const line of String(cargoLock).split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed === '[[package]]') {
+      flush()
+      continue
+    }
+    if (trimmed.startsWith('[')) {
+      // `[metadata]` などパッケージ以外のセクションに入ったら打ち切る
+      flush()
+      continue
+    }
+    const match = /^(name|version)\s*=\s*"([^"]*)"$/.exec(trimmed)
+    if (!match) continue
+    if (match[1] === 'name') name = match[2]
+    else version = match[2]
+  }
+  flush()
+
+  return result
+}
+
+/**
+ * npm 依存と Rust 依存の対応表（比較対象）を作る。
+ * @param {Iterable<string>} npmNames
+ * @param {Iterable<string>} rustNames
+ */
+function buildPairs(npmNames, rustNames) {
   const pairs = [
     { npmName: NPM_API, rustName: RUST_TAURI },
     { npmName: NPM_CLI, rustName: RUST_TAURI },
   ]
   const seen = new Set()
-  for (const npmName of npmDeps.keys()) {
+  for (const npmName of npmNames) {
     if (!npmName.startsWith(NPM_PLUGIN_PREFIX)) continue
     const plugin = npmName.slice(NPM_PLUGIN_PREFIX.length)
     pairs.push({ npmName, rustName: `${RUST_PLUGIN_PREFIX}${plugin}` })
     seen.add(plugin)
   }
-  for (const rustName of rustDeps.keys()) {
+  for (const rustName of rustNames) {
     if (!rustName.startsWith(RUST_PLUGIN_PREFIX)) continue
     const plugin = rustName.slice(RUST_PLUGIN_PREFIX.length)
     if (seen.has(plugin)) continue
@@ -137,7 +203,7 @@ function buildPairs(npmDeps, rustDeps) {
 }
 
 /**
- * major.minor が両立するか。片側が minor 未指定（`"2"` など）なら major だけ見る。
+ * major.minor が両立するか。片側が minor 未指定（Cargo.toml の `"2"` など）なら major だけ見る。
  * @param {{ major: number, minor: number | null }} a
  * @param {{ major: number, minor: number | null }} b
  */
@@ -153,45 +219,66 @@ function formatVersion(v) {
 }
 
 /**
- * @typedef {{ npmVersion: string, rustVersion: string, npmParsed: { major: number, minor: number | null }, rustParsed: { major: number, minor: number | null } }} Mismatch
+ * @typedef {{
+ *   npmVersion: string,
+ *   rustVersion: string,
+ *   npmParsed: { major: number, minor: number | null },
+ *   rustParsed: { major: number, minor: number | null },
+ *   rustSource: string,
+ * }} Mismatch
  */
 
 /**
- * package.json と Cargo.toml を突き合わせる純粋関数。
- * @param {{ packageJson: object, cargoToml: string }} input
- * @returns {{ ok: boolean, compared: string[], skipped: string[], mismatches: Mismatch[] }}
+ * package.json と Cargo.lock（無ければ Cargo.toml）を突き合わせる純粋関数。
+ * @param {{ packageJson: object, cargoToml?: string, cargoLock?: string }} input
+ * @returns {{ ok: boolean, compared: string[], skipped: string[], fallbacks: string[], mismatches: Mismatch[] }}
  */
-export function compareTauriVersions({ packageJson, cargoToml }) {
+export function compareTauriVersions({ packageJson, cargoToml, cargoLock }) {
   const npmDeps = collectNpmTauriVersions(packageJson)
-  const rustDeps = collectRustTauriVersions(cargoToml)
+  const declared = cargoToml ? collectRustTauriVersions(cargoToml) : new Map()
+  const locked = cargoLock ? collectRustLockVersions(cargoLock) : new Map()
   const compared = []
   const skipped = []
+  const fallbacks = []
   /** @type {Mismatch[]} */
   const mismatches = []
 
-  for (const { npmName, rustName } of buildPairs(npmDeps, rustDeps)) {
+  const rustNames = new Set([...locked.keys(), ...declared.keys()])
+
+  for (const { npmName, rustName } of buildPairs(npmDeps.keys(), rustNames)) {
     const left = npmDeps.get(npmName)
-    const right = rustDeps.get(rustName)
+    // 解決済みバージョン (Cargo.lock) を優先し、無いときだけ Cargo.toml の指定を使う。
+    let right = locked.get(rustName)
+    if (!right) {
+      right = declared.get(rustName)
+      if (right) fallbacks.push(`${rustName} ${right.display} (${CARGO_TOML})`)
+    }
+
     // 片側にしか無い依存は比較対象なし（エラーにしない）。
     if (!left || !right) {
-      skipped.push(`${npmName} (${PACKAGE_JSON}) / ${rustName} (${CARGO_TOML})`)
+      const npmWhere = left ? PACKAGE_JSON : `${PACKAGE_JSON} に無し`
+      const rustWhere = right ? right.source : `${CARGO_LOCK}・${CARGO_TOML} に無し`
+      skipped.push(`${npmName} (${npmWhere}) / ${rustName} (${rustWhere})`)
       continue
     }
-    const line = `${npmName} ${formatVersion(left.parsed)} (${PACKAGE_JSON}) / ${rustName} ${formatVersion(right.parsed)} (${CARGO_TOML})`
+
+    const npmVersion = formatVersion(left.parsed)
+    const line = `${npmName} ${npmVersion} (${PACKAGE_JSON}) / ${rustName} ${right.display} (${right.source})`
     if (isCompatible(left.parsed, right.parsed)) {
       compared.push(line)
     } else {
       mismatches.push({
-        npmVersion: formatVersion(left.parsed),
-        rustVersion: formatVersion(right.parsed),
+        npmVersion,
+        rustVersion: right.display,
         npmParsed: left.parsed,
         rustParsed: right.parsed,
-        message: `${npmName} ${formatVersion(left.parsed)} (${PACKAGE_JSON}) と ${rustName} ${formatVersion(right.parsed)} (${CARGO_TOML}) の major.minor がずれています`,
+        rustSource: right.source,
+        message: `${npmName} ${npmVersion} (${PACKAGE_JSON}) と ${rustName} ${right.display} (${right.source}) の major.minor がずれています`,
       })
     }
   }
 
-  return { ok: mismatches.length === 0, compared, skipped, mismatches }
+  return { ok: mismatches.length === 0, compared, skipped, fallbacks, mismatches }
 }
 
 /**
@@ -211,6 +298,7 @@ function main() {
   const root = process.cwd()
   let packageJson
   let cargoToml
+  let cargoLock
   try {
     packageJson = JSON.parse(readFileSync(resolve(root, PACKAGE_JSON), 'utf8'))
     cargoToml = readFileSync(resolve(root, CARGO_TOML), 'utf8')
@@ -219,8 +307,14 @@ function main() {
     process.exitCode = 1
     return
   }
+  try {
+    cargoLock = readFileSync(resolve(root, CARGO_LOCK), 'utf8')
+  } catch {
+    // Cargo.lock が無いリポジトリ状態でも Cargo.toml の指定で検査を続ける。
+    cargoLock = undefined
+  }
 
-  const result = compareTauriVersions({ packageJson, cargoToml })
+  const result = compareTauriVersions({ packageJson, cargoToml, cargoLock })
 
   if (!result.ok) {
     console.error('check:tauri: Tauri の npm / Rust バージョンが一致しません (major.minor)')
@@ -228,6 +322,7 @@ function main() {
       console.error(`  NG  ${formatMismatch(mismatch)}`)
     }
     console.error('  npm と src-tauri/Cargo.toml の minor を揃えてください（例: 2.13 系に統一）。')
+    console.error('  Cargo.lock は `cargo update -p tauri` などで更新されます。')
     process.exitCode = 1
     return
   }
@@ -235,6 +330,9 @@ function main() {
   console.log(`check:tauri: OK (${result.compared.length} 件の組み合わせが一致)`)
   for (const line of result.compared) {
     console.log(`  OK  ${line}`)
+  }
+  for (const fallback of result.fallbacks) {
+    console.log(`  --  ${CARGO_LOCK} に無いため ${CARGO_TOML} の指定で比較: ${fallback}`)
   }
   if (result.skipped.length > 0) {
     console.log(`  --  ${result.skipped.length} 件は片側にのみ存在するため比較対象外`)
