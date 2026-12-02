@@ -554,15 +554,15 @@ export default function App() {
     let disposed = false
     void (async () => {
       try {
-        const nextRoots = await api.listRoots()
+        // #113: 起動時の 2 クエリは直列に待たず、reloadAll と同じ形で並列に取る
+        const [nextRoots, nextStats] = await Promise.all([api.listRoots(), api.libraryStats()])
         if (disposed) return
         setRoots(nextRoots)
         if (nextRoots.length === 0) {
           setRootsLoaded(true)
           setRootsOpen(true)
         }
-        const nextStats = await api.libraryStats()
-        if (!disposed) setStats(nextStats)
+        setStats(nextStats)
       } catch (cause) {
         if (!disposed) setError(describeError(cause))
       }
