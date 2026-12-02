@@ -53,6 +53,7 @@ import {
   saveFileFolders,
 } from './favoriteFolders'
 import { clampLightboxIndex, lightboxIndexAfterDelete } from '../lib/lightbox'
+import { initialFileTileSizeFromUrl } from '../lib/viewMode'
 import { lightboxVisualFromUrl } from './visualLightbox'
 
 /**
@@ -169,7 +170,10 @@ export function WorkDetail({
     setSort(pref.sort)
     setDir(pref.dir)
   }
-  const [tileSize, setTileSize] = useState<FileTileSize>('medium')
+  // #109: ベンチ / headless は `?tile=small` で最小タイルから開ける（既定は中）。
+  const [tileSize, setTileSize] = useState<FileTileSize>(
+    () => initialFileTileSizeFromUrl() ?? 'medium',
+  )
   const [selection, setSelection] = useState<Map<number, FileSummary>>(() => new Map())
   const [selectAllBusy, setSelectAllBusy] = useState(false)
   const [localLightboxIndex, setLocalLightboxIndex] = useState<number | null>(null)

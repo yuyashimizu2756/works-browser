@@ -318,17 +318,21 @@ export function FilterChoice({
   onClick,
   children,
   disabled,
+  title,
 }: {
   active: boolean
   onClick: () => void
   children: ReactNode
   disabled?: boolean
+  /** disabled の理由など（ホバーで読めるようにする）。 */
+  title?: string
 }) {
   return (
     <button
       type="button"
       aria-pressed={active}
       disabled={disabled}
+      title={title}
       onClick={onClick}
       className={cn(
         'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors duration-[var(--duration-fast)]',

@@ -270,12 +270,46 @@ export function LibraryView({
   const [fileSort, setFileSort] = useState<FileSortKey>(() => readFileSortPreference().sort)
   // #87: ファイルモードの昇順/降順（キーごとの既定から始める）
   const [fileSortDir, setFileSortDir] = useState<SortDir>(() => readFileSortPreference().dir)
+  /**
+   * #108: 「長さ」から別の並び順へ戻したときに復元する、duration を選ぶ前の種類。
+   * ハンドラ内で同期的に読めるよう、いまの値も ref に写しておく。
+   */
+  const fileKindBeforeDurationRef = useRef<FileKindFilter>('all')
+  const fileSortRef = useRef(fileSort)
+  fileSortRef.current = fileSort
+  const fileKindRef = useRef(fileKind)
+  fileKindRef.current = fileKind
   const changeFileSort = useCallback((key: FileSortKey) => {
+    const previousSort = fileSortRef.current
+    if (previousSort === key) return
+    fileSortRef.current = key
     setFileSort(key)
     setFileSortDir(defaultFileDirFor(key))
-    // #95: 長さは動画にしか無いので、選んだら種類も「動画のみ」に切り替える
-    // （「画像のみ」＋「長さ」で空の一覧にならないように）。
-    setFileKind((current) => fileKindForSort(key, current))
+    // #95 / #108: 長さは動画にしか無いので、選んだら種類も「動画のみ」に固定する。
+    if (key === 'duration') {
+      // 離れたときに戻せるよう、直前の種類を控えてから切り替える。
+      fileKindBeforeDurationRef.current = fileKindRef.current
+      fileKindRef.current = fileKindForSort(key, fileKindRef.current)
+      setFileKind(fileKindRef.current)
+      return
+    }
+    // #108: 「長さ」から離れたら、選ぶ前の種類（all / image / video）へ戻す。
+    if (previousSort === 'duration') {
+      const restored = fileKindForSort(key, fileKindBeforeDurationRef.current)
+      fileKindRef.current = restored
+      setFileKind(restored)
+    }
+  }, [])
+  /**
+   * #108: 種類の変更。`sort === 'duration'` の間は画像を含められない
+   * （DB 側も動画だけを返すため、UI だけ「画像のみ」になるのを防ぐ）。
+   * メニュー側も disabled にして理由を出しているが、ここでも同じ規則で守る。
+   * 「すべて」は動画だけが並ぶだけで空にはならないので許可する。
+   */
+  const changeFileKind = useCallback((next: FileKindFilter) => {
+    if (fileSortRef.current === 'duration' && next === 'image') return
+    fileKindRef.current = next
+    setFileKind(next)
   }, [])
   const toggleFileSortDir = useCallback(() => {
     setFileSortDir((current) => flipDir(current))
@@ -1250,7 +1284,7 @@ export function LibraryView({
             search={fileSearch}
             onSearchChange={setFileSearch}
             kind={fileKind}
-            onKindChange={setFileKind}
+            onKindChange={changeFileKind}
             rootId={fileRootId}
             onRootIdChange={setFileRootId}
             sort={fileSort}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   fileKindForSort,
+  initialFileTileSizeFromUrl,
   initialShieldFromUrl,
   initialTabFromUrl,
   initialThumbnailsFromUrl,
@@ -53,6 +54,14 @@ describe('URL からの初期値（ベンチ / headless 用）', () => {
     expect(initialShieldFromUrl('?shield=plain')).toEqual({ active: true, appearance: 'plain' })
     expect(initialShieldFromUrl('?shield=files')).toEqual({ active: true, appearance: 'files' })
     expect(initialShieldFromUrl('')).toEqual({ active: false, appearance: null })
+  })
+
+  it('#109 ?tile= で作品詳細のタイルサイズを指定できる', () => {
+    expect(initialFileTileSizeFromUrl('?tile=small')).toBe('small')
+    expect(initialFileTileSizeFromUrl('?tile=medium')).toBe('medium')
+    expect(initialFileTileSizeFromUrl('?tile=large')).toBe('large')
+    expect(initialFileTileSizeFromUrl('?tile=huge')).toBeNull()
+    expect(initialFileTileSizeFromUrl('')).toBeNull()
   })
 })
 
