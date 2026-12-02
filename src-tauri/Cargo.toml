@@ -17,11 +17,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 dev-tools = []
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 # `protocol-asset`: 繧ｵ繝繝阪う繝ｫ・・LOCALAPPDATA%・峨ｒ <img src="asset://..."> 縺ｧ隱ｭ繧縺溘ａ
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2.13", features = ["protocol-asset"] }
 # #25: 繝輔か繝ｫ繝驕ｸ謚槭ム繧､繧｢繝ｭ繧ｰ・・S 讓呎ｺ厄ｼ峨Ｄapability 縺ｫ dialog:allow-open 縺悟ｿ・ｦ・
 tauri-plugin-dialog = "2"
 # #22: 繧ｰ繝ｭ繝ｼ繝舌Ν繝帙ャ繝医く繝ｼ・・trl+Shift+P・峨ゅい繝励Μ髱槭い繧ｯ繝・ぅ繝悶〒繧ら匱轣ｫ縺吶ｋ縲・
@@ -65,7 +65,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 # #22: Alt+Tab 繝励Ξ繝薙Η繝ｼ髯､螟厄ｼ・WMWA_EXCLUDED_FROM_PEEK・峨→
 # 逕ｻ髱｢繧ｭ繝｣繝励メ繝｣髯､螟厄ｼ・etWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE・峨・
-# Tauri 2.12 縺御ｽｿ縺・windows 0.62 縺ｨ謠・∴繧具ｼ・WND 縺ｮ蝙九ｒ蜈ｱ譛峨☆繧九◆繧・ｼ峨・
+# Tauri 2.13 が使う windows 0.62 と揃える（HWND の型を共有するため）。
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
