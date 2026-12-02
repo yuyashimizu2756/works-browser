@@ -13,6 +13,11 @@
 // Cargo.lock に該当パッケージが無いときだけ Cargo.toml の指定にフォールバックする。
 //
 // `npm run check:tauri` で実行する。不一致なら 1 行ずつ理由を出して exit 1。
+//
+// #110: fail-closed。バージョン指定を解釈できない依存（`latest` / `workspace:*` /
+// `npm:` エイリアスなど）や、比較対象が 0 件のときも exit 1 にする。
+// 「検査していないのに OK」を出さないため、`ok` は「比較が 1 件以上あり、
+// 未解析も不一致も 0 件」のときだけ true。
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -84,8 +89,10 @@ function isDependencySection(header) {
 
 /**
  * package.json から Tauri 関連の npm 依存（dependencies / devDependencies など）を集める。
+ * バージョンを解釈できない指定も `parsed: null` として保持する（#110 の fail-closed 用）。
+ * 最初に現れた定義だけを採用する。
  * @param {object} packageJson
- * @returns {Map<string, { spec: string, parsed: { major: number, minor: number | null } }>}
+ * @returns {Map<string, { spec: string, parsed: { major: number, minor: number | null } | null }>}
  */
 export function collectNpmTauriVersions(packageJson) {
   const result = new Map()
@@ -95,8 +102,8 @@ export function collectNpmTauriVersions(packageJson) {
     if (!deps || typeof deps !== 'object') continue
     for (const [name, spec] of Object.entries(deps)) {
       if (name === NPM_API || name === NPM_CLI || name.startsWith(NPM_PLUGIN_PREFIX)) {
-        const parsed = parseVersionSpec(spec)
-        if (parsed && !result.has(name)) result.set(name, { spec: String(spec), parsed })
+        if (result.has(name)) continue
+        result.set(name, { spec: String(spec), parsed: parseVersionSpec(spec) })
       }
     }
   }
@@ -230,8 +237,20 @@ function formatVersion(v) {
 
 /**
  * package.json と Cargo.lock（無ければ Cargo.toml）を突き合わせる純粋関数。
+ *
+ * `ok` は次のすべてを満たすときだけ true（fail-closed, #110）。
+ * - バージョン指定を解釈できない Tauri 依存が無い
+ * - 不一致が無い
+ * - 比較対象が 1 件以上ある
  * @param {{ packageJson: object, cargoToml?: string, cargoLock?: string }} input
- * @returns {{ ok: boolean, compared: string[], skipped: string[], fallbacks: string[], mismatches: Mismatch[] }}
+ * @returns {{
+ *   ok: boolean,
+ *   compared: string[],
+ *   skipped: string[],
+ *   fallbacks: string[],
+ *   mismatches: Mismatch[],
+ *   unparsed: Array<{ name: string, spec: string }>,
+ * }}
  */
 export function compareTauriVersions({ packageJson, cargoToml, cargoLock }) {
   const npmDeps = collectNpmTauriVersions(packageJson)
@@ -242,11 +261,19 @@ export function compareTauriVersions({ packageJson, cargoToml, cargoLock }) {
   const fallbacks = []
   /** @type {Mismatch[]} */
   const mismatches = []
+  /** @type {Array<{ name: string, spec: string }>} */
+  const unparsed = []
+
+  for (const [name, dep] of npmDeps) {
+    if (!dep.parsed) unparsed.push({ name, spec: dep.spec })
+  }
 
   const rustNames = new Set([...locked.keys(), ...declared.keys()])
 
   for (const { npmName, rustName } of buildPairs(npmDeps.keys(), rustNames)) {
     const left = npmDeps.get(npmName)
+    // 解釈できない指定は unparsed で別に報告する。「package.json に無し」と誤診しない。
+    if (left && !left.parsed) continue
     // 解決済みバージョン (Cargo.lock) を優先し、無いときだけ Cargo.toml の指定を使う。
     let right = locked.get(rustName)
     if (!right) {
@@ -278,7 +305,14 @@ export function compareTauriVersions({ packageJson, cargoToml, cargoLock }) {
     }
   }
 
-  return { ok: mismatches.length === 0, compared, skipped, fallbacks, mismatches }
+  return {
+    ok: unparsed.length === 0 && mismatches.length === 0 && compared.length > 0,
+    compared,
+    skipped,
+    fallbacks,
+    mismatches,
+    unparsed,
+  }
 }
 
 /**
@@ -316,13 +350,34 @@ function main() {
 
   const result = compareTauriVersions({ packageJson, cargoToml, cargoLock })
 
-  if (!result.ok) {
+  if (result.unparsed.length > 0) {
+    console.error(
+      `check:tauri: Tauri 依存のバージョン指定を解釈できませんでした (${result.unparsed.length} 件)`,
+    )
+    for (const { name, spec } of result.unparsed) {
+      console.error(`  NG  ${name} ${JSON.stringify(spec)} は数値のバージョン指定ではありません`)
+    }
+    console.error('  `latest` / `workspace:*` / `npm:` エイリアスなどは検査できないため失敗します。')
+    console.error('  `^2.13.0` のような数値のバージョン指定にしてください。')
+  }
+
+  if (result.mismatches.length > 0) {
     console.error('check:tauri: Tauri の npm / Rust バージョンが一致しません (major.minor)')
     for (const mismatch of result.mismatches) {
       console.error(`  NG  ${formatMismatch(mismatch)}`)
     }
     console.error('  npm と src-tauri/Cargo.toml の minor を揃えてください（例: 2.13 系に統一）。')
     console.error('  Cargo.lock は `cargo update -p tauri` などで更新されます。')
+  }
+
+  if (result.compared.length === 0) {
+    console.error(
+      'check:tauri: 比較対象が 0 件です（Tauri の npm / Rust 依存を 1 組も突き合わせていません）',
+    )
+    console.error('  package.json と src-tauri/Cargo.lock（または Cargo.toml）を確認してください。')
+  }
+
+  if (!result.ok) {
     process.exitCode = 1
     return
   }

@@ -54,6 +54,12 @@ jobs:
         run: npm ci --no-audit --no-fund
         shell: bash
 
+      # #110: `tauri build`（数分）の前に、数秒で終わる npm / Rust の Tauri
+      # バージョン整合チェックを通す。不整合や解釈できない指定はここで止める。
+      - name: Check Tauri versions
+        run: npm run check:tauri
+        shell: bash
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 

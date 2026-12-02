@@ -32,6 +32,23 @@ describe('#102 quotePath', () => {
   })
 })
 
+describe('#110 quotePath とバッククォート入りパス', () => {
+  const ODD = 'D:\\Works\\a`b.png'
+
+  it('パスにバッククォートを含むときは引用せずそのまま返す', () => {
+    expect(quotePath(ODD)).toBe(ODD)
+  })
+
+  it('copyFilePathQuoted もバッククォート入りパスを引用せずコピーする', async () => {
+    mocks.filePath.mockResolvedValue(ODD)
+
+    const result = await copyFilePathQuoted(7)
+
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(ODD)
+    expect(result).toEqual({ ok: true, path: ODD })
+  })
+})
+
 describe('#102 pathCopy', () => {
   it('既存の copyFilePath は括弧なしでコピーする', async () => {
     const result = await copyFilePath(7)
