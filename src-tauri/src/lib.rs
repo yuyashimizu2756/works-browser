@@ -46,9 +46,16 @@ pub fn run() {
         )
         // #5: 10GB の動画でも Range で必要な部分だけ返すメディア配信。
         // UI は `convertFileSrc(String(files.id), "wbm")` で参照する。
-        .register_uri_scheme_protocol(thumbs::serve::SCHEME, |_ctx, request| {
-            thumbs::serve::respond(&request)
-        })
+        // #113: 1 枚ごとの `std::fs::read` をメインスレッドで行うとスクロールが
+        // 引っかかるため、`wbm` と同じく非同期ハンドラ＋ワーカースレッドにする。
+        .register_asynchronous_uri_scheme_protocol(
+            thumbs::serve::SCHEME,
+            |_ctx, request, responder| {
+                std::thread::spawn(move || {
+                    responder.respond(thumbs::serve::respond(&request));
+                });
+            },
+        )
         .register_asynchronous_uri_scheme_protocol(media::SCHEME, {
             let db_path = db_path.clone();
             move |_ctx, request, responder| {
