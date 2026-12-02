@@ -21,6 +21,14 @@
   - `gh release view v0.1.6 --json body --jq .body > body.md` → リンクを書き換え → `gh release edit v0.1.6 --notes-file body.md`（PowerShell のリダイレクトは文字化けするので UTF-8 で読み書きする）
 - alpha の間は `0.1.x` を1つずつ上げ、正式版で `1.0.0` に置き換える
 
+## Tauri の npm / Rust バージョン整合（独自ルール）
+
+`@tauri-apps/api` も含めて npm 側の minor を Rust 側 `tauri`（`src-tauri/Cargo.lock` の解決済み
+バージョン）と一致させるのは、本家 `tauri-cli` が強制する cli ↔ tauri より厳しい**このリポジトリ
+独自のルール**（api だけの Dependabot bump でも落ちる）。`npm run check:tauri` が CI と
+リリース（`npm ci` の後・`tauri build` の前）で走り、解釈できない指定（`latest` / `workspace:*`
+など）も含めて不整合はビルド前に止まる。
+
 ## ffmpeg sidecar の更新手順（URL・SHA-256・サイズの3点を同時に更新）
 
 リリースビルドは gyan.dev の **バージョン固定 ZIP** を取得し、公開 SHA-256 と照合してから

@@ -14,10 +14,16 @@ export type PathCopyResult =
 /**
  * #102: 貼り付け先（opencode など）が画像パスとして解釈しないよう、
  * バッククォートで囲む。前後に空白は入れない。
+ *
+ * #110: パス自体にバッククォートが含まれる場合（Windows のファイル名では合法）は
+ * コードスパンが途中で閉じて Markdown が壊れる。二重バッククォートでも
+ * `` の連続で破綻しうるため、そのときは引用せずパスをそのまま返す
+ * （コピー内容は常に貼り付け先で正しいパスになる）。
  */
 const PATH_QUOTE = '`'
 
 export function quotePath(path: string): string {
+  if (path.includes(PATH_QUOTE)) return path
   return `${PATH_QUOTE}${path}${PATH_QUOTE}`
 }
 

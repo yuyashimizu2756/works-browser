@@ -208,6 +208,67 @@ tauri-plugin-dialog = "2.9"
   })
 })
 
+describe('#110 fail-closed', () => {
+  it('バージョンを解釈できない指定は失敗し、どの指定かを返す', () => {
+    const result = compareTauriVersions({
+      packageJson: packageJson({
+        '@tauri-apps/api': 'latest',
+        '@tauri-apps/cli': 'workspace:*',
+        '@tauri-apps/plugin-dialog': 'npm:@tauri-apps/plugin-dialog@^2.9.0',
+      }),
+      cargoLock: cargoLock([
+        { name: 'tauri', version: '2.13.0' },
+        { name: 'tauri-plugin-dialog', version: '2.9.0' },
+      ]),
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.unparsed).toEqual([
+      { name: '@tauri-apps/api', spec: 'latest' },
+      { name: '@tauri-apps/cli', spec: 'workspace:*' },
+      { name: '@tauri-apps/plugin-dialog', spec: 'npm:@tauri-apps/plugin-dialog@^2.9.0' },
+    ])
+    // 解釈できないだけなので不一致ではない
+    expect(result.mismatches).toEqual([])
+    expect(result.compared).toEqual([])
+    // 「package.json に無し」と誤診しない（skipped に載せない）
+    expect(result.skipped.join('\n')).not.toContain('@tauri-apps/api')
+  })
+
+  it('比較対象が 0 件なら失敗する（検査していない OK を出さない）', () => {
+    const result = compareTauriVersions({
+      packageJson: packageJson({ react: '^19.0.0' }),
+      cargoLock: cargoLock([{ name: 'tauri', version: '2.13.0' }]),
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.compared).toEqual([])
+    expect(result.mismatches).toEqual([])
+    expect(result.unparsed).toEqual([])
+  })
+
+  it('正常に一致すれば ok（比較 1 件以上）', () => {
+    const result = compareTauriVersions({
+      packageJson: packageJson({ '@tauri-apps/api': '^2.13.0' }),
+      cargoLock: cargoLock([{ name: 'tauri', version: '2.13.0' }]),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.compared).toHaveLength(1)
+    expect(result.unparsed).toEqual([])
+  })
+
+  it('バージョンがずれていれば ok は false', () => {
+    const result = compareTauriVersions({
+      packageJson: packageJson({ '@tauri-apps/api': '^2.13.0' }),
+      cargoLock: cargoLock([{ name: 'tauri', version: '2.12.7' }]),
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.mismatches).toHaveLength(1)
+  })
+})
+
 describe('現行リポジトリ', () => {
   it('npm run check:tauri 相当が成功する（Cargo.lock 基準）', () => {
     const root = process.cwd()
@@ -219,6 +280,9 @@ describe('現行リポジトリ', () => {
 
     expect(result.mismatches.map(formatMismatch)).toEqual([])
     expect(result.ok).toBe(true)
+    // api / cli / plugin-dialog の 3 組（cli も tauri と突き合わせる）
+    expect(result.compared).toHaveLength(3)
+    expect(result.unparsed).toEqual([])
     expect(result.fallbacks).toEqual([])
   })
 })
