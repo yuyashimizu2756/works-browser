@@ -65,8 +65,18 @@ const SHOTS = [
   // サムネ非表示（既定）のプレースホルダと、実画像デモの両方を 2 サイズで撮る
   { name: 'library', path: '/?bench=24', sizes: GRID_SIZES },
   { name: 'library-demo', path: '/?bench=24&demo=1', sizes: GRID_SIZES },
+  // #109: サムネ非表示のライブラリ（従来この組み合わせだけ未撮影だった）
+  { name: 'library-thumbs-hidden', path: '/?bench=24&thumbs=hidden', sizes: GRID_SIZES },
   { name: 'detail', path: '/?bench=24&detail=3&thumbs=shown', sizes: [DEFAULT_SIZE] },
   { name: 'detail-demo', path: '/?bench=24&demo=1&detail=3', sizes: [DEFAULT_SIZE] },
+  // #109: 作品詳細の最小タイル + サムネ非表示（148〜180px）。右上のボタン・★が
+  // カード内に収まり、作品名バッジがドットだけにならないことを撮る。
+  {
+    name: 'detail-small-thumbs-hidden',
+    path: '/?bench=24&detail=3&thumbs=hidden&tile=small',
+    sizes: [DEFAULT_SIZE],
+    needs: ['data-work-detail', 'data-file-grid', 'data-compact'],
+  },
   // #59 / #62: ブックマークタブ（フォルダツリー＋一覧）。DOM の目印も確認する。
   {
     name: 'favorites',

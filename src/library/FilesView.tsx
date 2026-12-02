@@ -253,6 +253,8 @@ export function FilesView({
       : (thumbnailVisibility?.inheritedFrom({ kind: 'root', rootId }) ?? null)
 
   const hasFilters = search.trim() !== '' || kind !== 'all' || rootId !== null || metaSearch
+  /** #108: 「長さ」は動画にしか無いので、その間は種類を動画のみに固定する。 */
+  const kindLockedByDuration = sort === 'duration'
   const resetFilters = () => {
     onSearchChange('')
     onKindChange('all')
@@ -542,12 +544,24 @@ export function FilesView({
                     <FilterChoice
                       key={option.key}
                       active={option.key === kind}
+                      // #108: 「長さ」で並べ替え中は画像を含められない（DB も動画だけを返す）。
+                      disabled={kindLockedByDuration && option.key === 'image'}
+                      title={
+                        kindLockedByDuration && option.key === 'image'
+                          ? '「長さ」で並べ替え中は画像を含められません'
+                          : undefined
+                      }
                       onClick={() => onKindChange(option.key)}
                     >
                       {option.label}
                     </FilterChoice>
                   ))}
                 </div>
+                {kindLockedByDuration && (
+                  <p className="m-0 text-xs text-[var(--text-secondary)]">
+                    「長さ」で並べ替え中は動画のみになります。
+                  </p>
+                )}
               </FilterSection>
 
               <FilterSection label="ルート">

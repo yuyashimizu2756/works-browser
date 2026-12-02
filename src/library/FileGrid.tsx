@@ -69,6 +69,13 @@ const TILE_METRICS: Record<FileTileSize, TileMetrics> = {
 /** グリッド左右の余白（`px-6` = 24px）。列数を出すときに差し引く。 */
 const GRID_PADDING_X = 24
 
+/**
+ * #109: これ未満の幅（小タイル = 148〜160px 前後）では、右上のボタンを
+ * 20px / 間隔 4px に詰め、作品名バッジを出さない。
+ * 中（196px〜）・大（268px〜）は従来の 24px ボタン + バッジのまま。
+ */
+const COMPACT_TILE_WIDTH = 180
+
 
 /** これ以上動いたらクリックではなく矩形選択とみなす。 */
 const DRAG_THRESHOLD = 6
@@ -146,6 +153,8 @@ function FileTile({
   bench,
   thumbHeight,
   cardHeight,
+  /** #109: 幅 180px 未満の小タイル。右上のボタンを詰め、作品名バッジを出さない。 */
+  compact,
   showWorkTitle,
   onToggle,
   onOpen,
@@ -162,6 +171,7 @@ function FileTile({
   bench: boolean
   thumbHeight: number
   cardHeight: number
+  compact: boolean
   showWorkTitle: boolean
   onToggle: (file: FileSummary, modifiers: WorkSelectModifiers) => void
   onOpen: (file: FileSummary) => void
@@ -303,6 +313,18 @@ function FileTile({
   }
 
   const favoriteLabel = favorite ? 'お気に入りから外す' : 'お気に入りに追加'
+  /**
+   * #109: 小タイルの右上クラスタ。20px のボタンを 4px 間隔で並べ、
+   * 一番左（目アイコン）でも右端から 110px に収める。
+   * 幅 148px でも★がカード内に残り、チェックボックスとも重ならない。
+   */
+  const controlSize = compact ? 'size-5' : 'size-6'
+  const controlRight = {
+    favorite: compact ? 'right-[30px]' : globalHidden ? 'right-[134px]' : 'right-[102px]',
+    copy: compact ? 'right-[50px]' : globalHidden ? 'right-[102px]' : 'right-[70px]',
+    quoted: compact ? 'right-[70px]' : globalHidden ? 'right-[70px]' : 'right-[38px]',
+    reveal: compact ? 'right-[90px]' : 'right-[38px]',
+  }
   /**
    * #24: カードのコピーアイコン。パスは Rust の `file_path` で解決し、
    * UI では組み立てない。結果は既存のトーストへ出す。
@@ -535,7 +557,9 @@ function FileTile({
             className={cn(
               // #5: 非表示中は hover / focus のときだけ出す。タッチ環境（hover: none）は
               // index.css の media query で常時表示に戻す。
-              'absolute top-1.5 right-[38px] z-10 flex size-6 items-center justify-center rounded-md border border-white/15 backdrop-blur-sm transition-[opacity,background-color,border-color,color]',
+              'absolute top-1.5 z-10 flex items-center justify-center rounded-md border border-white/15 backdrop-blur-sm transition-[opacity,background-color,border-color,color]',
+              controlSize,
+              controlRight.reveal,
               individuallyRevealed
                 ? 'bg-[var(--root-accent)]/80 text-white'
                 : 'bg-black/60 text-white/75 hover:bg-black/80',
@@ -584,12 +608,14 @@ function FileTile({
             }}
             onDoubleClick={(event) => event.stopPropagation()}
             className={cn(
-              'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
+              'absolute top-1.5 z-10 flex items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
+              controlSize,
               // 右から 6px（チェック）+ 24 + 8 = 38（バッククォート付きコピー）。
-              // 通常コピーはさらに 32px 左（70）。★はその左（102）。
-              globalHidden ? 'right-[134px]' : 'right-[102px]',
+              // 通常コピーはさらに 32px 左（70）。★はその左（102）。小タイルは詰める。
+              controlRight.favorite,
               // #61: 当たり判定だけ左右上下へ 4px 広げる（★の 1〜2px 外の押し損ない対策）。
-              "after:absolute after:-inset-1 after:content-['']",
+              // #109: 小タイルは間隔が 4px なので、広げると隣と重なる。
+              !compact && "after:absolute after:-inset-1 after:content-['']",
               favorite
                 ? 'text-[var(--highlight)] opacity-100'
                 : 'pointer-events-none opacity-0 group-hover/file:pointer-events-auto group-hover/file:opacity-100 group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
@@ -625,10 +651,11 @@ function FileTile({
             if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
           }}
           className={cn(
-            'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
+            'absolute top-1.5 z-10 flex items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
+            controlSize,
             // #102: 右から 6px（チェック）+ 24 + 8 = 38 はバッククォート付きコピー。
             // 通常コピーはさらに 32px 左。目アイコンがある間は全部 32px 左へ。
-            globalHidden ? 'right-[102px]' : 'right-[70px]',
+            controlRight.copy,
             'pointer-events-none opacity-0 group-hover/file:pointer-events-auto group-hover/file:opacity-100 group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
           )}
         >
@@ -651,17 +678,20 @@ function FileTile({
             if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
           }}
           className={cn(
-            'absolute top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
+            'absolute top-1.5 z-10 flex items-center justify-center rounded-md border border-white/15 bg-black/60 text-white/75 backdrop-blur-sm transition-[opacity,background-color,border-color,color] hover:bg-black/80',
+            controlSize,
             // 右から 6px（チェック）+ 24 + 8 = 38。目アイコンがある間は 70。
-            globalHidden ? 'right-[70px]' : 'right-[38px]',
+            controlRight.quoted,
             'pointer-events-none opacity-0 group-hover/file:pointer-events-auto group-hover/file:opacity-100 group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
           )}
         >
           <Quote className="size-3.5" aria-hidden="true" />
         </button>
 
-        {/* 左上に所属作品名を小さく出す（Issue #21）。作品詳細では出さない */}
-        {showWorkTitle && (
+        {/* 左上に所属作品名を小さく出す（Issue #21）。作品詳細では出さない。
+            #109: 小タイルでは右上のボタンに押されてドットだけになるため出さない
+            （作品名はカードの title / aria-label に残る）。 */}
+        {showWorkTitle && !compact && (
           <span
             data-work-title-badge
             className={cn(
@@ -741,7 +771,10 @@ function FileTile({
 
       {/* 選択はチェックボックスだけ（#27）。見た目 size-5 / 当たり判定 24×24。 */}
       <div
-        className="absolute top-1.5 right-1.5 z-10 flex size-6 cursor-pointer items-center justify-center"
+        className={cn(
+          'absolute top-1.5 right-1.5 z-10 flex cursor-pointer items-center justify-center',
+          compact ? 'size-5' : 'size-6',
+        )}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation()
@@ -832,6 +865,8 @@ export function FileGrid({
   const thumbHeight = Math.max(1, Math.round((cardWidth * 3) / 4))
   const cardHeight = thumbHeight + metrics.metaHeight
   const rowHeight = cardHeight + metrics.gap
+  /** #109: 幅 180px 未満のときだけ右上を詰める（中・大は従来どおり）。 */
+  const compact = cardWidth < COMPACT_TILE_WIDTH
 
   const dragRef = useRef<DragState | null>(null)
   const [marquee, setMarquee] = useState<Rect | null>(null)
@@ -1011,6 +1046,7 @@ export function FileGrid({
       aria-multiselectable={onMarqueeSelect ? true : undefined}
       data-file-grid
       data-tile-size={tileSize}
+      data-compact={compact ? 'true' : undefined}
       data-loaded={files.length}
       data-total={total}
       data-columns={columns}
@@ -1057,6 +1093,7 @@ export function FileGrid({
                       bench={bench}
                       thumbHeight={thumbHeight}
                       cardHeight={cardHeight}
+                      compact={compact}
                       showWorkTitle={showWorkTitle}
                       onToggle={onToggle}
                       onOpen={onOpen}

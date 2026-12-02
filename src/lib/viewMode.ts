@@ -113,6 +113,18 @@ export function initialThumbnailsFromUrl(search = window.location.search): boole
 }
 
 /**
+ * #109: ベンチ / headless 用。`?tile=small|medium|large` で作品詳細の
+ * サムネイルサイズを指定して開く（最小タイルのスクショ回帰用）。
+ */
+export function initialFileTileSizeFromUrl(
+  search = window.location.search,
+): 'small' | 'medium' | 'large' | null {
+  const raw = new URLSearchParams(search).get('tile')
+  if (raw === 'small' || raw === 'medium' || raw === 'large') return raw
+  return null
+}
+
+/**
  * ベンチ / headless 用: `?shield=1`（または `plain` / `files`）で
  * シールド中の画面から開く。`plain` / `files` は見た目の上書きにも使う。
  */
