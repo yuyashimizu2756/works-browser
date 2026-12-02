@@ -72,11 +72,16 @@ describe('#24 カードのパスコピー', () => {
     render(<App />)
     const card = await firstCard()
     const copy = card.querySelector<HTMLElement>('[data-file-copy]')
+    const quoted = card.querySelector<HTMLElement>('[data-file-copy-quoted]')
 
     expect(copy).not.toBeNull()
-    // サムネ表示中は目アイコンのスロット（右から 38px）を使う
-    expect(copy).toHaveClass('right-[38px]')
+    // サムネ表示中は目アイコンのスロット（右から 38px）を「」付きコピーが使い、
+    // 既存コピーはその左隣（右から 70px）へ並ぶ。
+    expect(copy).toHaveClass('right-[70px]')
     expect(copy).toHaveClass('size-6')
+    expect(quoted).not.toBeNull()
+    expect(quoted).toHaveClass('right-[38px]')
+    expect(quoted).toHaveClass('size-6')
 
     fireEvent.click(copy!)
     await waitFor(() =>
@@ -96,6 +101,31 @@ describe('#24 カードのパスコピー', () => {
     expect(document.querySelector('[data-work-detail]')).toBeNull()
   })
 
+  it('「」付きコピーのボタンは「」で囲んだパスをコピーする', async () => {
+    vi.spyOn(api, 'filePath').mockResolvedValue('D:\\Works\\root-1\\work-1\\001.png')
+    render(<App />)
+    const card = await firstCard()
+    const quoted = card.querySelector<HTMLElement>('[data-file-copy-quoted]')
+
+    expect(quoted).not.toBeNull()
+    expect(quoted).toHaveAttribute('title', '「」付きでパスをコピー')
+    expect(quoted).toHaveAttribute('aria-label', expect.stringContaining('「」付き'))
+
+    fireEvent.click(quoted!)
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        '「D:\\Works\\root-1\\work-1\\001.png」',
+      ),
+    )
+    await waitFor(() =>
+      expect(document.querySelector('[data-toast-stack]')?.textContent).toContain(
+        'パスをコピーしました（「」付き）',
+      ),
+    )
+    // カードの「開く」へ伝播しない
+    expect(document.querySelector('[data-work-detail]')).toBeNull()
+  })
+
   it('サムネ非表示中は目アイコンの左隣（右から 70px）に並ぶ', async () => {
     window.history.replaceState({}, '', '/?bench=24&detail=3&thumbs=hidden')
     render(<App />)
@@ -103,8 +133,11 @@ describe('#24 カードのパスコピー', () => {
 
     expect(card.querySelector('[data-file-reveal]')).not.toBeNull()
     const copy = card.querySelector<HTMLElement>('[data-file-copy]')
+    const quoted = card.querySelector<HTMLElement>('[data-file-copy-quoted]')
     expect(copy).not.toBeNull()
-    expect(copy).toHaveClass('right-[70px]')
+    expect(copy).toHaveClass('right-[102px]')
+    expect(quoted).not.toBeNull()
+    expect(quoted).toHaveClass('right-[70px]')
   })
 
   it('解決に失敗したらエラーを通知し、コピーしない', async () => {

@@ -20,6 +20,7 @@ import {
   MoreHorizontal,
   Pause,
   Play,
+  Quote,
   RefreshCw,
   Tag as TagIcon,
   Trash2,
@@ -43,7 +44,7 @@ import {
   convertProgressText,
   playbackReason,
 } from '../lib/mediaCodec'
-import { copyFilePath } from '../lib/pathCopy'
+import { copyFilePath, copyFilePathQuoted } from '../lib/pathCopy'
 import {
   createPlaybackDiagnostic,
   formatPlaybackDiagnosticText,
@@ -1408,6 +1409,25 @@ export function Lightbox({
     })
   }, [bench, file, pushNotice])
 
+  /**
+   * #102: 画像パスとして解釈されないよう `「」` 付きでコピーする。
+   * 既存の `copyPath`（そのまま）はそのまま残し、成功通知だけ分ける。
+   */
+  const copyPathQuoted = useCallback(() => {
+    setMenuOpen(false)
+    if (!file) return
+    if (bench) {
+      pushNotice('ベンチモードではパスをコピーできません', 'error')
+      return
+    }
+    void copyFilePathQuoted(file.id).then((result) => {
+      pushNotice(
+        result.ok ? 'パスをコピーしました（「」付き）' : result.message,
+        result.ok ? 'info' : 'error',
+      )
+    })
+  }, [bench, file, pushNotice])
+
   /** #32: 診断バナーの内容をクリップボードへ（問い合わせ用）。 */
   const copyPlaybackDiagnostic = useCallback(async () => {
     if (!playDiagnostic) return
@@ -1777,6 +1797,19 @@ export function Lightbox({
           >
             <Copy />
           </Button>
+          {/* #102: 「」付きでコピー（画像パスとして扱われないように） */}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="text-white/70 hover:bg-white/10 hover:text-white"
+            aria-label="「」付きでパスをコピー"
+            title="ファイルのフルパスを「」付きでコピー"
+            data-lightbox-copy-path-quoted-icon
+            disabled={bench}
+            onClick={copyPathQuoted}
+          >
+            <Quote />
+          </Button>
         </span>
         <div className="ml-auto flex min-w-0 flex-none items-center gap-1.5">
           {/* #15: 位置（N / 全体）は幅 800 でも常に見える。サイズ・日付は広い画面だけ。 */}
@@ -1941,6 +1974,14 @@ export function Lightbox({
                 disabled={bench}
                 dataAttr="data-lightbox-copy-path"
                 onClick={copyPath}
+              />
+              <MenuItem
+                icon={<Quote className="size-3.5" aria-hidden="true" />}
+                label="「」付きでパスをコピー"
+                title="画像パスとして扱われないよう「」で囲んでコピー"
+                disabled={bench}
+                dataAttr="data-lightbox-copy-path-quoted"
+                onClick={copyPathQuoted}
               />
               <div className="my-1 h-px bg-white/10" role="separator" />
               <MenuItem

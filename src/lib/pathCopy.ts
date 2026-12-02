@@ -11,7 +11,22 @@ export type PathCopyResult =
   | { ok: true; path: string }
   | { ok: false; message: string }
 
-export async function copyFilePath(fileId: number): Promise<PathCopyResult> {
+/**
+ * #102: 貼り付け先（opencode など）が画像パスとして解釈しないよう、`「」` で
+ * 囲む。前後に空白は入れない（オーナーが実機で確認した形式）。
+ */
+export function quotePath(path: string): string {
+  return `「${path}」`
+}
+
+/**
+ * #102: 括弧を付けるかどうかはオプションで切り替える。既存の呼び出し
+ * （`copyFilePath(fileId)`）はそのままの文字列をコピーし、挙動を変えない。
+ */
+export async function copyFilePath(
+  fileId: number,
+  options: { quote?: boolean } = {},
+): Promise<PathCopyResult> {
   let path: string
   try {
     path = await api.filePath(fileId)
@@ -27,7 +42,7 @@ export async function copyFilePath(fileId: number): Promise<PathCopyResult> {
   }
 
   try {
-    await navigator.clipboard.writeText(path)
+    await navigator.clipboard.writeText(options.quote ? quotePath(path) : path)
     return { ok: true, path }
   } catch (cause) {
     return {
@@ -35,4 +50,9 @@ export async function copyFilePath(fileId: number): Promise<PathCopyResult> {
       message: `クリップボードにコピーできませんでした: ${describeError(cause)}`,
     }
   }
+}
+
+/** #102: `「」` 付きでコピーする（既存の `copyFilePath` はそのまま）。 */
+export function copyFilePathQuoted(fileId: number): Promise<PathCopyResult> {
+  return copyFilePath(fileId, { quote: true })
 }
