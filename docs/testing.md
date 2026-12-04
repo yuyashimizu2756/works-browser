@@ -90,6 +90,9 @@ npm run test:watch  # 変更を監視
 | `src/library/FavoritesView.tsx` | ツリー＋一覧・検索・空状態・削除・D&D・フォルダ作成/改名ダイアログ（#59 / #61） | `tests/favorites-view.test.tsx` |
 | `src/library/FolderNameDialog.tsx` | フォルダの新規作成・名前変更（空名 / 同名エラー、Esc / Enter）（#61） | `tests/favorites-view.test.tsx` |
 | `src/library/FileGrid.tsx` | タイルのクリックしきい値・右クリック・ドラッグ後の click を捨てる（#61） | `tests/file-tile-gestures.test.tsx` |
+| `src/promptlab/weight.ts` | チップの weight 変換（`(text:1.25)` / 括弧・バックスラッシュのエスケープ）（#120） | `tests/promptlab-weight.test.ts` |
+| `src/promptlab/model.ts` | チップの並べ替え・下書きの保存/復元・ブクマのスナップショット（#120） | `tests/promptlab-model.test.ts` |
+| `src/promptlab/PromptEditor.tsx` | チップ一覧・D&D / Alt+↑↓・ポップオーバー・元に戻す（#120） | `tests/promptlab-editor.test.tsx` |
 
 ライトボックスの回帰（#16）は、純粋関数と実配線の両方を確認します。
 
