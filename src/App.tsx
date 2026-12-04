@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { CopyCheck, FolderPlus, FolderSearch, LayoutGrid, RotateCw, Shield, Star, X } from 'lucide-react'
+import { CopyCheck, FlaskConical, FolderPlus, FolderSearch, LayoutGrid, RotateCw, Shield, Star, X } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { ThumbBackgroundStatus } from '@/components/ThumbBackgroundStatus'
 import { ThumbStatus } from '@/components/ThumbStatus'
@@ -120,6 +120,10 @@ const DupesDialog = lazy(() =>
 /** #62: ブックマークタブ（フォルダツリー＋一覧）は開いたときだけ読み込む。 */
 const FavoritesView = lazy(() =>
   import('./library/FavoritesView').then((module) => ({ default: module.FavoritesView })),
+)
+/** #115: プロンプト工房タブも開いたときだけ読み込む。 */
+const PromptLabView = lazy(() =>
+  import('./promptlab/PromptLabView').then((module) => ({ default: module.PromptLabView })),
 )
 /** #71: ブックマークからの比較ビュー。 */
 const CompareView = lazy(() =>
@@ -254,7 +258,9 @@ export default function App() {
         ? { kind: 'work', workId: benchDetailId }
         : initialTabFromUrl() === 'bookmarks'
           ? { kind: 'bookmarks' }
-          : { kind: 'library' },
+          : initialTabFromUrl() === 'prompt'
+            ? { kind: 'prompt' }
+            : { kind: 'library' },
     [benchDetailId],
   )
   const {
@@ -478,6 +484,11 @@ export default function App() {
   const handleShowLibrary = useCallback(() => {
     if (route.kind === 'library') return
     push({ kind: 'library' })
+  }, [push, route.kind])
+  /** #115: ヘッダーの「プロンプト工房」タブ。 */
+  const handleShowPrompt = useCallback(() => {
+    if (route.kind === 'prompt') return
+    push({ kind: 'prompt' })
   }, [push, route.kind])
   /** #62: ブックマークの空状態から「ファイル一覧を見る」。 */
   const handleOpenLibraryFiles = useCallback(() => {
@@ -1210,7 +1221,7 @@ export default function App() {
             <HeaderTab
               label="ライブラリ"
               icon={<LayoutGrid className="size-4" aria-hidden="true" />}
-              active={route.kind !== 'bookmarks'}
+              active={route.kind === 'library'}
               onClick={handleShowLibrary}
             />
             <HeaderTab
@@ -1218,6 +1229,13 @@ export default function App() {
               icon={<Star className="size-4" aria-hidden="true" />}
               active={route.kind === 'bookmarks'}
               onClick={handleShowBookmarks}
+            />
+            {/* #115: プロンプト工房。中身は #116 以降で実装する。 */}
+            <HeaderTab
+              label="プロンプト"
+              icon={<FlaskConical className="size-4" aria-hidden="true" />}
+              active={route.kind === 'prompt'}
+              onClick={handleShowPrompt}
             />
           </nav>
 
@@ -1454,6 +1472,11 @@ export default function App() {
                 />
               </Suspense>
             ) : null
+          ) : route.kind === 'prompt' ? (
+            /* #115: プロンプト工房タブ（骨格）。 */
+            <Suspense fallback={null}>
+              <PromptLabView />
+            </Suspense>
           ) : route.kind === 'bookmarks' ? (
             /* #62: 旧 FavoritesView をそのまま最上位タブの中身として使う。 */
             <Suspense fallback={null}>
