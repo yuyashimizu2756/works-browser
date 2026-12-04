@@ -22,7 +22,8 @@ import {
 } from './composition'
 import { H3GenerationPanel } from './H3GenerationPanel'
 import { PromptBookmarksPanel } from './PromptBookmarksPanel'
-import { PromptCompositionView } from './PromptCompositionView'
+import { PromptEditor } from './PromptEditor'
+import { hasPromptDraft } from './editing'
 import { PromptMediaRow, type PromptMediaItem } from './PromptMediaRow'
 import { useCandidateBoard } from './useCandidateBoard'
 import { TakeList } from './TakeList'
@@ -39,8 +40,7 @@ export type PromptLabViewProps = {
   /** #123 が積む生成結果。未指定なら空の案内を出す。 */
   takes?: readonly PromptLabTake[]
   /**
-   * テスト / 将来の復元用の初期構成。#120 のチップ編集が入るまでは
-   * ここから保存→復元の流れを確認できる。
+   * テスト / クリップ復元用の初期構成。ここから保存→復元の流れを確認できる。
    */
   initialComposition?: PromptComposition
   /** テスト用。省略時は localStorage → サンプル候補。 */
@@ -62,7 +62,8 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
  * 3 ペインの配置は #115 のまま。中央ペインは上から:
  *
  * - **採用プロンプト**: #122 の現在の構成（採用・weight・ネガティブ）。
- *   #133 から、採用チップのクリック / Enter / ドラッグで候補へ戻せる。
+ *   #120 でチップをクリックすると編集ポップオーバー、行末の戻す / ドラッグで
+ *   候補へ戻せる（候補ボードは #133）。
  * - **候補**: #133 の検索・フィルタ・追加・採用。候補行のクリック / Enter /
  *   上の採用エリアへのドラッグで構成へ積む。
  * - **H3 生成**: #123。構成を `POST /prompt` へ投入し、進捗・中止・結果テイクを表示。
@@ -78,8 +79,12 @@ export function PromptLabView({
   const { bookmarks, activeId, save, rename, remove, restore } = usePromptBookmarks()
   const thumbnails = usePromptLabThumbnails()
   const candidates = useCandidateBoard({ initialBoard: initialCandidates })
-  const [composition, setComposition] = useState<PromptComposition>(() =>
+  // 元に戻す先は最初に渡された構成。ブクマ復元で composition が変わっても残す。
+  const [initial] = useState(() =>
     clonePromptComposition(normalizePromptComposition(initialComposition)),
+  )
+  const [composition, setComposition] = useState<PromptComposition>(() =>
+    clonePromptComposition(initial),
   )
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
@@ -87,6 +92,14 @@ export function PromptLabView({
   const [adoptDropActive, setAdoptDropActive] = useState(false)
 
   const emptyComposition = isEmptyPromptComposition(composition)
+  const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
+  const draftId = selectedClip ? `clip:${selectedClip.id}` : 'composition'
+  // 下書きだけが残っている場合も編集画面を出す（再起動後の並び・weight の復元）。
+  const showEditor =
+    !emptyComposition ||
+    initial.adopted.length > 0 ||
+    initial.negative.length > 0 ||
+    hasPromptDraft(draftId)
   const adoptedTexts = useMemo(
     () => new Set(composition.adopted.map((chip) => normalizeForSearch(chip.text))),
     [composition.adopted],
@@ -258,24 +271,33 @@ export function PromptLabView({
             onDragLeave={() => setAdoptDropActive(false)}
             onDrop={handleAdoptDrop}
           >
-            {emptyComposition ? (
+            {showEditor ? (
+              <div
+                className={cn(
+                  'h-[44%] min-h-0 flex-none overflow-hidden border-b border-[var(--line)]',
+                  adoptDropActive ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]' : '',
+                )}
+              >
+                <PromptEditor
+                  key={draftId}
+                  adopted={composition.adopted}
+                  negative={composition.negative}
+                  original={initial.adopted}
+                  draftId={draftId}
+                  onAdoptedChange={(adopted) =>
+                    setComposition((current) => ({ ...current, adopted }))
+                  }
+                  onDemote={handleDemoteChip}
+                  onSaveBookmark={handleSave}
+                  onStatus={setStatus}
+                />
+              </div>
+            ) : (
               <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
                 <Inbox className="size-3.5" aria-hidden="true" />
                 <span>
                   左のクリップを選ぶか、下の候補をクリックするとここへ採用されます。
                 </span>
-              </div>
-            ) : (
-              <div
-                className={cn(
-                  'max-h-[42%] min-h-0 flex-none overflow-y-auto',
-                  adoptDropActive ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]' : '',
-                )}
-              >
-                <PromptCompositionView
-                  composition={composition}
-                  onDemote={handleDemoteChip}
-                />
               </div>
             )}
 
