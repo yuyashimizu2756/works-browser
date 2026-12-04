@@ -1546,6 +1546,8 @@ export default function App() {
             <CompareView
               items={bookmarkCompare}
               bench={bench}
+              thumbnailsVisible={effectiveThumbnailsVisible}
+              onToggleThumbnails={() => handleToggleThumbnails({ kind: 'global' })}
               shielded={shielded}
               onClose={() => setBookmarkCompare(null)}
             />
@@ -1597,6 +1599,8 @@ export default function App() {
               open={dupesOpen}
               onOpenChange={setDupesOpen}
               onDelete={handleDeleteDuplicates}
+              thumbnailsVisible={effectiveThumbnailsVisible}
+              onToggleThumbnails={() => handleToggleThumbnails({ kind: 'global' })}
             />
           </Suspense>
         )}

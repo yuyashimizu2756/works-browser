@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { CompareView } from '../src/library/CompareView'
@@ -64,5 +65,66 @@ describe('CompareView', () => {
     render(<CompareView items={[item(1), item(2)]} bench shielded onClose={() => {}} />)
     expect(document.querySelector('[data-compare-view]')).toBeNull()
     expect(document.querySelectorAll('img')).toHaveLength(0)
+  })
+
+  // #141: 比較ビューも既定では画像を作らず、明示操作でだけ表示する。
+  it('非表示中は <img> を作らずプレースホルダだけを出す', () => {
+    render(
+      <CompareView
+        items={[item(1), item(2)]}
+        bench
+        thumbnailsVisible={false}
+        onToggleThumbnails={() => {}}
+        onClose={() => {}}
+      />,
+    )
+
+    expect(document.querySelectorAll('img')).toHaveLength(0)
+    expect(document.querySelectorAll('[data-compare-placeholder]')).toHaveLength(2)
+    expect(screen.getAllByText('サムネイルは非表示')).toHaveLength(2)
+  })
+
+  it('目のアイコンで表示すると <img> が出て、もう一度で隠れる', () => {
+    function Harness() {
+      const [visible, setVisible] = useState(false)
+      return (
+        <CompareView
+          items={[item(1), item(2)]}
+          bench
+          thumbnailsVisible={visible}
+          onToggleThumbnails={() => setVisible((value) => !value)}
+          onClose={() => {}}
+        />
+      )
+    }
+
+    render(<Harness />)
+    expect(document.querySelectorAll('img')).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'サムネイルを表示する' }))
+    expect(document.querySelectorAll('img').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'サムネイルを非表示にする' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'サムネイルを非表示にする' }))
+    expect(document.querySelectorAll('img')).toHaveLength(0)
+  })
+
+  it('Ctrl+Shift+H でも表示を切り替えられる', () => {
+    const onToggle = vi.fn()
+    render(
+      <CompareView
+        items={[item(1), item(2)]}
+        bench
+        thumbnailsVisible={false}
+        onToggleThumbnails={onToggle}
+        onClose={() => {}}
+      />,
+    )
+
+    fireEvent.keyDown(window, { key: 'h', code: 'KeyH', ctrlKey: true, shiftKey: true })
+    expect(onToggle).toHaveBeenCalledTimes(1)
   })
 })

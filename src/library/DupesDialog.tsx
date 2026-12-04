@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { Copy, Film, Image as ImageIcon, Layers, Loader2, Trash2 } from 'lucide-react'
+import { Copy, EyeOff, Film, Image as ImageIcon, Layers, Loader2, Trash2 } from 'lucide-react'
 
 import { api } from '@/api'
 import type { DupGroup, DupesProgress, DupesStats } from '@/api'
@@ -25,9 +25,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { describeError, formatBytes, formatCount } from '../lib/format'
+import { isEditableTarget, matchesShortcut } from '../lib/shortcuts'
+import { THUMBNAIL_SHORTCUT } from '../lib/viewMode'
 import { mediaSrc } from './mediaSrc'
 import { ChipButton } from './ChipButton'
 import { keeperOf, removalIds, wastedBytes } from './dupes'
+import { ThumbnailToggle } from './Toolbar'
 
 type Mode = 'exact' | 'similar'
 
@@ -36,6 +39,10 @@ type Props = {
   onOpenChange: (open: boolean) => void
   /** キーパー以外を削除する（確認ダイアログと Undo は App 側）。 */
   onDelete: (ids: number[], bytes: number) => void
+  /** #141: サムネイル表示の実効値（シールド考慮済み）。false なら画像 URL を作らない。 */
+  thumbnailsVisible: boolean
+  /** #141: 目のアイコン / `Ctrl+Shift+H` から表示を切り替える。 */
+  onToggleThumbnails: () => void
 }
 
 const THRESHOLDS = [
@@ -44,7 +51,13 @@ const THRESHOLDS = [
   { value: 12, label: 'ゆるい' },
 ]
 
-export function DupesDialog({ open, onOpenChange, onDelete }: Props) {
+export function DupesDialog({
+  open,
+  onOpenChange,
+  onDelete,
+  thumbnailsVisible,
+  onToggleThumbnails,
+}: Props) {
   const [mode, setMode] = useState<Mode>('exact')
   const [threshold, setThreshold] = useState(8)
   const [stats, setStats] = useState<DupesStats | null>(null)
@@ -102,6 +115,19 @@ export function DupesDialog({ open, onOpenChange, onDelete }: Props) {
       void unlisten.then((off) => off())
     }
   }, [open])
+
+  // #141: ダイアログを開いたまま `Ctrl+Shift+H` でサムネイル表示を切り替える。
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isEditableTarget(event.target)) return
+      if (!matchesShortcut('thumbnails', event)) return
+      event.preventDefault()
+      onToggleThumbnails()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onToggleThumbnails])
 
   const analyze = useCallback(async () => {
     setAnalyzing(true)
@@ -189,6 +215,14 @@ export function DupesDialog({ open, onOpenChange, onDelete }: Props) {
           )}
 
           <div className="ml-auto flex items-center gap-2">
+            {/* #141: 重複候補の画像も明示操作まで出さない。 */}
+            <ThumbnailToggle
+              variant="compact"
+              visible={thumbnailsVisible}
+              onToggle={onToggleThumbnails}
+              dataAttr={{ 'data-dupes-thumb-toggle': true }}
+              titleText={`サムネイルの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
+            />
             {stats && (
               <span className="text-xs text-muted-foreground tabular-nums">
                 解析済み {formatCount(stats.hashed)} / {formatCount(stats.total)}
@@ -279,7 +313,9 @@ export function DupesDialog({ open, onOpenChange, onDelete }: Props) {
                     <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-2 p-0">
                       {group.files.map((file) => {
                         const isKeeper = keeper?.id === file.id
-                        const src = file.kind === 'image' ? mediaSrc(file.id) : null
+                        // #141: 非表示中は `convertFileSrc` を呼ばない。
+                        const src =
+                          thumbnailsVisible && file.kind === 'image' ? mediaSrc(file.id) : null
                         return (
                           <li key={file.id}>
                             <button
@@ -303,6 +339,14 @@ export function DupesDialog({ open, onOpenChange, onDelete }: Props) {
                                     className="size-full object-cover"
                                     draggable={false}
                                   />
+                                ) : !thumbnailsVisible && file.kind === 'image' ? (
+                                  <span
+                                    data-dupes-placeholder
+                                    className="flex flex-col items-center gap-1 text-muted-foreground"
+                                  >
+                                    <EyeOff className="size-5" aria-hidden="true" />
+                                    <span className="text-[10px]">非表示</span>
+                                  </span>
                                 ) : file.kind === 'image' ? (
                                   <ImageIcon className="size-5 text-muted-foreground" aria-hidden="true" />
                                 ) : (
