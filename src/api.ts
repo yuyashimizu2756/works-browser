@@ -207,6 +207,57 @@ export type ComfyStatus = {
   message: string
 }
 
+/** #123: 生成ジョブの状態（`h3://progress` / `h3://done` のペイロード）。 */
+export type H3Job = {
+  id: string
+  prompt_id: string | null
+  state: 'queued' | 'running' | 'done' | 'cancelled' | 'error'
+  /** 0–100。 */
+  progress: number
+  stage: string
+  elapsed_secs: number
+  eta_secs: number | null
+  error: string | null
+  demo: boolean
+  positive: string
+  negative: string
+  width: number
+  height: number
+  frames: number
+  steps: number
+  seed: number
+  results: H3Result[]
+  created_at: number
+  finished_at: number | null
+}
+
+/** #123: 生成結果（テイク）。`rel_path` を `plmedia://` に渡す。 */
+export type H3Result = {
+  id: string
+  job_id: string
+  file_name: string
+  /** 出力フォルダからの相対パス（`job_x/file.mp4`）。 */
+  rel_path: string
+  /** 表示用の絶対パス。 */
+  path: string
+  bytes: number
+  label: string
+  at: number
+}
+
+/** #123: `h3_start` の入力。 */
+export type H3JobRequest = {
+  positive: string
+  negative?: string
+  width?: number
+  height?: number
+  frames?: number
+  steps?: number
+  seed?: number
+  /** `true` で DEMO（進捗だけ動く）。省略時は設定値。 */
+  demo?: boolean
+}
+
 /** `meta://progress` イベント（#60）。 */
 export type MetaProgress = {
   done: number
@@ -553,6 +604,16 @@ export type AppConfig = {
   comfy_url: string
   /** #73: ComfyUI の workflows フォルダ。空なら未設定。 */
   comfy_workflows_dir: string
+  /** #123: 工房の生成結果（テイク）を置くフォルダ。空なら REAL 生成できない。 */
+  comfy_output_dir: string
+  /** #123: H3 の API 形式 workflow テンプレートのパス。 */
+  comfy_template_path: string
+  /** #123: H3 の 1 枚目の参照画像（ComfyUI の input 内の名前）。 */
+  comfy_ref_image: string
+  /** #123: H3 の 2 枚目の参照画像。空なら 1 枚参照。 */
+  comfy_ref_image2: string
+  /** #123: DEMO 生成（進捗だけ動く）を使うか。 */
+  comfy_demo: boolean
   /** #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。null は未分類。 */
   last_favorite_folder: number | null
   /** #116: プロンプト工房のライブラリとして走査するフォルダ（索引の roots とは独立）。 */
@@ -661,6 +722,12 @@ export type SettingsPatch = {
   /** #73: ComfyUI の URL / workflows フォルダ。 */
   comfy_url?: string
   comfy_workflows_dir?: string
+  /** #123: 工房の生成結果フォルダ・H3 テンプレート・参照画像・DEMO。 */
+  comfy_output_dir?: string
+  comfy_template_path?: string
+  comfy_ref_image?: string
+  comfy_ref_image2?: string
+  comfy_demo?: boolean
   /** #46: 中間ファイル（`segments/`）も一覧に出すか。 */
   show_intermediate_files?: boolean
   /** #116: プロンプト工房のライブラリとして走査するフォルダ。 */
@@ -964,6 +1031,14 @@ export const api = {
    */
   comfyStatus: (url?: string) =>
     invoke<ComfyStatus>('comfy_status', { url: url ?? null }),
+  /** #123: H3 の生成を開始する（REAL / DEMO は request.demo か設定で決まる）。 */
+  h3Start: (request: H3JobRequest) => invoke<H3Job>('h3_start', { request }),
+  /** #123: 実行中の生成を中止する。 */
+  h3Cancel: () => invoke<H3Job>('h3_cancel'),
+  /** #123: 直近の生成ジョブ（再起動・再接続用）。 */
+  h3Status: () => invoke<H3Job | null>('h3_status'),
+  /** #123: 保存済みのテイク一覧（新しい順）。 */
+  h3Results: () => invoke<H3Result[]>('h3_results'),
   /** #15: 作品 id から削除対象のファイル id を引く（UI はパスを渡さない）。 */
   workFileIds: (workIds: number[]) => invoke<number[]>('work_file_ids', { workIds }),
   /** #15: 選択したファイルを削除する。既定はゴミ箱、`permanent` で恒久削除。 */

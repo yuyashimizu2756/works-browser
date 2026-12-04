@@ -25,7 +25,7 @@ use crate::index::db;
 use crate::meta::GenerationMeta;
 
 /// HTTP のタイムアウト。プロンプトの送信は少し待つ。
-const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 /// #136: 接続状態の確認（`GET /system_stats`）のタイムアウト。
 /// 設定画面を開いたときに待たされないよう、プロンプト送信より短くする。
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -255,11 +255,10 @@ pub fn check_url(url: &str) -> ComfyStatus {
     };
     let endpoint = system_stats_url(&base);
 
-    match agent(STATUS_TIMEOUT).get(&endpoint).call() {
-        Ok(mut response) => {
-            let status = response.status().as_u16();
-            // 本文の読み取り失敗は従来どおり「空の応答」として扱う
-            let body = response.body_mut().read_to_string().unwrap_or_default();
+    match http_get_with_timeout(&endpoint, STATUS_TIMEOUT) {
+        Ok(response) => {
+            let status = response.status;
+            let body = response.body;
             // 4xx / 5xx は http_status_as_error(false) で Ok として返るので、
             // ここで ureq 2 の Error::Status と同じ扱いにする
             if is_http_error(status) {
@@ -293,13 +292,13 @@ pub fn check_url(url: &str) -> ComfyStatus {
             }
         }
         Err(error) => {
-            let kind = classify_error(&error);
+            let kind = error.kind();
             ComfyStatus {
                 ok: false,
                 kind: kind.to_string(),
                 url: endpoint.clone(),
                 version: None,
-                message: status_transport_message(kind, &endpoint, &error),
+                message: status_transport_message(kind, &endpoint, error.message()),
             }
         }
     }
@@ -324,35 +323,30 @@ pub fn queue(config: &AppConfig, api_prompt: &str) -> Result<ComfyQueueResult, S
     })
     .to_string();
 
-    let result = agent(HTTP_TIMEOUT)
-        .post(&endpoint)
-        .header("Content-Type", "application/json")
-        .send(body.as_str());
+    let result = http_post_json(&endpoint, &body);
 
     match result {
-        Ok(mut response) => {
-            let status = response.status().as_u16();
-            let text = response.body_mut().read_to_string().unwrap_or_default();
+        Ok(response) => {
+            let status = response.status;
+            let text = response.body;
             if is_http_error(status) {
                 Err(status_message(status, &text))
             } else {
                 parse_prompt_response(&endpoint, &text)
             }
         }
-        Err(error) => Err(transport_message(&endpoint, &error)),
+        Err(error) => Err(error.message().to_string()),
     }
 }
 
 /// 4xx / 5xx を HTTP エラーとして扱う（ureq 2 の `Error::Status` と同じ範囲）。
-fn is_http_error(status: u16) -> bool {
+pub(crate) fn is_http_error(status: u16) -> bool {
     (400..600).contains(&status)
 }
 
 /// 接続できなかったときの日本語メッセージ。ureq のエラー型をここで文字列に変換する。
 fn transport_message(endpoint: &str, error: &ureq::Error) -> String {
-    format!(
-        "ComfyUI に接続できません（{endpoint}）。ComfyUI が起動しているか、URL が正しいか確認してください: {error}"
-    )
+    transport_message_text(endpoint, &error.to_string())
 }
 
 /// #136: 接続確認の失敗を UI が区別できる種類に分ける。
@@ -405,7 +399,7 @@ fn classify_io_error(error: &std::io::Error) -> &'static str {
 }
 
 /// #136: 接続確認の失敗理由を日本語で返す。
-fn status_transport_message(kind: &str, endpoint: &str, error: &ureq::Error) -> String {
+fn status_transport_message(kind: &str, endpoint: &str, detail: &str) -> String {
     match kind {
         "refused" => format!(
             "ComfyUI に接続できません（接続拒否）。ComfyUI が起動しているか確認してください（{endpoint}）"
@@ -417,8 +411,14 @@ fn status_transport_message(kind: &str, endpoint: &str, error: &ureq::Error) -> 
         "dns" => format!(
             "ComfyUI に接続できません（名前解決失敗）。URL のホスト名を確認してください（{endpoint}）"
         ),
-        _ => transport_message(endpoint, error),
+        _ => transport_message_text(endpoint, detail),
     }
+}
+
+fn transport_message_text(endpoint: &str, detail: &str) -> String {
+    format!(
+        "ComfyUI に接続できません（{endpoint}）。ComfyUI が起動しているか、URL が正しいか確認してください: {detail}"
+    )
 }
 
 /// `/prompt` の 200 応答から `prompt_id` を取り出す。
@@ -447,7 +447,7 @@ fn parse_prompt_response(endpoint: &str, body: &str) -> Result<ComfyQueueResult,
 }
 
 /// HTTP ステータスごとの日本語メッセージ。
-fn status_message(code: u16, body: &str) -> String {
+pub(crate) fn status_message(code: u16, body: &str) -> String {
     let detail = error_detail(body);
     match code {
         400 => format!(
@@ -505,7 +505,7 @@ fn summarize(text: &str) -> String {
 }
 
 /// クエリ用のパーセントエンコード（RFC 3986 の unreserved 以外を %XX に）。
-fn encode_query(value: &str) -> String {
+pub(crate) fn encode_query(value: &str) -> String {
     let mut out = String::new();
     for byte in value.as_bytes() {
         match byte {
@@ -554,7 +554,108 @@ pub fn new_client_id() -> String {
     )
 }
 
-fn agent(timeout: Duration) -> ureq::Agent {
+/// #123: `check` / `queue` と H3 のジョブが共有する HTTP の生応答。
+#[derive(Debug, Clone)]
+pub(crate) struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// #123: バイナリ応答（`/view` の動画ダウンロード用）。
+#[derive(Debug, Clone)]
+pub(crate) struct HttpBytes {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// #123: 接続できなかったときの失敗。日本語メッセージは [`HttpFailure::message`]。
+#[derive(Debug, Clone)]
+pub(crate) struct HttpFailure {
+    kind: &'static str,
+    message: String,
+}
+
+impl HttpFailure {
+    /// #136: 接続状態の UI が使う失敗の種類（`refused` / `timeout` / `dns` / `error`）。
+    pub fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+fn failure(endpoint: &str, error: ureq::Error) -> HttpFailure {
+    HttpFailure {
+        kind: classify_error(&error),
+        message: transport_message(endpoint, &error),
+    }
+}
+
+fn read_failure(endpoint: &str, error: impl std::fmt::Display) -> HttpFailure {
+    HttpFailure {
+        kind: "error",
+        message: format!("ComfyUI の応答を読み取れません（{endpoint}）: {error}"),
+    }
+}
+
+fn read_text(response: &mut ureq::Body, endpoint: &str) -> Result<String, HttpFailure> {
+    response
+        .read_to_string()
+        .map_err(|error| read_failure(endpoint, error))
+}
+
+/// #123: タイムアウトを指定した `GET`（ポーリング / #136 の接続確認用）。
+pub(crate) fn http_get_with_timeout(
+    endpoint: &str,
+    timeout: Duration,
+) -> Result<HttpResponse, HttpFailure> {
+    match agent_with_timeout(timeout).get(endpoint).call() {
+        Ok(mut response) => {
+            let status = response.status().as_u16();
+            let body = read_text(response.body_mut(), endpoint)?;
+            Ok(HttpResponse { status, body })
+        }
+        Err(error) => Err(failure(endpoint, error)),
+    }
+}
+
+/// #123: 共通の JSON `POST`。4xx / 5xx も本文付きで返す。
+pub(crate) fn http_post_json(endpoint: &str, body: &str) -> Result<HttpResponse, HttpFailure> {
+    match agent_with_timeout(HTTP_TIMEOUT)
+        .post(endpoint)
+        .header("Content-Type", "application/json")
+        .send(body)
+    {
+        Ok(mut response) => {
+            let status = response.status().as_u16();
+            let text = read_text(response.body_mut(), endpoint)?;
+            Ok(HttpResponse { status, body: text })
+        }
+        Err(error) => Err(failure(endpoint, error)),
+    }
+}
+
+/// #123: バイナリの `GET`（`/view`）。H3 の結果をそのままファイルへ書く。
+pub(crate) fn http_get_bytes(endpoint: &str) -> Result<HttpBytes, HttpFailure> {
+    match agent_with_timeout(HTTP_TIMEOUT).get(endpoint).call() {
+        Ok(mut response) => {
+            let status = response.status().as_u16();
+            let body = response
+                .body_mut()
+                .read_to_vec()
+                .map_err(|error| read_failure(endpoint, error))?;
+            Ok(HttpBytes { status, body })
+        }
+        Err(error) => Err(failure(endpoint, error)),
+    }
+}
+
+/// #123: H3 のポーリングに使う短いタイムアウト（停止時に早く UI へ返す）。
+pub(crate) const POLL_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
     // ureq 3 の Agent は Config から作る。
     // - timeout_global: 応答本文の読み取りまで含めた 1 回の呼び出しの上限
     //   （ureq 2 の `AgentBuilder::timeout` に相当）。#136 の接続確認は 2 秒。

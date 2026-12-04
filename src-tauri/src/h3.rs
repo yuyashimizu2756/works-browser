@@ -1,0 +1,1803 @@
+//! #123: H3（MiniMax H3 ref2v）の生成ジョブ。
+//!
+//! 工房から ComfyUI へプロンプトを投入し、`GET /history/<id>` / `GET /queue` を
+//! ポーリングして進捗を `h3://progress` / `h3://done` で UI へ流す。中止は
+//! `/queue` の delete と `/interrupt` を使う。
+//!
+//! - 出力は `config.json` の `comfy_output_dir/<job id>/` に保存し、
+//!   `plmedia://`（[`crate::h3::respond_media`]）で Range 配信する。
+//! - H3 の ref2v グラフにはネガティブ入力が無いため、プロンプト末尾に
+//!   `Avoid: …` として付加する。
+//! - GPU が無い環境向けに DEMO（進捗だけ動く）を持つ。DEMO は ComfyUI に触らない。
+//! - ComfyUI に接続できないときは黙って待たず、その場で `error` にして UI に理由を出す。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::http::{Request, Response, StatusCode};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::comfy::{self, HttpFailure, POLL_TIMEOUT};
+use crate::commands::AppState;
+use crate::config::{self, AppConfig};
+
+/// 進捗（ステージ・経過・中止可否）を UI に流すイベント。
+pub const PROGRESS_EVENT: &str = "h3://progress";
+/// ジョブが終わった（done / cancelled / error）ことを伝えるイベント。
+pub const DONE_EVENT: &str = "h3://done";
+/// 結果の動画を配信するカスタム URI スキーム。
+pub const MEDIA_SCHEME: &str = "plmedia";
+
+/// DEMO の所要時間（プロトタイプと同じ約 26 秒）。
+const DEMO_SECONDS: f64 = 26.0;
+/// ポーリング間隔。ComfyUI の負荷にならない程度に 1 秒。
+const POLL_INTERVAL: Duration = Duration::from_millis(1_000);
+/// REAL ジョブの上限。固まったまま無限に待たない。
+const JOB_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// 履歴・キューの日本語エラーに載せる本文の上限。
+const MAX_DETAIL_CHARS: usize = 600;
+
+/// 生成結果（テイク）。UI は `rel_path` を `plmedia://` に渡す。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct H3Result {
+    pub id: String,
+    pub job_id: String,
+    pub file_name: String,
+    /// 出力フォルダからの相対パス（`job_x/file.mp4`、区切りは `/`）。
+    pub rel_path: String,
+    /// 表示用の絶対パス。
+    pub path: String,
+    pub bytes: u64,
+    pub label: String,
+    /// 作成日時（ミリ秒）。
+    pub at: u64,
+}
+
+/// UI に返すジョブの状態。
+#[derive(Debug, Clone, Serialize)]
+pub struct H3Job {
+    pub id: String,
+    pub prompt_id: Option<String>,
+    /// `queued` | `running` | `done` | `cancelled` | `error`。
+    pub state: String,
+    /// 0–100。
+    pub progress: u8,
+    pub stage: String,
+    pub elapsed_secs: u64,
+    pub eta_secs: Option<u64>,
+    pub error: Option<String>,
+    pub demo: bool,
+    pub positive: String,
+    pub negative: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub steps: u32,
+    pub seed: u64,
+    pub results: Vec<H3Result>,
+    pub created_at: u64,
+    pub finished_at: Option<u64>,
+}
+
+/// `h3_start` の入力。値の範囲は Rust 側で丸める。
+#[derive(Debug, Clone, Deserialize)]
+pub struct H3JobRequest {
+    #[serde(default)]
+    pub positive: String,
+    #[serde(default)]
+    pub negative: String,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub frames: Option<u32>,
+    #[serde(default)]
+    pub steps: Option<u32>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// `Some(true)` で DEMO。省略時は設定の `comfy_demo`。
+    #[serde(default)]
+    pub demo: Option<bool>,
+}
+
+/// 検証済みの生成パラメータ。
+#[derive(Debug, Clone)]
+pub struct H3Params {
+    pub positive: String,
+    pub negative: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub steps: u32,
+    pub seed: u64,
+    pub demo: bool,
+}
+
+/// 実行中・直近のジョブを 1 本だけ持つ状態。
+#[derive(Default)]
+pub struct H3State {
+    inner: Mutex<H3Inner>,
+}
+
+#[derive(Default)]
+struct H3Inner {
+    job: Option<H3Job>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl H3State {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// パラメータとテンプレート
+// ---------------------------------------------------------------------------
+
+impl H3Params {
+    /// 入力を検証し、DEMO 以外では設定とテンプレートもここで確認する。
+    pub fn from_request(config: &AppConfig, request: &H3JobRequest) -> Result<Self, String> {
+        let positive = request.positive.trim();
+        if positive.is_empty() {
+            return Err(
+                "プロンプトが空です（採用プロンプトを 1 文以上入れてください）".to_string(),
+            );
+        }
+        Ok(Self {
+            positive: positive.to_string(),
+            negative: request.negative.trim().to_string(),
+            width: clamp_dimension(request.width.unwrap_or(576), "幅")?,
+            height: clamp_dimension(request.height.unwrap_or(864), "高さ")?,
+            frames: clamp_range(request.frames.unwrap_or(124), 1, 1_000, "フレーム数")?,
+            steps: clamp_range(request.steps.unwrap_or(4), 1, 100, "steps")?,
+            seed: request
+                .seed
+                .filter(|value| *value > 0)
+                .map(|value| value & 0x7fff_ffff_ffff_ffff)
+                .unwrap_or_else(random_seed),
+            demo: request.demo.unwrap_or(config.comfy_demo),
+        })
+    }
+}
+
+fn clamp_dimension(value: u32, label: &str) -> Result<u32, String> {
+    clamp_range(value, 64, 4_096, label)
+}
+
+fn clamp_range(value: u32, min: u32, max: u32, label: &str) -> Result<u32, String> {
+    if value < min || value > max {
+        return Err(format!("{label}は {min}–{max} の範囲で指定してください"));
+    }
+    Ok(value)
+}
+
+/// ネガティブを H3 用にプロンプト末尾へ付加する。空なら付けない。
+pub fn prompt_with_negative(positive: &str, negative: &str) -> String {
+    let positive = positive.trim();
+    let negative = negative.trim();
+    if negative.is_empty() {
+        positive.to_string()
+    } else {
+        format!("{positive}\nAvoid: {negative}")
+    }
+}
+
+fn node_ids(object: &serde_json::Map<String, Value>, class_type: &str) -> Vec<String> {
+    let mut ids: Vec<String> = object
+        .iter()
+        .filter(|(_, node)| node.get("class_type").and_then(Value::as_str) == Some(class_type))
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn node_ids_with_input(object: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
+    let mut ids: Vec<String> = object
+        .iter()
+        .filter(|(_, node)| {
+            node.get("inputs")
+                .and_then(Value::as_object)
+                .is_some_and(|inputs| inputs.contains_key(key))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn inputs_object(node: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
+    node.get_mut("inputs").and_then(Value::as_object_mut)
+}
+
+/// API 形式の workflow にプロンプト・サイズ・steps・seed・保存先を差し込む。
+///
+/// ノード ID はテンプレート依存なので、`class_type` と入力名で探す。
+pub fn apply_template(template: &mut Value, params: &H3Params, job_id: &str) -> Result<(), String> {
+    let object = template.as_object_mut().ok_or_else(|| {
+        "H3 の workflow テンプレートが API 形式の JSON ではありません".to_string()
+    })?;
+
+    let h3_nodes = node_ids(object, "MiniMaxH3ReferenceToVideo");
+    let h3_id = match h3_nodes.as_slice() {
+        [id] => id.clone(),
+        [] => {
+            return Err(
+                "H3 の workflow テンプレートに MiniMaxH3ReferenceToVideo ノードがありません"
+                    .to_string(),
+            )
+        }
+        _ => {
+            return Err(
+                "H3 の workflow テンプレートに MiniMaxH3ReferenceToVideo ノードが複数あります"
+                    .to_string(),
+            )
+        }
+    };
+
+    let save_id = node_ids(object, "SaveVideo")
+        .into_iter()
+        .next()
+        .or_else(|| {
+            node_ids_with_input(object, "filename_prefix")
+                .into_iter()
+                .next()
+        })
+        .ok_or_else(|| {
+            "H3 の workflow テンプレートに保存ノード（SaveVideo）がありません".to_string()
+        })?;
+
+    let steps_id = node_ids(object, "HyperFlowSigmas")
+        .into_iter()
+        .next()
+        .or_else(|| node_ids_with_input(object, "steps").into_iter().next());
+    let seed_id = node_ids(object, "RandomNoise")
+        .into_iter()
+        .next()
+        .or_else(|| node_ids_with_input(object, "noise_seed").into_iter().next());
+
+    {
+        let node = object
+            .get_mut(&h3_id)
+            .ok_or_else(|| "H3 ノードを読み取れません".to_string())?;
+        let inputs =
+            inputs_object(node).ok_or_else(|| "H3 ノードに入力がありません".to_string())?;
+        inputs.insert(
+            "prompt".to_string(),
+            json!(prompt_with_negative(&params.positive, &params.negative)),
+        );
+        inputs.insert("width".to_string(), json!(params.width));
+        inputs.insert("height".to_string(), json!(params.height));
+        inputs.insert("length".to_string(), json!(params.frames));
+    }
+
+    if let Some(id) = steps_id {
+        if let Some(inputs) = object.get_mut(&id).and_then(inputs_object) {
+            inputs.insert("steps".to_string(), json!(params.steps));
+        }
+    }
+    if let Some(id) = seed_id {
+        if let Some(inputs) = object.get_mut(&id).and_then(inputs_object) {
+            inputs.insert("noise_seed".to_string(), json!(params.seed));
+        }
+    }
+    {
+        let node = object
+            .get_mut(&save_id)
+            .ok_or_else(|| "保存ノードを読み取れません".to_string())?;
+        let inputs =
+            inputs_object(node).ok_or_else(|| "保存ノードに入力がありません".to_string())?;
+        inputs.insert(
+            "filename_prefix".to_string(),
+            json!(format!("prompt-lab/{job_id}")),
+        );
+    }
+
+    // 参照画像は `apply_refs` で差し込む（設定が空ならテンプレートの値を使う）。
+    Ok(())
+}
+
+/// 参照画像を差し込む版。`apply_template` の後に呼ぶ。
+pub fn apply_refs(template: &mut Value, ref_image: &str, ref_image2: &str) -> Result<(), String> {
+    if ref_image.trim().is_empty() {
+        return Ok(());
+    }
+    let object = template.as_object_mut().ok_or_else(|| {
+        "H3 の workflow テンプレートが API 形式の JSON ではありません".to_string()
+    })?;
+    let load_ids = node_ids(object, "LoadImage");
+    if load_ids.is_empty() {
+        return Err(
+            "H3 の workflow テンプレートに参照画像の LoadImage ノードがありません".to_string(),
+        );
+    }
+    if let Some(inputs) = object.get_mut(&load_ids[0]).and_then(inputs_object) {
+        inputs.insert("image".to_string(), json!(ref_image.trim()));
+    }
+    if !ref_image2.trim().is_empty() {
+        if let Some(id) = load_ids.get(1) {
+            if let Some(inputs) = object.get_mut(id).and_then(inputs_object) {
+                inputs.insert("image".to_string(), json!(ref_image2.trim()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 設定とテンプレートを読み、REAL 生成の準備をする。
+fn prepare_template(config: &AppConfig, params: &H3Params, job_id: &str) -> Result<Value, String> {
+    let path = config.comfy_template_path.trim();
+    if path.is_empty() {
+        return Err(
+            "H3 の workflow テンプレートが未設定です（設定 → ComfyUI の「H3 テンプレート」に API 形式の JSON を指定してください）"
+                .to_string(),
+        );
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("H3 の workflow テンプレートを読めません（{path}）: {error}"))?;
+    let mut template: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("H3 の workflow テンプレートが JSON ではありません: {error}"))?;
+    apply_template(&mut template, params, job_id)?;
+    apply_refs(
+        &mut template,
+        &config.comfy_ref_image,
+        &config.comfy_ref_image2,
+    )?;
+    Ok(template)
+}
+
+// ---------------------------------------------------------------------------
+// DEMO / ポーリングの純粋な部分（テスト対象）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DemoStep {
+    pub percent: u8,
+    pub stage: &'static str,
+    pub eta_secs: u64,
+}
+
+/// DEMO の経過秒数から進捗・ステージを決める（プロトタイプと同じ段階）。
+pub(crate) fn demo_step(elapsed_secs: f64) -> DemoStep {
+    let elapsed = elapsed_secs.max(0.0);
+    let raw = (elapsed / DEMO_SECONDS).min(1.0);
+    let percent = if raw < 0.98 {
+        (raw * 100.0).round() as u8
+    } else {
+        100
+    };
+    let stage = if percent >= 100 {
+        "完了（DEMO）"
+    } else if percent < 8 {
+        "プロンプトを符号化"
+    } else if percent < 14 {
+        "参照画像を読み込み"
+    } else if percent < 82 {
+        "サンプリング"
+    } else if percent < 94 {
+        "VAE デコード / 音声"
+    } else {
+        "仕上げ"
+    };
+    DemoStep {
+        percent,
+        stage,
+        eta_secs: (DEMO_SECONDS - elapsed).max(0.0).round() as u64,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OutputFile {
+    pub filename: String,
+    pub subfolder: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum HistoryOutcome {
+    Pending,
+    Done(Vec<OutputFile>),
+    Failed(String),
+}
+
+fn push_output(files: &mut Vec<OutputFile>, value: &Value) {
+    let Some(filename) = value
+        .get("filename")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return;
+    };
+    let file = OutputFile {
+        filename: filename.to_string(),
+        subfolder: value
+            .get("subfolder")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        kind: value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("output")
+            .to_string(),
+    };
+    if !files.contains(&file) {
+        files.push(file);
+    }
+}
+
+/// `GET /history/<id>` の JSON を解釈する。
+pub(crate) fn parse_history(prompt_id: &str, value: &Value) -> HistoryOutcome {
+    let Some(entry) = value.get(prompt_id) else {
+        return HistoryOutcome::Pending;
+    };
+    let status = entry.get("status");
+    if status
+        .and_then(|status| status.get("status_str"))
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.eq_ignore_ascii_case("error"))
+    {
+        return HistoryOutcome::Failed(history_error(status.unwrap_or(&Value::Null)));
+    }
+
+    let mut files = Vec::new();
+    if let Some(outputs) = entry.get("outputs").and_then(Value::as_object) {
+        for output in outputs.values() {
+            for key in ["images", "gifs", "videos", "video"] {
+                if let Some(list) = output.get(key).and_then(Value::as_array) {
+                    for file in list {
+                        push_output(&mut files, file);
+                    }
+                }
+            }
+        }
+    }
+    if !files.is_empty() {
+        return HistoryOutcome::Done(files);
+    }
+
+    let completed = status
+        .and_then(|status| status.get("completed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if completed {
+        HistoryOutcome::Failed(
+            "生成は完了しましたが、出力ファイルが見つかりません（SaveVideo の設定を確認してください）"
+                .to_string(),
+        )
+    } else {
+        HistoryOutcome::Pending
+    }
+}
+
+fn history_error(status: &Value) -> String {
+    if let Some(messages) = status.get("messages").and_then(Value::as_array) {
+        for message in messages {
+            let Some(parts) = message.as_array() else {
+                continue;
+            };
+            if parts.first().and_then(Value::as_str) != Some("execution_error") {
+                continue;
+            }
+            if let Some(data) = parts.get(1) {
+                for key in ["exception_message", "message"] {
+                    if let Some(text) = data.get(key).and_then(Value::as_str) {
+                        let text = text.trim();
+                        if !text.is_empty() {
+                            return format!("ComfyUI で生成に失敗しました: {}", summarize(text));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "ComfyUI で生成に失敗しました（履歴の status が error）".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueStatus {
+    Running,
+    Pending,
+    Missing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QueuePlace {
+    pub status: QueueStatus,
+    /// 待機中なら前に並んでいる件数。
+    pub ahead: usize,
+}
+
+fn queue_contains(list: Option<&Value>, prompt_id: &str) -> Option<usize> {
+    list.and_then(Value::as_array)?
+        .iter()
+        .position(|item| item.get(1).and_then(Value::as_str) == Some(prompt_id))
+}
+
+/// `GET /queue` の JSON から、このプロンプトの位置を求める。
+pub(crate) fn parse_queue(prompt_id: &str, value: &Value) -> QueuePlace {
+    if queue_contains(value.get("queue_running"), prompt_id).is_some() {
+        return QueuePlace {
+            status: QueueStatus::Running,
+            ahead: 0,
+        };
+    }
+    if let Some(ahead) = queue_contains(value.get("queue_pending"), prompt_id) {
+        return QueuePlace {
+            status: QueueStatus::Pending,
+            ahead,
+        };
+    }
+    QueuePlace {
+        status: QueueStatus::Missing,
+        ahead: 0,
+    }
+}
+
+fn parse_json(endpoint: &str, body: &str) -> Result<Value, String> {
+    serde_json::from_str(body).map_err(|_| {
+        format!(
+            "ComfyUI の応答を読み取れませんでした（JSON ではありません: {endpoint}）: {}",
+            summarize(body)
+        )
+    })
+}
+
+fn summarize(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "（応答なし）".to_string();
+    }
+    let mut out: String = trimmed.chars().take(MAX_DETAIL_CHARS).collect();
+    if trimmed.chars().count() > MAX_DETAIL_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+fn http_failure_message(error: &HttpFailure) -> String {
+    error.message().to_string()
+}
+
+// ---------------------------------------------------------------------------
+// ComfyUI との通信
+// ---------------------------------------------------------------------------
+
+fn history_url(base: &str, prompt_id: &str) -> String {
+    format!("{base}/history/{}", comfy::encode_query(prompt_id))
+}
+
+fn queue_url(base: &str) -> String {
+    format!("{base}/queue")
+}
+
+fn interrupt_url(base: &str) -> String {
+    format!("{base}/interrupt")
+}
+
+fn view_url(base: &str, file: &OutputFile) -> String {
+    format!(
+        "{base}/view?filename={}&subfolder={}&type={}",
+        comfy::encode_query(&file.filename),
+        comfy::encode_query(&file.subfolder),
+        comfy::encode_query(&file.kind)
+    )
+}
+
+fn checked_json(endpoint: &str, response: comfy::HttpResponse) -> Result<Value, String> {
+    if comfy::is_http_error(response.status) {
+        return Err(comfy::status_message(response.status, &response.body));
+    }
+    parse_json(endpoint, &response.body)
+}
+
+#[derive(Debug)]
+enum Poll {
+    Running,
+    Pending {
+        ahead: usize,
+    },
+    /// 履歴にもキューにも無い（ComfyUI の再起動など）。すぐにはエラーにせず、
+    /// 30 秒続いたら止める（履歴の書き込み待ちのことがある）。
+    Missing,
+    Done(Vec<OutputFile>),
+}
+
+fn poll_once(config: &AppConfig, prompt_id: &str) -> Result<Poll, String> {
+    let base = comfy::normalize_base(&config.comfy_url)?;
+
+    let history_endpoint = history_url(&base, prompt_id);
+    let response = comfy::http_get_with_timeout(&history_endpoint, POLL_TIMEOUT)
+        .map_err(|error| http_failure_message(&error))?;
+    let value = checked_json(&history_endpoint, response)?;
+    match parse_history(prompt_id, &value) {
+        HistoryOutcome::Done(files) => return Ok(Poll::Done(files)),
+        HistoryOutcome::Failed(message) => return Err(message),
+        HistoryOutcome::Pending => {}
+    }
+
+    let queue_endpoint = queue_url(&base);
+    let response = comfy::http_get_with_timeout(&queue_endpoint, POLL_TIMEOUT)
+        .map_err(|error| http_failure_message(&error))?;
+    let value = checked_json(&queue_endpoint, response)?;
+    let place = parse_queue(prompt_id, &value);
+    Ok(match place.status {
+        QueueStatus::Running => Poll::Running,
+        QueueStatus::Pending => Poll::Pending { ahead: place.ahead },
+        QueueStatus::Missing => Poll::Missing,
+    })
+}
+
+fn cancel_remote(config: &AppConfig, prompt_id: &str) {
+    let Ok(base) = comfy::normalize_base(&config.comfy_url) else {
+        return;
+    };
+    // 実行中かどうかを先に確認する。終わった直後に interrupt を送ると、
+    // 次に走り始めた別のジョブまで止めてしまうため。
+    let running = comfy::http_get_with_timeout(&queue_url(&base), POLL_TIMEOUT)
+        .ok()
+        .and_then(|response| serde_json::from_str::<Value>(&response.body).ok())
+        .is_some_and(|value| parse_queue(prompt_id, &value).status == QueueStatus::Running);
+
+    // 待機中ならキューから削除。実行中なら interrupt も送る。
+    let body = json!({ "delete": [prompt_id] }).to_string();
+    let _ = comfy::http_post_json(&queue_url(&base), &body);
+    if running {
+        let _ = comfy::http_post_json(&interrupt_url(&base), "{}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 出力ファイル
+// ---------------------------------------------------------------------------
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn output_root(config: &AppConfig) -> Result<PathBuf, String> {
+    let dir = config.comfy_output_dir.trim();
+    if dir.is_empty() {
+        return Err(
+            "生成結果の保存先が未設定です（設定 → ComfyUI の「生成結果のフォルダ」を指定してください）"
+                .to_string(),
+        );
+    }
+    let path = PathBuf::from(dir);
+    fs::create_dir_all(&path).map_err(|error| {
+        format!(
+            "生成結果の保存先を作成できません（{}）: {error}",
+            path.display()
+        )
+    })?;
+    Ok(path)
+}
+
+fn safe_file_name(name: &str) -> Option<String> {
+    // `Path::file_name` は Windows で `a:b.mp4` の `a:` をドライブ扱いして落とすため、
+    // ComfyUI が返すファイル名は区切りだけで切ってから禁止文字を置き換える。
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return None;
+    }
+    let mut out = String::new();
+    for ch in base.chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    let out = out.trim().trim_end_matches('.').trim().to_string();
+    if out.is_empty() {
+        None
+    } else {
+        Some(out.chars().take(160).collect())
+    }
+}
+
+fn download_results(
+    config: &AppConfig,
+    job_id: &str,
+    files: &[OutputFile],
+) -> Result<Vec<H3Result>, String> {
+    let root = output_root(config)?;
+    let dir = root.join(job_id);
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("結果フォルダを作成できません（{}）: {error}", dir.display()))?;
+    let base = comfy::normalize_base(&config.comfy_url)?;
+    let at = now_millis();
+    let mut results = Vec::new();
+
+    for (index, file) in files.iter().enumerate() {
+        let Some(name) = safe_file_name(&file.filename) else {
+            return Err(format!(
+                "ComfyUI の出力ファイル名が不正です: {}",
+                file.filename
+            ));
+        };
+        let mut dest = dir.join(&name);
+        if dest.exists() {
+            let stem = Path::new(&name)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("take");
+            let ext = Path::new(&name)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("mp4");
+            dest = dir.join(format!("{stem}-{index}.{ext}"));
+        }
+
+        let endpoint = view_url(&base, file);
+        let response =
+            comfy::http_get_bytes(&endpoint).map_err(|error| http_failure_message(&error))?;
+        if comfy::is_http_error(response.status) {
+            return Err(comfy::status_message(
+                response.status,
+                &String::from_utf8_lossy(&response.body),
+            ));
+        }
+        if response.body.is_empty() {
+            return Err(format!(
+                "ComfyUI から空のファイルが返りました: {}",
+                file.filename
+            ));
+        }
+
+        let temp = dir.join(format!("{name}.part"));
+        fs::write(&temp, &response.body)
+            .map_err(|error| format!("結果を保存できません（{}）: {error}", temp.display()))?;
+        if dest.exists() {
+            fs::remove_file(&dest)
+                .map_err(|error| format!("古い結果を置き換えられません: {error}"))?;
+        }
+        fs::rename(&temp, &dest)
+            .map_err(|error| format!("結果を保存できません（{}）: {error}", dest.display()))?;
+
+        let file_name = dest
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(&name)
+            .to_string();
+        results.push(H3Result {
+            id: format!("{job_id}-{index}"),
+            job_id: job_id.to_string(),
+            rel_path: format!("{job_id}/{file_name}"),
+            file_name,
+            path: dest.display().to_string(),
+            bytes: response.body.len() as u64,
+            label: format!("take {}", index + 1),
+            at,
+        });
+    }
+
+    if results.is_empty() {
+        return Err("ComfyUI の履歴に出力ファイルがありません".to_string());
+    }
+    Ok(results)
+}
+
+fn is_video_name(name: &str) -> bool {
+    matches!(
+        Path::new(name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "mp4" | "webm" | "mov" | "mkv"
+    )
+}
+
+/// 保存済みのテイクを新しい順に返す（再起動後も結果ペインに出せる）。
+pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
+    let dir = config.comfy_output_dir.trim();
+    if dir.is_empty() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut job_dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    job_dirs.sort_by_key(|path| {
+        std::cmp::Reverse(
+            fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(UNIX_EPOCH),
+        )
+    });
+
+    let mut results = Vec::new();
+    for job_dir in job_dirs {
+        let Some(job_id) = job_dir
+            .file_name()
+            .and_then(|value| value.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(&job_dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(is_video_name)
+            })
+            .collect();
+        files.sort();
+        for (index, path) in files.iter().enumerate() {
+            let Some(file_name) = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let at = fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            results.push(H3Result {
+                id: format!("{job_id}-{index}"),
+                job_id: job_id.clone(),
+                rel_path: format!("{job_id}/{file_name}"),
+                file_name,
+                path: path.display().to_string(),
+                bytes,
+                label: format!("take {}", index + 1),
+                at,
+            });
+        }
+    }
+    results
+}
+
+// ---------------------------------------------------------------------------
+// ジョブの実行
+// ---------------------------------------------------------------------------
+
+fn new_job_id() -> String {
+    format!(
+        "job_{:x}{:08x}",
+        now_millis(),
+        (random_u64() & 0xffff_ffff) as u32
+    )
+}
+
+fn random_u64() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hash, Hasher};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let mut hasher = RandomState::new().build_hasher();
+    nanos.hash(&mut hasher);
+    std::process::id().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn random_seed() -> u64 {
+    random_u64() % 2_147_483_647
+}
+
+fn new_job(params: &H3Params, id: String) -> H3Job {
+    let state = if params.demo { "running" } else { "queued" };
+    H3Job {
+        id,
+        prompt_id: None,
+        state: state.to_string(),
+        progress: 0,
+        stage: if params.demo {
+            "プロンプトを符号化".to_string()
+        } else {
+            "キュー投入".to_string()
+        },
+        elapsed_secs: 0,
+        eta_secs: params.demo.then_some(DEMO_SECONDS as u64),
+        error: None,
+        demo: params.demo,
+        positive: params.positive.clone(),
+        negative: params.negative.clone(),
+        width: params.width,
+        height: params.height,
+        frames: params.frames,
+        steps: params.steps,
+        seed: params.seed,
+        results: Vec::new(),
+        created_at: now_millis(),
+        finished_at: None,
+    }
+}
+
+fn with_job(app: &AppHandle, job_id: &str, update: impl FnOnce(&mut H3Job)) -> Option<H3Job> {
+    let state = app.state::<H3State>();
+    let mut inner = state.inner.lock().ok()?;
+    let job = inner.job.as_mut()?;
+    if job.id != job_id {
+        return None;
+    }
+    update(job);
+    Some(job.clone())
+}
+
+fn emit_job(app: &AppHandle, event: &str, job: &H3Job) {
+    let _ = app.emit(event, job);
+}
+
+fn finish_with(app: &AppHandle, job_id: &str, update: impl FnOnce(&mut H3Job), stage_event: bool) {
+    if let Some(job) = with_job(app, job_id, |job| {
+        update(job);
+        job.finished_at = Some(now_millis());
+    }) {
+        emit_job(app, PROGRESS_EVENT, &job);
+        if stage_event {
+            emit_job(app, DONE_EVENT, &job);
+        }
+    }
+    let state = app.state::<H3State>();
+    if let Ok(mut inner) = state.inner.lock() {
+        inner.cancel = None;
+    };
+}
+
+fn fail(app: &AppHandle, job_id: &str, message: String) {
+    finish_with(
+        app,
+        job_id,
+        |job| {
+            job.state = "error".to_string();
+            job.stage = "エラー".to_string();
+            job.eta_secs = Some(0);
+            job.error = Some(message);
+        },
+        true,
+    );
+}
+
+fn run_demo(app: &AppHandle, job_id: &str, cancel: &AtomicBool) {
+    let started = Instant::now();
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            finish_with(
+                app,
+                job_id,
+                |job| {
+                    job.state = "cancelled".to_string();
+                    job.stage = "キャンセル".to_string();
+                    job.eta_secs = Some(0);
+                },
+                true,
+            );
+            return;
+        }
+
+        let elapsed = started.elapsed().as_secs_f64();
+        let step = demo_step(elapsed);
+        let done = step.percent >= 100;
+        if let Some(job) = with_job(app, job_id, |job| {
+            job.state = (if done { "done" } else { "running" }).to_string();
+            job.progress = step.percent;
+            job.stage = step.stage.to_string();
+            job.elapsed_secs = elapsed as u64;
+            job.eta_secs = Some(step.eta_secs);
+            if done {
+                job.finished_at = Some(now_millis());
+            }
+        }) {
+            emit_job(app, PROGRESS_EVENT, &job);
+            if done {
+                emit_job(app, DONE_EVENT, &job);
+                let state = app.state::<H3State>();
+                if let Ok(mut inner) = state.inner.lock() {
+                    inner.cancel = None;
+                }
+                return;
+            }
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn run_real(
+    app: &AppHandle,
+    config: &AppConfig,
+    job_id: &str,
+    template: &Value,
+    cancel: &AtomicBool,
+) {
+    let started = Instant::now();
+    let prompt_id = match comfy::queue(config, &template.to_string()) {
+        Ok(result) => result.prompt_id,
+        Err(message) => {
+            fail(app, job_id, message);
+            return;
+        }
+    };
+    // 投入待ちの間に中止されたら、キューへ入った直後に消す。
+    if cancel.load(Ordering::SeqCst) {
+        cancel_remote(config, &prompt_id);
+        finish_with(
+            app,
+            job_id,
+            |job| {
+                job.prompt_id = Some(prompt_id.clone());
+                job.state = "cancelled".to_string();
+                job.stage = "キャンセル".to_string();
+                job.eta_secs = Some(0);
+            },
+            true,
+        );
+        return;
+    }
+    if let Some(job) = with_job(app, job_id, |job| {
+        job.prompt_id = Some(prompt_id.clone());
+        job.state = "running".to_string();
+        job.progress = 4;
+        job.stage = "サンプリング".to_string();
+        job.elapsed_secs = 0;
+        job.eta_secs = None;
+    }) {
+        emit_job(app, PROGRESS_EVENT, &job);
+    } else {
+        return;
+    }
+
+    let mut missing_since: Option<Instant> = None;
+
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            cancel_remote(config, &prompt_id);
+            finish_with(
+                app,
+                job_id,
+                |job| {
+                    job.state = "cancelled".to_string();
+                    job.stage = "キャンセル".to_string();
+                    job.eta_secs = Some(0);
+                },
+                true,
+            );
+            return;
+        }
+
+        let elapsed = started.elapsed();
+        if elapsed > JOB_TIMEOUT {
+            fail(
+                app,
+                job_id,
+                "ComfyUI の生成が 20 分を超えました。キューが詰まっていないか確認してください"
+                    .to_string(),
+            );
+            return;
+        }
+
+        match poll_once(config, &prompt_id) {
+            Ok(Poll::Done(files)) => {
+                if let Some(job) = with_job(app, job_id, |job| {
+                    job.progress = 96;
+                    job.stage = "結果を取得中".to_string();
+                    job.elapsed_secs = elapsed.as_secs();
+                }) {
+                    emit_job(app, PROGRESS_EVENT, &job);
+                }
+                match download_results(config, job_id, &files) {
+                    Ok(results) => {
+                        let count = results.len();
+                        finish_with(
+                            app,
+                            job_id,
+                            |job| {
+                                job.state = "done".to_string();
+                                job.progress = 100;
+                                job.stage = format!("完了（{count} テイク）");
+                                job.eta_secs = Some(0);
+                                job.elapsed_secs = elapsed.as_secs();
+                                job.results = results;
+                            },
+                            true,
+                        );
+                    }
+                    Err(message) => fail(app, job_id, message),
+                }
+                return;
+            }
+            Ok(Poll::Running) => {
+                missing_since = None;
+                let progress = (8.0 + elapsed.as_secs_f64() * 0.6).min(94.0) as u8;
+                if let Some(job) = with_job(app, job_id, |job| {
+                    job.progress = progress;
+                    job.stage = "サンプリング".to_string();
+                    job.elapsed_secs = elapsed.as_secs();
+                }) {
+                    emit_job(app, PROGRESS_EVENT, &job);
+                }
+            }
+            Ok(Poll::Pending { ahead }) => {
+                missing_since = None;
+                let stage = if ahead == 0 {
+                    "待機中".to_string()
+                } else {
+                    format!("待機中（前 {ahead} 件）")
+                };
+                if let Some(job) = with_job(app, job_id, |job| {
+                    job.progress = 4;
+                    job.stage = stage;
+                    job.elapsed_secs = elapsed.as_secs();
+                }) {
+                    emit_job(app, PROGRESS_EVENT, &job);
+                }
+            }
+            Ok(Poll::Missing) => {
+                let since = missing_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_secs(30) {
+                    fail(
+                        app,
+                        job_id,
+                        "ComfyUI のキューからジョブが消えました（ComfyUI が再起動した可能性があります）"
+                            .to_string(),
+                    );
+                    return;
+                }
+                if let Some(job) = with_job(app, job_id, |job| {
+                    job.progress = 4;
+                    job.stage = "結果を待機中".to_string();
+                    job.elapsed_secs = elapsed.as_secs();
+                }) {
+                    emit_job(app, PROGRESS_EVENT, &job);
+                }
+            }
+            Err(message) => {
+                fail(app, job_id, message);
+                return;
+            }
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn spawn_worker(
+    app: AppHandle,
+    config: AppConfig,
+    params: H3Params,
+    template: Option<Value>,
+    job_id: String,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        if params.demo {
+            run_demo(&app, &job_id, &cancel);
+        } else if let Some(template) = template {
+            run_real(&app, &config, &job_id, &template, &cancel);
+        } else {
+            fail(
+                &app,
+                &job_id,
+                "H3 の workflow テンプレートを準備できませんでした".to_string(),
+            );
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Tauri コマンド
+// ---------------------------------------------------------------------------
+
+/// 生成を開始する。REAL の設定不備は同期的に返して UI に出す。
+#[tauri::command]
+pub fn h3_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    h3: State<'_, H3State>,
+    request: H3JobRequest,
+) -> Result<H3Job, String> {
+    let config = config::load(&state.config_path);
+    let params = H3Params::from_request(&config, &request)?;
+    let job_id = new_job_id();
+    let template = if params.demo {
+        None
+    } else {
+        output_root(&config)?;
+        Some(prepare_template(&config, &params, &job_id)?)
+    };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let job = new_job(&params, job_id.clone());
+    {
+        let mut inner = h3
+            .inner
+            .lock()
+            .map_err(|_| "生成ジョブの状態を読めません".to_string())?;
+        if let Some(current) = inner.job.as_ref() {
+            if matches!(current.state.as_str(), "queued" | "running") {
+                return Err(
+                    "生成中です。終わるのを待つか、中止してから開始してください".to_string()
+                );
+            }
+        }
+        inner.job = Some(job.clone());
+        inner.cancel = Some(cancel.clone());
+    }
+
+    emit_job(&app, PROGRESS_EVENT, &job);
+    spawn_worker(app, config, params, template, job_id, cancel);
+    Ok(job)
+}
+
+/// 実行中のジョブを中止する。実際の削除 / interrupt はワーカーが送る。
+#[tauri::command]
+pub fn h3_cancel(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    h3: State<'_, H3State>,
+) -> Result<H3Job, String> {
+    let job = {
+        let mut inner = h3
+            .inner
+            .lock()
+            .map_err(|_| "生成ジョブの状態を読めません".to_string())?;
+        let flag = inner.cancel.clone();
+        let Some(job) = inner.job.as_mut() else {
+            return Err("中止できる生成ジョブがありません".to_string());
+        };
+        if !matches!(job.state.as_str(), "queued" | "running") {
+            return Ok(job.clone());
+        }
+        if let Some(flag) = flag {
+            flag.store(true, Ordering::SeqCst);
+        }
+        job.state = "cancelled".to_string();
+        job.stage = "キャンセル".to_string();
+        job.eta_secs = Some(0);
+        job.clone()
+    };
+    emit_job(&app, PROGRESS_EVENT, &job);
+    Ok(job)
+}
+
+/// 直近のジョブ（なければ `None`）。UI の再接続用。
+#[tauri::command]
+pub fn h3_status(h3: State<'_, H3State>) -> Option<H3Job> {
+    h3.inner.lock().ok()?.job.clone()
+}
+
+/// 保存済みのテイク一覧（新しい順）。
+#[tauri::command]
+pub fn h3_results(state: State<'_, AppState>) -> Vec<H3Result> {
+    let config = config::load(&state.config_path);
+    list_results(&config)
+}
+
+// ---------------------------------------------------------------------------
+// plmedia:// （結果の Range 配信）
+// ---------------------------------------------------------------------------
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                let high = *bytes.get(index + 1)?;
+                let low = *bytes.get(index + 2)?;
+                let hex = |byte: u8| -> Option<u8> {
+                    match byte {
+                        b'0'..=b'9' => Some(byte - b'0'),
+                        b'a'..=b'f' => Some(byte - b'a' + 10),
+                        b'A'..=b'F' => Some(byte - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                out.push((hex(high)? << 4) | hex(low)?);
+                index += 3;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn safe_rel_path(token: &str) -> Option<PathBuf> {
+    let mut decoded = percent_decode(token.trim_start_matches('/'))?;
+    // `convertFileSrc` はパスを丸ごとエンコードするので、`%2F` が残ることがある。
+    for _ in 0..2 {
+        if decoded.contains("%2F") || decoded.contains("%2f") || decoded.contains("%5C") {
+            decoded = percent_decode(&decoded)?;
+        } else {
+            break;
+        }
+    }
+    let normalized = decoded.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains('\0') {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for segment in normalized.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." || segment.contains(':') {
+            return None;
+        }
+        path.push(segment);
+    }
+    (!path.as_os_str().is_empty()).then_some(path)
+}
+
+fn output_contains(root: &Path, candidate: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let Ok(candidate) = candidate.canonicalize() else {
+        return false;
+    };
+    let root_text = root.to_string_lossy().to_ascii_lowercase();
+    let candidate_text = candidate.to_string_lossy().to_ascii_lowercase();
+    candidate_text == root_text
+        || candidate_text.starts_with(&format!("{root_text}\\"))
+        || candidate_text.starts_with(&format!("{root_text}/"))
+}
+
+/// `plmedia://<relative path>` を設定の出力フォルダ内に限定して配信する。
+pub fn respond_media(config_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let config = config::load(config_path);
+    let root_text = config.comfy_output_dir.trim();
+    if root_text.is_empty() {
+        return crate::media::respond_error(
+            request,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "生成結果の保存先が未設定です",
+        );
+    }
+    let root = PathBuf::from(root_text);
+    let Some(relative) = safe_rel_path(request.uri().path()) else {
+        return crate::media::respond_error(
+            request,
+            StatusCode::BAD_REQUEST,
+            "結果のパスが不正です",
+        );
+    };
+    let candidate = root.join(relative);
+    if !candidate.is_file() {
+        return crate::media::respond_error(
+            request,
+            StatusCode::NOT_FOUND,
+            "結果ファイルが見つかりません",
+        );
+    }
+    if !output_contains(&root, &candidate) {
+        return crate::media::respond_error(
+            request,
+            StatusCode::FORBIDDEN,
+            "出力フォルダの外は配信できません",
+        );
+    }
+    crate::media::respond_path(request, &candidate)
+}
+
+// ---------------------------------------------------------------------------
+// テスト
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params() -> H3Params {
+        H3Params {
+            positive: "a woman walks".to_string(),
+            negative: "blurry".to_string(),
+            width: 576,
+            height: 864,
+            frames: 124,
+            steps: 4,
+            seed: 42,
+            demo: false,
+        }
+    }
+
+    fn template() -> Value {
+        json!({
+            "5": {
+                "class_type": "MiniMaxH3ReferenceToVideo",
+                "inputs": { "prompt": "old", "width": 1, "height": 1, "length": 1 }
+            },
+            "6": { "class_type": "HyperFlowSigmas", "inputs": { "steps": 6 } },
+            "8": { "class_type": "RandomNoise", "inputs": { "noise_seed": 1 } },
+            "14": { "class_type": "SaveVideo", "inputs": { "filename_prefix": "x" } },
+            "20": { "class_type": "LoadImage", "inputs": { "image": "a.png" } },
+            "21": { "class_type": "LoadImage", "inputs": { "image": "b.png" } }
+        })
+    }
+
+    #[test]
+    fn negative_is_appended_as_avoid() {
+        assert_eq!(prompt_with_negative("a", "b"), "a\nAvoid: b");
+        assert_eq!(prompt_with_negative(" a ", "  "), "a");
+        assert_eq!(prompt_with_negative("a", "  b\nc "), "a\nAvoid: b\nc");
+    }
+
+    #[test]
+    fn template_gets_prompt_size_seed_and_prefix() {
+        let mut value = template();
+        apply_template(&mut value, &params(), "job_1").unwrap();
+        assert_eq!(
+            value["5"]["inputs"]["prompt"],
+            json!("a woman walks\nAvoid: blurry")
+        );
+        assert_eq!(value["5"]["inputs"]["width"], json!(576));
+        assert_eq!(value["5"]["inputs"]["height"], json!(864));
+        assert_eq!(value["5"]["inputs"]["length"], json!(124));
+        assert_eq!(value["6"]["inputs"]["steps"], json!(4));
+        assert_eq!(value["8"]["inputs"]["noise_seed"], json!(42));
+        assert_eq!(
+            value["14"]["inputs"]["filename_prefix"],
+            json!("prompt-lab/job_1")
+        );
+    }
+
+    #[test]
+    fn refs_are_assigned_in_load_image_order() {
+        let mut value = template();
+        apply_refs(&mut value, "one.png", "two.png").unwrap();
+        assert_eq!(value["20"]["inputs"]["image"], json!("one.png"));
+        assert_eq!(value["21"]["inputs"]["image"], json!("two.png"));
+        // 空ならテンプレートの値を触らない
+        let mut value = template();
+        apply_refs(&mut value, "", "").unwrap();
+        assert_eq!(value["20"]["inputs"]["image"], json!("a.png"));
+    }
+
+    #[test]
+    fn template_requires_the_h3_node_and_save_node() {
+        let mut value = template();
+        value.as_object_mut().unwrap().remove("5");
+        let error = apply_template(&mut value, &params(), "job_1").unwrap_err();
+        assert!(error.contains("MiniMaxH3ReferenceToVideo"), "{error}");
+
+        let mut value = template();
+        value.as_object_mut().unwrap().remove("14");
+        let error = apply_template(&mut value, &params(), "job_1").unwrap_err();
+        assert!(error.contains("SaveVideo"), "{error}");
+    }
+
+    #[test]
+    fn demo_progress_matches_the_prototype_stages() {
+        assert_eq!(demo_step(0.0).percent, 0);
+        assert_eq!(demo_step(0.0).stage, "プロンプトを符号化");
+        assert_eq!(demo_step(3.0).stage, "参照画像を読み込み");
+        assert_eq!(demo_step(10.0).stage, "サンプリング");
+        assert_eq!(demo_step(23.0).stage, "VAE デコード / 音声");
+        assert_eq!(demo_step(25.0).stage, "仕上げ");
+        let done = demo_step(30.0);
+        assert_eq!(done.percent, 100);
+        assert_eq!(done.stage, "完了（DEMO）");
+        assert_eq!(done.eta_secs, 0);
+    }
+
+    #[test]
+    fn history_reports_outputs_and_errors() {
+        let value = json!({
+            "abc": {
+                "status": { "completed": true, "status_str": "success" },
+                "outputs": {
+                    "14": { "images": [
+                        { "filename": "a.mp4", "subfolder": "prompt-lab", "type": "output" },
+                        { "filename": "a.mp4", "subfolder": "prompt-lab", "type": "output" }
+                    ] }
+                }
+            }
+        });
+        assert_eq!(
+            parse_history("abc", &value),
+            HistoryOutcome::Done(vec![OutputFile {
+                filename: "a.mp4".to_string(),
+                subfolder: "prompt-lab".to_string(),
+                kind: "output".to_string(),
+            }])
+        );
+
+        assert_eq!(parse_history("other", &value), HistoryOutcome::Pending);
+
+        let failed = json!({
+            "abc": {
+                "status": {
+                    "completed": false,
+                    "status_str": "error",
+                    "messages": [["execution_error", { "exception_message": "CUDA out of memory" }]]
+                },
+                "outputs": {}
+            }
+        });
+        let HistoryOutcome::Failed(message) = parse_history("abc", &failed) else {
+            panic!("error になるはず");
+        };
+        assert!(message.contains("CUDA out of memory"), "{message}");
+
+        let empty = json!({
+            "abc": { "status": { "completed": true, "status_str": "success" }, "outputs": {} }
+        });
+        let HistoryOutcome::Failed(message) = parse_history("abc", &empty) else {
+            panic!("出力なしはエラー");
+        };
+        assert!(message.contains("出力ファイル"), "{message}");
+    }
+
+    #[test]
+    fn queue_positions_are_read_from_running_and_pending() {
+        let value = json!({
+            "queue_running": [[0, "run", {}, {}, []]],
+            "queue_pending": [[1, "p1", {}, {}, []], [2, "p2", {}, {}, []]]
+        });
+        assert_eq!(parse_queue("run", &value).status, QueueStatus::Running);
+        assert_eq!(
+            parse_queue("p2", &value),
+            QueuePlace {
+                status: QueueStatus::Pending,
+                ahead: 1
+            }
+        );
+        assert_eq!(parse_queue("missing", &value).status, QueueStatus::Missing);
+    }
+
+    #[test]
+    fn safe_names_and_paths_stay_inside_the_output_folder() {
+        assert_eq!(safe_file_name(r"X:\tmp\a.mp4").unwrap(), "a.mp4");
+        assert_eq!(safe_file_name("a:b?.mp4").unwrap(), "a_b_.mp4");
+        assert!(safe_file_name("..").is_none());
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let inside = root.join("job_1").join("a.mp4");
+        fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        fs::write(&inside, b"x").unwrap();
+        assert!(output_contains(root, &inside));
+        assert!(!output_contains(
+            root,
+            &dir.path().parent().unwrap().join("outside.mp4")
+        ));
+
+        assert_eq!(
+            safe_rel_path("job_1%2Fa.mp4").unwrap(),
+            PathBuf::from("job_1").join("a.mp4")
+        );
+        assert!(safe_rel_path("..%2Foutside.mp4").is_none());
+        assert!(safe_rel_path("C%3A%5CWindows%5Cwin.ini").is_none());
+    }
+
+    #[test]
+    fn list_results_finds_saved_takes_newest_first() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let job = dir.path().join("job_1");
+        fs::create_dir_all(&job).unwrap();
+        fs::write(job.join("take.mp4"), b"video").unwrap();
+        fs::write(job.join("ignore.txt"), b"x").unwrap();
+
+        let config = AppConfig {
+            comfy_output_dir: dir.path().display().to_string(),
+            ..Default::default()
+        };
+        let results = list_results(&config);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].rel_path, "job_1/take.mp4");
+        assert_eq!(results[0].label, "take 1");
+        assert_eq!(results[0].bytes, 5);
+    }
+
+    #[test]
+    fn params_validate_and_fall_back_to_demo_setting() {
+        let config = AppConfig {
+            comfy_demo: true,
+            ..Default::default()
+        };
+        let request = H3JobRequest {
+            positive: "  hello  ".to_string(),
+            negative: " bad ".to_string(),
+            width: None,
+            height: None,
+            frames: None,
+            steps: None,
+            seed: None,
+            demo: None,
+        };
+        let params = H3Params::from_request(&config, &request).unwrap();
+        assert_eq!(params.positive, "hello");
+        assert_eq!(params.negative, "bad");
+        assert!(params.demo);
+        assert!(params.seed > 0);
+
+        let empty = H3JobRequest {
+            positive: "  ".to_string(),
+            ..request.clone()
+        };
+        assert!(H3Params::from_request(&config, &empty)
+            .unwrap_err()
+            .contains("プロンプトが空"));
+
+        let too_wide = H3JobRequest {
+            width: Some(9_999),
+            ..request
+        };
+        assert!(H3Params::from_request(&config, &too_wide)
+            .unwrap_err()
+            .contains("幅"));
+    }
+
+    /// 決まった順に 1 回ずつ応答する最小の HTTP サーバ（モック用）。
+    fn mock_server(
+        responses: Vec<(u16, &'static str, Vec<u8>)>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            for (status, content_type, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                // ヘッダ終端まで読み、本文は Content-Length 分だけ捨てる。
+                let mut header_end = None;
+                while header_end.is_none() {
+                    let read = stream.read(&mut chunk).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    header_end = buffer.windows(4).position(|window| window == b"\r\n\r\n");
+                }
+                let length = String::from_utf8_lossy(&buffer)
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("Content-Length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                let already = buffer.len().saturating_sub(header_end.unwrap_or(0) + 4);
+                let mut remaining = length.saturating_sub(already);
+                while remaining > 0 {
+                    let read = stream.read(&mut chunk).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    remaining = remaining.saturating_sub(read);
+                }
+                let response = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        (base, handle)
+    }
+
+    #[test]
+    fn polls_a_mock_comfyui_and_downloads_the_take() {
+        let history = json!({
+            "p1": {
+                "status": { "completed": true, "status_str": "success" },
+                "outputs": {
+                    "14": { "images": [
+                        { "filename": "take.mp4", "subfolder": "prompt-lab", "type": "output" }
+                    ] }
+                }
+            }
+        })
+        .to_string()
+        .into_bytes();
+        let (base, handle) = mock_server(vec![
+            (200, "application/json", history),
+            (200, "video/mp4", b"fake-mp4".to_vec()),
+        ]);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = AppConfig {
+            comfy_url: base,
+            comfy_output_dir: dir.path().display().to_string(),
+            ..Default::default()
+        };
+
+        let files = match poll_once(&config, "p1").unwrap() {
+            Poll::Done(files) => files,
+            _ => panic!("Done になるはず"),
+        };
+        assert_eq!(files.len(), 1);
+        let results = download_results(&config, "job_1", &files).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            fs::read(dir.path().join("job_1").join("take.mp4")).unwrap(),
+            b"fake-mp4"
+        );
+        assert_eq!(results[0].rel_path, "job_1/take.mp4");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn stopped_comfyui_returns_a_visible_error_instead_of_hanging() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+
+        let config = AppConfig {
+            comfy_url: base,
+            ..Default::default()
+        };
+        let error = poll_once(&config, "p1").unwrap_err();
+        assert!(error.contains("ComfyUI に接続できません"), "{error}");
+    }
+
+    #[test]
+    fn cancel_remote_deletes_the_prompt_and_interrupts_when_running() {
+        let queue = json!({
+            "queue_running": [[0, "p1", {}, {}, []]],
+            "queue_pending": []
+        })
+        .to_string()
+        .into_bytes();
+        let (base, handle) = mock_server(vec![
+            (200, "application/json", queue),
+            (200, "application/json", b"{}".to_vec()),
+            (200, "application/json", b"{}".to_vec()),
+        ]);
+        let config = AppConfig {
+            comfy_url: base,
+            ..Default::default()
+        };
+        cancel_remote(&config, "p1");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_remote_skips_interrupt_when_the_job_is_pending() {
+        let queue = json!({
+            "queue_running": [],
+            "queue_pending": [[1, "p1", {}, {}, []]]
+        })
+        .to_string()
+        .into_bytes();
+        // GET queue + delete の 2 回だけ。interrupt は送らない。
+        let (base, handle) = mock_server(vec![
+            (200, "application/json", queue),
+            (200, "application/json", b"{}".to_vec()),
+        ]);
+        let config = AppConfig {
+            comfy_url: base,
+            ..Default::default()
+        };
+        cancel_remote(&config, "p1");
+        handle.join().unwrap();
+    }
+}

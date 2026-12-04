@@ -20,12 +20,15 @@ import {
   normalizePromptComposition,
   type PromptComposition,
 } from './composition'
+import { H3GenerationPanel } from './H3GenerationPanel'
 import { PromptBookmarksPanel } from './PromptBookmarksPanel'
 import { PromptCompositionView } from './PromptCompositionView'
 import { PromptMediaRow, type PromptMediaItem } from './PromptMediaRow'
 import { useCandidateBoard } from './useCandidateBoard'
+import { TakeList } from './TakeList'
 import { usePromptBookmarks } from './usePromptBookmarks'
 import { usePromptLabThumbnails } from './usePromptLabThumbnails'
+import type { H3Result } from '../api'
 
 export type PromptLabClip = PromptMediaItem
 export type PromptLabTake = PromptMediaItem
@@ -53,7 +56,7 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
 }
 
 /**
- * #115 / #122 / #133: プロンプト工房タブ。
+ * #115 / #122 / #123 / #133: プロンプト工房タブ。
  *
  * H3 のプロンプトを「文単位のチップ」に分けて組み替える画面。
  * 3 ペインの配置は #115 のまま。中央ペインは上から:
@@ -62,6 +65,7 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
  *   #133 から、採用チップのクリック / Enter / ドラッグで候補へ戻せる。
  * - **候補**: #133 の検索・フィルタ・追加・採用。候補行のクリック / Enter /
  *   上の採用エリアへのドラッグで構成へ積む。
+ * - **H3 生成**: #123。構成を `POST /prompt` へ投入し、進捗・中止・結果テイクを表示。
  *
  * ブクマと画像の表示 / 非表示は #122 の実装をそのまま使う。
  */
@@ -87,6 +91,7 @@ export function PromptLabView({
     () => new Set(composition.adopted.map((chip) => normalizeForSearch(chip.text))),
     [composition.adopted],
   )
+  const [jobResults, setJobResults] = useState<H3Result[]>([])
 
   const handleSave = () => {
     const saved = save(composition)
@@ -155,6 +160,8 @@ export function PromptLabView({
     const candidate = candidates.board.candidates.find((row) => row.id === id)
     if (candidate) handleAdoptCandidate(candidate)
   }
+
+  const resultCount = takes.length + jobResults.length
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -291,22 +298,33 @@ export function PromptLabView({
               />
             </div>
           </div>
+          <H3GenerationPanel composition={composition} onResults={setJobResults} />
         </section>
 
         <section className="flex min-h-0 flex-col" aria-label="生成結果">
-          <PaneHeader title="生成結果" count={takes.length} />
-          {takes.length === 0 ? (
+          <PaneHeader title="生成結果" count={resultCount} />
+          {resultCount === 0 ? (
             <PaneEmpty
               icon={<PlaySquare className="size-6" aria-hidden="true" />}
               title="まだ生成していません"
               detail="生成したテイクがここに積まれます。"
             />
           ) : (
-            <ul className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto p-1.5">
-              {takes.map((take) => (
-                <PromptMediaRow key={take.id} item={take} kind="テイク" thumbnails={thumbnails} />
-              ))}
-            </ul>
+            <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
+              {takes.length > 0 && (
+                <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                  {takes.map((take) => (
+                    <PromptMediaRow
+                      key={take.id}
+                      item={take}
+                      kind="テイク"
+                      thumbnails={thumbnails}
+                    />
+                  ))}
+                </ul>
+              )}
+              {jobResults.length > 0 && <TakeList results={jobResults} />}
+            </div>
           )}
         </section>
       </div>

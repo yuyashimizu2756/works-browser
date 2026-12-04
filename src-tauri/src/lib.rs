@@ -4,6 +4,7 @@ pub mod config;
 pub mod delete;
 pub mod dupes;
 pub mod exclude;
+pub mod h3;
 pub mod index;
 pub mod media;
 pub mod media_probe;
@@ -66,7 +67,19 @@ pub fn run() {
                 });
             }
         })
+        // #123: 工房の生成結果（設定の出力フォルダ内だけ）を Range で配信する。
+        .register_asynchronous_uri_scheme_protocol(h3::MEDIA_SCHEME, {
+            let config_path = config::default_config_path();
+            move |_ctx, request, responder| {
+                let config_path = config_path.clone();
+                std::thread::spawn(move || {
+                    responder.respond(h3::respond_media(&config_path, &request));
+                });
+            }
+        })
         .manage(AppState::new(db_path, config::default_config_path()))
+        // #123: H3 の生成ジョブは 1 本だけ。進捗は `h3://progress` / `h3://done`。
+        .manage(h3::H3State::new())
         // #67: 重複・類似の解析は 1 本だけ走らせる（キャンセルは `cancel_dupes`）。
         .manage(dupes::DupesState::default())
         // 起動時に config.json のホットキーを登録する（他アプリと衝突したら既定で再試行）
@@ -178,6 +191,11 @@ pub fn run() {
             comfy::comfy_status,
             comfy::comfy_open,
             comfy::comfy_queue_prompt,
+            // #123: H3 の生成ジョブ（投入・進捗・中止・結果）
+            h3::h3_start,
+            h3::h3_cancel,
+            h3::h3_status,
+            h3::h3_results,
             commands::thumb_queue_size,
             commands::thumb_status,
             commands::retry_thumb,
