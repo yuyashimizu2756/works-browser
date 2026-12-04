@@ -11,22 +11,28 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import { Film, ImageIcon, Pause, Play, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { EyeOff, Film, ImageIcon, Pause, Play, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { useBackLayer } from '../lib/backLayer'
 import { canPan, clampCompareZoom, compareLayout, zoomAfterWheel } from '../lib/compare'
-import { isActivatableTarget, isEditableTarget } from '../lib/shortcuts'
+import { isActivatableTarget, isEditableTarget, matchesShortcut } from '../lib/shortcuts'
+import { THUMBNAIL_SHORTCUT } from '../lib/viewMode'
 import type { CompareItem } from './compareItems'
 import { mediaSrc } from './mediaSrc'
 import { MetaDiffPanel } from './MetaDiffPanel'
 import { thumbSrc } from './thumbSrc'
+import { ThumbnailToggle } from './Toolbar'
 
 type Props = {
   items: CompareItem[]
   onClose: () => void
   /** ベンチ / headless では実メディアが無いのでサムネイルだけを出す。 */
   bench: boolean
+  /** #141: サムネイル表示の実効値（シールド考慮済み）。false なら画像 URL を作らない。 */
+  thumbnailsVisible?: boolean
+  /** #141: 目のアイコン / `Ctrl+Shift+H` から表示を切り替える。 */
+  onToggleThumbnails?: () => void
   /** #22: シールド中は画像・動画を描画しない。 */
   shielded?: boolean
 }
@@ -35,7 +41,14 @@ type Pan = { x: number; y: number }
 type Drag = { pointerId: number; x: number; y: number; originX: number; originY: number }
 type Tab = 'side' | 'diff'
 
-export function CompareView({ items, onClose, bench, shielded = false }: Props) {
+export function CompareView({
+  items,
+  onClose,
+  bench,
+  thumbnailsVisible = false,
+  onToggleThumbnails,
+  shielded = false,
+}: Props) {
   // #74: 比較ビューも「戻る」で閉じる層として登録する（Esc は従来どおり）。
   useBackLayer(!shielded, onClose)
 
@@ -118,6 +131,13 @@ export function CompareView({ items, onClose, bench, shielded = false }: Props) 
     if (shielded) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (isEditableTarget(event.target)) return
+      // #141: 比較中でも `Ctrl+Shift+H` でサムネイル表示を切り替えられる。
+      if (matchesShortcut('thumbnails', event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        onToggleThumbnails?.()
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -141,7 +161,7 @@ export function CompareView({ items, onClose, bench, shielded = false }: Props) 
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [onClose, resetZoom, shielded, tab, toggleActiveVideo])
+  }, [onClose, onToggleThumbnails, resetZoom, shielded, tab, toggleActiveVideo])
 
   if (shielded) return null
 
@@ -236,6 +256,16 @@ export function CompareView({ items, onClose, bench, shielded = false }: Props) 
           )}
         </div>
 
+        {/* #141: 比較中も画像の表示 / 非表示を切り替えられる。 */}
+        <ThumbnailToggle
+          variant="compact"
+          visible={thumbnailsVisible}
+          onToggle={() => onToggleThumbnails?.()}
+          className="text-white hover:bg-white/10 hover:text-white"
+          dataAttr={{ 'data-compare-thumb-toggle': true }}
+          titleText={`サムネイルの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
+        />
+
         <span className="ml-auto flex flex-none items-center gap-1.5 text-xs text-white/65 tabular-nums">
           <span className="mr-1" data-compare-zoom-label>
             ズーム {Math.round(zoom * 100)}%
@@ -312,8 +342,9 @@ export function CompareView({ items, onClose, bench, shielded = false }: Props) 
       >
         {visible.map((item, index) => {
           const placement = layout.cells[index]
-          const direct = mediaSrc(item.fileId)
-          const thumb = thumbSrc(item.thumbPath)
+          // #141: 非表示中は `convertFileSrc` / サムネ URL を作らない。
+          const direct = thumbnailsVisible ? mediaSrc(item.fileId) : null
+          const thumb = thumbnailsVisible ? thumbSrc(item.thumbPath) : null
           const isVideo = item.kind === 'video'
           const isPlaying = playing.has(item.key)
           const isFailed = failed.has(item.key)
@@ -336,7 +367,18 @@ export function CompareView({ items, onClose, bench, shielded = false }: Props) 
                 className="absolute inset-0 flex items-center justify-center"
                 style={{ transform, transition: 'transform 90ms ease-out' }}
               >
-                {isVideo ? (
+                {!thumbnailsVisible ? (
+                  <div
+                    data-compare-placeholder
+                    className="flex max-h-full max-w-full flex-col items-center gap-2 px-4 text-center text-sm text-white/55"
+                  >
+                    <EyeOff className="size-10" aria-hidden="true" />
+                    <span>サムネイルは非表示</span>
+                    <span className="text-xs text-white/40">
+                      目のアイコン / {THUMBNAIL_SHORTCUT}
+                    </span>
+                  </div>
+                ) : isVideo ? (
                   direct && !isFailed ? (
                     <video
                       ref={(node) => {
@@ -453,6 +495,10 @@ export function CompareView({ items, onClose, bench, shielded = false }: Props) 
           </span>
           <span>
             <kbd className="rounded border border-white/25 px-1 font-sans">Space</kbd> 動画
+          </span>
+          <span>
+            <kbd className="rounded border border-white/25 px-1 font-sans">{THUMBNAIL_SHORTCUT}</kbd>{' '}
+            サムネ
           </span>
           <span>
             <kbd className="rounded border border-white/25 px-1 font-sans">Esc</kbd> 閉じる
