@@ -10,6 +10,7 @@ pub mod media_probe;
 pub mod meta;
 mod move_work;
 pub mod playback_log;
+pub mod promptlab;
 pub mod roots;
 pub mod settings;
 pub mod shield;
