@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   Film,
+  FlaskConical,
   FolderPlus,
   HardDrive,
   Info,
@@ -39,6 +40,8 @@ import type {
   MetaIndexSummary,
   MetaProgress,
   MetaReport,
+  PromptRootSummary,
+  PromptScanSummary,
   SettingsPatch,
 } from '../api'
 import { describeError, formatBytes, formatCount, formatDate } from '../lib/format'
@@ -56,12 +59,14 @@ import {
   DEFAULT_CACHE_LIMIT_MB,
   DEFAULT_EXCLUDE_PATTERNS,
   excludePatternsToText,
+  mergePromptRoots,
   normalizeCacheLimitMb,
   normalizeQuality,
   openSettingsFromUrl,
   parseExcludePatterns,
   QUALITY_MAX,
   QUALITY_MIN,
+  removePromptRoot,
 } from './model'
 import { setRememberVolume as persistRememberVolume } from './playback'
 
@@ -87,6 +92,7 @@ const FALLBACK_SETTINGS: AppSettings = {
     comfy_url: 'http://127.0.0.1:8188',
     comfy_workflows_dir: '',
     last_favorite_folder: null,
+    prompt_roots: [],
   },
   config_path: '%APPDATA%\\works-browser\\config.json',
   roots: [],
@@ -167,6 +173,10 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [rememberVolume, setRememberVolume] = useState(false)
   // #46: 中間ファイル（`segments/` の素材）も表示するか（既定 OFF）
   const [showIntermediate, setShowIntermediate] = useState(false)
+  // #116: プロンプト工房のライブラリ（索引 DB の roots とは独立）
+  const [promptRoots, setPromptRoots] = useState<string[]>([])
+  const [promptScan, setPromptScan] = useState<PromptScanSummary | null>(null)
+  const [promptScanning, setPromptScanning] = useState(false)
   // #73: ComfyUI 連携
   const [comfyUrl, setComfyUrl] = useState('http://127.0.0.1:8188')
   const [comfyWorkflowsDir, setComfyWorkflowsDir] = useState('')
@@ -207,9 +217,38 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setShowIntermediate(next.config.show_intermediate_files)
     setComfyUrl(next.config.comfy_url)
     setComfyWorkflowsDir(next.config.comfy_workflows_dir)
+    setPromptRoots(next.config.prompt_roots ?? [])
     // 保存済みの音量設定を次回の再生に効かせる
     persistRememberVolume(next.config.remember_volume)
   }, [])
+
+  /**
+   * #116: プロンプトルートを走査して件数を更新する。
+   *
+   * Rust は `config.json` の `prompt_roots` を読むので、設定を保存した後に呼ぶ。
+   * 走査はワーカースレッドなので、ここで UI が固まることはない。
+   */
+  const refreshPromptScan = useCallback(
+    async (roots: readonly string[]): Promise<PromptScanSummary | null> => {
+      if (roots.length === 0) {
+        setPromptScan(null)
+        return null
+      }
+      setPromptScanning(true)
+      try {
+        const summary = await api.scanPromptRoots()
+        setPromptScan(summary)
+        return summary
+      } catch (cause) {
+        setPromptScan(null)
+        if (isTauri()) setError(describeError(cause))
+        return null
+      } finally {
+        setPromptScanning(false)
+      }
+    },
+    [],
+  )
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -223,6 +262,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         .metaReport()
         .then(setMetaReport)
         .catch(() => undefined)
+      // #116: 開いた時点の件数を出す（ルート未設定なら走査しない）
+      void refreshPromptScan(next.config.prompt_roots ?? [])
     } catch (cause) {
       // Tauri 未接続（headless / ブラウザ単体）でも画面は表示する。
       // 接続できないこと自体は上の案内文で伝えるので、生のエラーは出さない。
@@ -231,7 +272,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     } finally {
       setLoading(false)
     }
-  }, [applySettings])
+  }, [applySettings, refreshPromptScan])
 
   useEffect(() => {
     if (!open) return
@@ -418,6 +459,85 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   )
 
   // -------------------------------------------------------------------------
+  // プロンプト工房（#116・索引 DB とは独立）
+  // -------------------------------------------------------------------------
+
+  const savePromptRoots = useCallback(
+    async (nextRoots: string[], message: string) => {
+      const next = await api.updateSettings({ prompt_roots: nextRoots })
+      setSettings(next)
+      setPromptRoots(next.config.prompt_roots ?? [])
+      setNotice(message)
+      const summary = await refreshPromptScan(next.config.prompt_roots ?? [])
+      if (summary) {
+        setNotice(
+          `${message}（項目 ${formatCount(summary.totals.items)} 件 / クリップ ${formatCount(
+            summary.totals.clips,
+          )} 本）`,
+        )
+      }
+    },
+    [refreshPromptScan],
+  )
+
+  const addPromptRoots = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    setBusy('フォルダを選択しています…')
+    try {
+      const paths = await pickFolders()
+      if (paths.length === 0) return
+      const merged = mergePromptRoots(promptRoots, paths)
+      if (merged.length === promptRoots.length) {
+        setNotice('選択したフォルダは既に追加されています')
+        return
+      }
+      setBusy('プロンプトルートを保存しています…')
+      await savePromptRoots(merged, 'プロンプトルートを追加しました')
+    } catch (cause) {
+      setError(describeError(cause))
+    } finally {
+      setBusy(null)
+    }
+  }, [promptRoots, savePromptRoots])
+
+  const removePromptRootEntry = useCallback(
+    async (path: string) => {
+      setError(null)
+      setNotice(null)
+      setBusy('プロンプトルートを更新しています…')
+      try {
+        await savePromptRoots(
+          removePromptRoot(promptRoots, path),
+          'プロンプトルートを削除しました',
+        )
+      } catch (cause) {
+        setError(describeError(cause))
+      } finally {
+        setBusy(null)
+      }
+    },
+    [promptRoots, savePromptRoots],
+  )
+
+  const rescanPromptRoots = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      const summary = await refreshPromptScan(promptRoots)
+      if (summary) {
+        setNotice(
+          `プロンプトを走査しました（項目 ${formatCount(summary.totals.items)} 件 / クリップ ${formatCount(
+            summary.totals.clips,
+          )} 本）`,
+        )
+      }
+    } catch (cause) {
+      setError(describeError(cause))
+    }
+  }, [promptRoots, refreshPromptScan])
+
+  // -------------------------------------------------------------------------
   // ffmpeg・キャッシュ
   // -------------------------------------------------------------------------
 
@@ -494,6 +614,15 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   }, [confirmClearCache])
 
   const usagePercent = cacheUsagePercent(settings.cache.bytes, settings.cache.limit_bytes)
+
+  // #116: ルートのパス → 走査結果（欠損表示に使う）
+  const promptScanByPath = useMemo(() => {
+    const map = new Map<string, PromptRootSummary>()
+    for (const root of promptScan?.roots ?? []) {
+      map.set(root.path.toLowerCase(), root)
+    }
+    return map
+  }, [promptScan])
 
   // -------------------------------------------------------------------------
   // 生成情報の索引（#60）
@@ -730,6 +859,121 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   </li>
                 ))}
               </ul>
+            )}
+          </section>
+
+          <Separator />
+
+          {/* プロンプト工房（#116: 索引 DB の roots とは独立） */}
+          <section className="flex flex-col gap-2.5" aria-label="プロンプトルート">
+            <SectionTitle icon={<FlaskConical className="size-3.5" />} title="プロンプト工房" />
+            <p className="m-0 text-xs text-muted-foreground">
+              H3 のバッチフォルダ（<code>prompts/&lt;id&gt;.txt</code> +{' '}
+              <code>clips/&lt;id&gt;_*.mp4</code> + <code>index.json</code>
+              ）を読みます。ライブラリの索引（上の走査ルート）とは別で、作品・ファイルの一覧は増えません。
+            </p>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="sm" onClick={() => void addPromptRoots()} disabled={busy !== null}>
+                <FolderPlus data-icon="inline-start" />
+                フォルダを選んで追加
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void rescanPromptRoots()}
+                disabled={busy !== null || promptScanning || promptRoots.length === 0}
+              >
+                <RefreshCw
+                  data-icon="inline-start"
+                  className={promptScanning ? 'animate-spin' : undefined}
+                />
+                再走査
+              </Button>
+            </div>
+
+            {promptRoots.length === 0 ? (
+              <p className="m-0 rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                プロンプトルートは未設定です。
+              </p>
+            ) : (
+              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                {promptRoots.map((path) => {
+                  const result = promptScanByPath.get(path.toLowerCase())
+                  return (
+                    <li
+                      key={path}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-2.5 py-2"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <code className="text-xs break-all text-foreground">{path}</code>
+                        {result ? (
+                          result.exists ? (
+                            <p className="m-0 text-xs text-muted-foreground">
+                              バッチ {formatCount(result.counts.batches)} / 項目{' '}
+                              {formatCount(result.counts.items)} / プロンプト{' '}
+                              {formatCount(result.counts.prompts)} / クリップ{' '}
+                              {formatCount(result.counts.clips)}
+                            </p>
+                          ) : (
+                            <p className="m-0 text-xs text-warning">
+                              {result.error ?? 'フォルダが見つかりません'}
+                            </p>
+                          )
+                        ) : (
+                          <p className="m-0 text-xs text-muted-foreground">
+                            {promptScanning ? '走査しています…' : 'まだ走査していません'}
+                          </p>
+                        )}
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => void removePromptRootEntry(path)}
+                        title="プロンプトルートから削除"
+                        disabled={busy !== null}
+                      >
+                        <Trash2 data-icon="inline-start" />
+                        削除
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+
+            {promptScan && (
+              <div className="rounded-lg border border-border bg-muted/25 px-2.5 py-2 text-xs">
+                <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                  <span>
+                    バッチ <strong>{formatCount(promptScan.totals.batches)}</strong>
+                  </span>
+                  <span>
+                    項目 <strong>{formatCount(promptScan.totals.items)}</strong>
+                  </span>
+                  <span>
+                    プロンプト <strong>{formatCount(promptScan.totals.prompts)}</strong>
+                  </span>
+                  <span>
+                    クリップ <strong>{formatCount(promptScan.totals.clips)}</strong>
+                  </span>
+                  <span>
+                    ref <strong>{formatCount(promptScan.totals.with_ref)}</strong>
+                  </span>
+                  <span>
+                    face_sim <strong>{formatCount(promptScan.totals.with_face_sim)}</strong>
+                  </span>
+                </p>
+                <p className="m-0 mt-1 text-muted-foreground">
+                  欠損: プロンプト {formatCount(promptScan.totals.missing_prompts)} / クリップ{' '}
+                  {formatCount(promptScan.totals.missing_clips)} / 空プロンプト{' '}
+                  {formatCount(promptScan.totals.empty_prompts)} / 欠損ルート{' '}
+                  {formatCount(promptScan.missing_roots)}（{formatCount(promptScan.duration_ms)} ms）
+                </p>
+                {promptScan.errors.length > 0 && (
+                  <p className="m-0 mt-1 break-all text-warning">{promptScan.errors[0]}</p>
+                )}
+              </div>
             )}
           </section>
 

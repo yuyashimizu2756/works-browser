@@ -555,6 +555,65 @@ export type AppConfig = {
   comfy_workflows_dir: string
   /** #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。null は未分類。 */
   last_favorite_folder: number | null
+  /** #116: プロンプト工房のライブラリとして走査するフォルダ（索引の roots とは独立）。 */
+  prompt_roots: string[]
+}
+
+/** #116: プロンプト工房の走査件数（Rust 側 `prompt_lab::PromptCounts`）。 */
+export type PromptCounts = {
+  /** 見つかったバッチフォルダ数。 */
+  batches: number
+  /** id の数（prompt / clip / index.json の和集合）。 */
+  items: number
+  /** 読めたプロンプトファイル数（空ファイルも含む）。 */
+  prompts: number
+  /** 一致したクリップファイル数。 */
+  clips: number
+  /** `index.json` に `ref` がある件数。 */
+  with_ref: number
+  /** `index.json` に `face_sim` がある件数。 */
+  with_face_sim: number
+  /** プロンプトが無い件数。 */
+  missing_prompts: number
+  /** クリップが無い件数。 */
+  missing_clips: number
+  /** プロンプトはあるが空の件数。 */
+  empty_prompts: number
+}
+
+/** #116: プロンプトルート 1 件分の走査結果。 */
+export type PromptRootSummary = {
+  path: string
+  exists: boolean
+  error: string | null
+  counts: PromptCounts
+}
+
+/** #116: 走査で見つかった 1 件（バッチ内の id）。 */
+export type PromptItem = {
+  id: string
+  root: string
+  batch: string
+  batch_path: string
+  /** プロンプト本文。ファイル欠損は null、空ファイルは ''。 */
+  prompt: string | null
+  prompt_path: string | null
+  clip_path: string | null
+  clips: string[]
+  /** `index.json` の `ref`。 */
+  reference: string | null
+  /** `index.json` の `face_sim`。 */
+  face_sim: number | null
+}
+
+/** #116: `scan_prompt_roots` の戻り値。 */
+export type PromptScanSummary = {
+  roots: PromptRootSummary[]
+  totals: PromptCounts
+  missing_roots: number
+  duration_ms: number
+  errors: string[]
+  entries: PromptItem[]
 }
 
 /** サムネイルキャッシュの使用量（#8）。 */
@@ -604,6 +663,8 @@ export type SettingsPatch = {
   comfy_workflows_dir?: string
   /** #46: 中間ファイル（`segments/`）も一覧に出すか。 */
   show_intermediate_files?: boolean
+  /** #116: プロンプト工房のライブラリとして走査するフォルダ。 */
+  prompt_roots?: string[]
 }
 
 /** `clear_thumb_cache` の結果（#8）。 */
@@ -830,6 +891,8 @@ export const api = {
   getSettings: () => invoke<AppSettings>('get_settings'),
   /** #8: 設定の差分を保存して更新後の内容を受け取る。 */
   updateSettings: (patch: SettingsPatch) => invoke<AppSettings>('update_settings', { patch }),
+  /** #116: プロンプト工房のライブラリ（`prompt_roots`）を走査して件数を返す。 */
+  scanPromptRoots: () => invoke<PromptScanSummary>('scan_prompt_roots'),
   /** #8: サムネイルキャッシュを削除する（DB の参照も外す）。 */
   clearThumbCache: () => invoke<ClearThumbCacheResult>('clear_thumb_cache'),
   /** #8: ffmpeg を確認する。`path` 省略で自動検出。 */

@@ -123,6 +123,8 @@ pub fn run() {
             commands::search_files,
             commands::load_config,
             commands::save_config,
+            // #116: プロンプト工房のライブラリ走査（config.json の prompt_roots）
+            commands::scan_prompt_roots,
             commands::get_settings,
             commands::update_settings,
             commands::clear_thumb_cache,

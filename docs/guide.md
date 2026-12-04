@@ -301,6 +301,7 @@
 | `thumb_quality` | `75` | WebP 品質 |
 | `thumb_cache_limit_mb` | `512` | キャッシュ上限（0 = 無制限）|
 | `comfy_url` | `http://127.0.0.1:8188` | ComfyUI の接続先 |
+| `prompt_roots` | `[]` | プロンプト工房が読む H3 のバッチフォルダ（索引のルートとは独立）|
 
 ## 12. データの場所
 
