@@ -1,20 +1,10 @@
 /**
- * #120: プロンプト工房のロール（プロトタイプの ID / CAM / STYLE / LIGHT / SAY / AUD / ACT）。
+ * #120: プロンプト工房のロール表示（プロトタイプの ID / CAM / STYLE / LIGHT / SAY / AUD / ACT）。
  *
- * Rust 側（#117）は serde の `rename_all = "lowercase"` でこの名前を返す。
- * 色はプロトタイプの `public/styles.css` と同じ値。
+ * ロールの語彙・検証は #117 / #122 の `composition.ts` を正とし、ここでは
+ * 画面表示に使う短い名前と色だけを持つ。色はプロトタイプの styles.css と同じ。
  */
-export const PROMPT_ROLES = [
-  'identity',
-  'camera',
-  'style',
-  'light',
-  'dialogue',
-  'audio',
-  'action',
-] as const
-
-export type PromptRole = (typeof PROMPT_ROLES)[number]
+import type { PromptRole } from './composition'
 
 export const ROLE_LABELS: Record<PromptRole, string> = {
   identity: 'ID',
@@ -34,10 +24,6 @@ export const ROLE_COLORS: Record<PromptRole, string> = {
   dialogue: 'var(--role-dialogue)',
   audio: 'var(--role-audio)',
   action: 'var(--role-action)',
-}
-
-export function isPromptRole(value: unknown): value is PromptRole {
-  return typeof value === 'string' && (PROMPT_ROLES as readonly string[]).includes(value)
 }
 
 /** 表示用の短いロール名。未知の値は ACT に倒す（プロトタイプと同じ）。 */

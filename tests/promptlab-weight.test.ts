@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_WEIGHT,
-  MIN_WEIGHT,
   buildPositivePrompt,
-  clampWeight,
-  coerceWeight,
   escapePromptText,
   wrapWeight,
 } from '../src/promptlab/weight'
+import {
+  MAX_PROMPT_WEIGHT,
+  MIN_PROMPT_WEIGHT,
+  normalizePromptWeight,
+} from '../src/promptlab/composition'
 
 /**
  * #120: 変換結果はプロトタイプ `prototype/public/app.js` の `wrapWeight` /
@@ -24,10 +25,10 @@ describe('#120 weight 変換（プロトタイプ同一）', () => {
     expect(wrapWeight({ text: 'Soft daylight.', weight: 1.25 })).toBe(
       '(Soft daylight.:1.25)',
     )
-    expect(wrapWeight({ text: 'Soft daylight.', weight: MIN_WEIGHT })).toBe(
+    expect(wrapWeight({ text: 'Soft daylight.', weight: MIN_PROMPT_WEIGHT })).toBe(
       '(Soft daylight.:0.50)',
     )
-    expect(wrapWeight({ text: 'Soft daylight.', weight: MAX_WEIGHT })).toBe(
+    expect(wrapWeight({ text: 'Soft daylight.', weight: MAX_PROMPT_WEIGHT })).toBe(
       '(Soft daylight.:1.50)',
     )
   })
@@ -48,7 +49,6 @@ describe('#120 weight 変換（プロトタイプ同一）', () => {
   })
 
   it('数値でない weight は 1 として扱う', () => {
-    expect(coerceWeight(Number.NaN)).toBe(1)
     expect(wrapWeight({ text: 'x', weight: Number.NaN })).toBe('x')
   })
 
@@ -63,10 +63,10 @@ describe('#120 weight 変換（プロトタイプ同一）', () => {
     expect(buildPositivePrompt([])).toBe('')
   })
 
-  it('clampWeight は 0.5–1.5 に収める', () => {
-    expect(clampWeight(0.2)).toBe(MIN_WEIGHT)
-    expect(clampWeight(2)).toBe(MAX_WEIGHT)
-    expect(clampWeight(1.25)).toBe(1.25)
-    expect(clampWeight(Number.NaN)).toBe(1)
+  it('0.5–1.5 の範囲は composition 側の正規化に従う', () => {
+    expect(normalizePromptWeight(0.2)).toBe(MIN_PROMPT_WEIGHT)
+    expect(normalizePromptWeight(2)).toBe(MAX_PROMPT_WEIGHT)
+    expect(normalizePromptWeight(1.25)).toBe(1.25)
+    expect(normalizePromptWeight(Number.NaN)).toBe(1)
   })
 })

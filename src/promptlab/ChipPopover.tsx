@@ -12,9 +12,9 @@ import { useEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Bookmark, MoveRight, Trash2, X } from 'lucide-react'
 import { useBackLayer } from '../lib/backLayer'
-import type { PromptChip } from './model'
-import { ROLE_COLORS, roleLabel } from './roles'
-import { MAX_WEIGHT, MIN_WEIGHT, WEIGHT_STEP } from './weight'
+import { MAX_PROMPT_WEIGHT, MIN_PROMPT_WEIGHT, type PromptChip } from './composition'
+import { ROLE_COLORS, roleLabel } from './roleStyle'
+import { WEIGHT_STEP } from './weight'
 
 const PANEL_WIDTH = 348
 const MARGIN = 12
@@ -40,6 +40,8 @@ function panelPosition(anchor: DOMRect | null): { left: number; top: number } {
 
 export type ChipPopoverProps = {
   chip: PromptChip
+  /** 編集用の安定キー（表示 ID にだけ使う）。 */
+  chipId: string
   anchor: DOMRect | null
   zone: 'adopted' | 'candidate'
   onClose: () => void
@@ -51,6 +53,7 @@ export type ChipPopoverProps = {
 
 export function ChipPopover({
   chip,
+  chipId,
   anchor,
   zone,
   onClose,
@@ -100,7 +103,7 @@ export function ChipPopover({
       tabIndex={-1}
       style={{ left: style.left, top: style.top, width: PANEL_WIDTH }}
       className="fixed z-[130] rounded-[var(--radius-panel)] border border-[var(--border-strong)] bg-[var(--raised)] p-3 text-[13px] text-[var(--text-primary)] shadow-[var(--shadow-panel)] outline-none"
-      data-promptlab-popover={chip.id}
+      data-promptlab-popover={chipId}
     >
       <div className="flex items-start justify-between gap-2">
         <p
@@ -127,7 +130,7 @@ export function ChipPopover({
       </p>
 
       <div className="flex items-baseline justify-between gap-2">
-        <label htmlFor={`weight-${chip.id}`} className="text-xs text-[var(--text-secondary)]">
+        <label htmlFor={`weight-${chipId}`} className="text-xs text-[var(--text-secondary)]">
           強弱 (weight)
         </label>
         <b className="font-mono text-xs tabular-nums text-[var(--text-primary)]">
@@ -135,19 +138,19 @@ export function ChipPopover({
         </b>
       </div>
       <input
-        id={`weight-${chip.id}`}
+        id={`weight-${chipId}`}
         type="range"
-        min={MIN_WEIGHT}
-        max={MAX_WEIGHT}
+        min={MIN_PROMPT_WEIGHT}
+        max={MAX_PROMPT_WEIGHT}
         step={WEIGHT_STEP}
         value={chip.weight}
         onChange={(event) => onChangeWeight(Number(event.target.value))}
         className="mt-1.5 w-full accent-[var(--brand)]"
       />
       <div className="mt-1 flex justify-between font-mono text-[10px] text-[var(--text-tertiary)] tabular-nums">
-        <span>{MIN_WEIGHT.toFixed(2)}</span>
+        <span>{MIN_PROMPT_WEIGHT.toFixed(2)}</span>
         <span>1.00</span>
-        <span>{MAX_WEIGHT.toFixed(2)}</span>
+        <span>{MAX_PROMPT_WEIGHT.toFixed(2)}</span>
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
