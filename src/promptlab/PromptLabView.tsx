@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
 import {
   Bookmark,
   BookmarkPlus,
   Boxes,
+  ChevronDown,
   FlaskConical,
   Inbox,
+  LayoutTemplate,
   PlaySquare,
 } from 'lucide-react'
 import { cn } from 'cn'
@@ -25,11 +27,14 @@ import { PromptBookmarksPanel } from './PromptBookmarksPanel'
 import { PromptEditor } from './PromptEditor'
 import { hasPromptDraft } from './editing'
 import { PromptMediaRow, type PromptMediaItem } from './PromptMediaRow'
+import { TemplatePickerDialog } from './TemplatePickerDialog'
+import { templateLabelForPath } from './templates'
 import { useCandidateBoard } from './useCandidateBoard'
 import { TakeList } from './TakeList'
 import { usePromptBookmarks } from './usePromptBookmarks'
 import { usePromptLabThumbnails } from './usePromptLabThumbnails'
-import type { H3Result } from '../api'
+import type { H3Result, TemplateEntry } from '../api'
+import { api } from '../api'
 
 export type PromptLabClip = PromptMediaItem
 export type PromptLabTake = PromptMediaItem
@@ -105,6 +110,42 @@ export function PromptLabView({
     [composition.adopted],
   )
   const [jobResults, setJobResults] = useState<H3Result[]>([])
+  // #139: 生成ペイン上部のテンプレート選択。選択はモーダルが
+  // `comfy_template_path` へ即保存する（ここは表示名の更新だけ）。
+  const [templatePath, setTemplatePath] = useState('')
+  const [templateEntries, setTemplateEntries] = useState<TemplateEntry[]>([])
+  const [pickerOpen, setPickerOpen] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void api
+      .loadConfig()
+      .then((config) => {
+        if (!cancelled) setTemplatePath(config.comfy_template_path)
+      })
+      .catch(() => undefined)
+    void api
+      .comfyTemplateList()
+      .then((list) => {
+        if (!cancelled) setTemplateEntries(list.templates)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const templateLabel = useMemo(
+    () => templateLabelForPath(templatePath, templateEntries),
+    [templateEntries, templatePath],
+  )
+
+  const handleTemplateSelected = (entry: TemplateEntry) => {
+    setTemplatePath(entry.path)
+    setTemplateEntries((current) =>
+      current.some((item) => item.path === entry.path) ? current : [...current, entry],
+    )
+  }
 
   const handleSave = () => {
     const saved = save(composition)
@@ -320,7 +361,28 @@ export function PromptLabView({
               />
             </div>
           </div>
-          <H3GenerationPanel composition={composition} onResults={setJobResults} />
+          <H3GenerationPanel
+            composition={composition}
+            onResults={setJobResults}
+            templatePath={templatePath}
+            templateButton={
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-w-full"
+                aria-label="テンプレートを選ぶ"
+                title="テンプレートを選択（検索・傾向・サンプル）"
+                onClick={() => setPickerOpen(true)}
+              >
+                <LayoutTemplate data-icon="inline-start" aria-hidden="true" />
+                <span className="text-[var(--text-tertiary)]">テンプレ:</span>
+                <span className="max-w-[14ch] truncate text-[var(--text-primary)]">
+                  {templateLabel}
+                </span>
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
         </section>
 
         <section className="flex min-h-0 flex-col" aria-label="生成結果">
@@ -350,6 +412,13 @@ export function PromptLabView({
           )}
         </section>
       </div>
+
+      <TemplatePickerDialog
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        selectedPath={templatePath}
+        onSelected={handleTemplateSelected}
+      />
     </div>
   )
 }

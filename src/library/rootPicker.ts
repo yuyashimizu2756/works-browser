@@ -29,32 +29,3 @@ export async function pickFolders(): Promise<string[]> {
   if (selected === null) return []
   return Array.isArray(selected) ? selected : [selected]
 }
-
-/**
- * OS のフォルダ選択ダイアログを開く（1 つだけ）。
- * キャンセルなら `null`。ブラウザ単体（Tauri なし）ではエラーにする。
- */
-export async function pickFolder(title = 'フォルダを選択'): Promise<string | null> {
-  if (!isTauri()) throw new Error(NOT_DESKTOP_MESSAGE)
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title,
-  })
-  return typeof selected === 'string' ? selected : null
-}
-
-/**
- * OS のファイル選択ダイアログを開く（JSON だけ）。
- * キャンセルなら `null`。ブラウザ単体（Tauri なし）ではエラーにする。
- */
-export async function pickJsonFile(title = 'JSON ファイルを選択'): Promise<string | null> {
-  if (!isTauri()) throw new Error(NOT_DESKTOP_MESSAGE)
-  const selected = await open({
-    directory: false,
-    multiple: false,
-    title,
-    filters: [{ name: 'JSON', extensions: ['json'] }],
-  })
-  return typeof selected === 'string' ? selected : null
-}
