@@ -196,6 +196,8 @@ pub fn run() {
             h3::h3_cancel,
             h3::h3_status,
             h3::h3_results,
+            // #137: H3 テンプレートのプリセット一覧
+            h3::list_h3_templates,
             commands::thumb_queue_size,
             commands::thumb_status,
             commands::retry_thumb,

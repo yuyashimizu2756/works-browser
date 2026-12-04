@@ -9,6 +9,7 @@ import {
   Eye,
   Film,
   FlaskConical,
+  FolderOpen,
   FolderPlus,
   HardDrive,
   Info,
@@ -37,6 +38,7 @@ import type {
   AppSettings,
   ComfyStatus,
   FfmpegProbe,
+  H3TemplateListing,
   MetaIndexSummary,
   MetaProgress,
   MetaReport,
@@ -53,7 +55,7 @@ import {
   lastComfyStatus,
   rememberComfyStatus,
 } from '../library/comfy'
-import { pickFolders } from '../library/rootPicker'
+import { pickFolder, pickFolders, pickJsonFile } from '../library/rootPicker'
 import {
   cacheUsagePercent,
   DEFAULT_CACHE_LIMIT_MB,
@@ -93,6 +95,7 @@ const FALLBACK_SETTINGS: AppSettings = {
     comfy_workflows_dir: '',
     comfy_output_dir: '',
     comfy_template_path: '',
+    comfy_template_dir: '',
     comfy_ref_image: '',
     comfy_ref_image2: '',
     comfy_demo: true,
@@ -192,6 +195,9 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   // #123: H3 の生成（結果フォルダ・テンプレート・参照画像・DEMO）
   const [comfyOutputDir, setComfyOutputDir] = useState('')
   const [comfyTemplatePath, setComfyTemplatePath] = useState('')
+  const [comfyTemplateDir, setComfyTemplateDir] = useState('')
+  const [templateList, setTemplateList] = useState<H3TemplateListing | null>(null)
+  const [templateLoading, setTemplateLoading] = useState(false)
   const [comfyRefImage, setComfyRefImage] = useState('')
   const [comfyRefImage2, setComfyRefImage2] = useState('')
   const [comfyDemo, setComfyDemo] = useState(true)
@@ -231,6 +237,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setPromptRoots(next.config.prompt_roots ?? [])
     setComfyOutputDir(next.config.comfy_output_dir)
     setComfyTemplatePath(next.config.comfy_template_path)
+    setComfyTemplateDir(next.config.comfy_template_dir)
     setComfyRefImage(next.config.comfy_ref_image)
     setComfyRefImage2(next.config.comfy_ref_image2)
     setComfyDemo(next.config.comfy_demo)
@@ -266,6 +273,25 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     [],
   )
 
+  // #137: 置き場の `*.json` を読み直す。未設定・空・壊れた JSON でも例外にしない
+  // （Rust が案内と理由を返す）。
+  const refreshTemplates = useCallback(async (dir: string) => {
+    setTemplateLoading(true)
+    try {
+      const listing = await api.listH3Templates(dir.trim())
+      setTemplateList(listing)
+    } catch (cause) {
+      setTemplateList({
+        dir: dir.trim(),
+        templates: [],
+        errors: [],
+        message: describeError(cause),
+      })
+    } finally {
+      setTemplateLoading(false)
+    }
+  }, [])
+
   const reload = useCallback(async () => {
     setLoading(true)
     try {
@@ -273,6 +299,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       applySettings(next)
       setOffline(false)
       setError(null)
+      // #137: 一覧は設定の保存値から読む（入力中の下書きは「再読み込み」で読む）。
+      void refreshTemplates(next.config.comfy_template_dir)
       // #60: 付与率は失敗しても設定画面全体は止めない
       void api
         .metaReport()
@@ -288,7 +316,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     } finally {
       setLoading(false)
     }
-  }, [applySettings, refreshPromptScan])
+  }, [applySettings, refreshPromptScan, refreshTemplates])
 
   useEffect(() => {
     if (!open) return
@@ -312,6 +340,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       comfyWorkflowsDir.trim() !== config.comfy_workflows_dir ||
       comfyOutputDir.trim() !== config.comfy_output_dir ||
       comfyTemplatePath.trim() !== config.comfy_template_path ||
+      comfyTemplateDir.trim() !== config.comfy_template_dir ||
       comfyRefImage.trim() !== config.comfy_ref_image ||
       comfyRefImage2.trim() !== config.comfy_ref_image2 ||
       comfyDemo !== config.comfy_demo
@@ -322,6 +351,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     comfyOutputDir,
     comfyRefImage,
     comfyRefImage2,
+    comfyTemplateDir,
     comfyTemplatePath,
     comfyUrl,
     comfyWorkflowsDir,
@@ -353,12 +383,14 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         ...comfySettingsPatch(comfyUrl, comfyWorkflowsDir),
         comfy_output_dir: comfyOutputDir.trim(),
         comfy_template_path: comfyTemplatePath.trim(),
+        comfy_template_dir: comfyTemplateDir.trim(),
         comfy_ref_image: comfyRefImage.trim(),
         comfy_ref_image2: comfyRefImage2.trim(),
         comfy_demo: comfyDemo,
       }
       const next = await api.updateSettings(patch)
       applySettings(next)
+      void refreshTemplates(next.config.comfy_template_dir)
       const rescan =
         excludePatternsToText(nextPatterns) !==
         excludePatternsToText(settings.config.exclude_patterns)
@@ -388,18 +420,92 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     comfyOutputDir,
     comfyRefImage,
     comfyRefImage2,
+    comfyTemplateDir,
     comfyTemplatePath,
     comfyUrl,
     comfyWorkflowsDir,
     excludeText,
     ffmpegPath,
     quality,
+    refreshTemplates,
     rememberVolume,
     settings.config.exclude_patterns,
     settings.config.show_intermediate_files,
     showIntermediate,
     startHidden,
   ])
+
+  // -------------------------------------------------------------------------
+  // #137: H3 テンプレートのプリセット
+  // -------------------------------------------------------------------------
+
+  /** 選択したテンプレートを `comfy_template_path` に反映して、その場で保存する。 */
+  const chooseTemplate = useCallback(
+    async (path: string) => {
+      setComfyTemplatePath(path)
+      setError(null)
+      setNotice(null)
+      if (!isTauri() || offline) return
+      try {
+        const next = await api.updateSettings({
+          comfy_template_path: path,
+          // フォルダを選んだ直後にテンプレートを選ぶ導線でも置き場が残るようにする。
+          comfy_template_dir: comfyTemplateDir.trim(),
+        })
+        // 他の下書き（未保存の編集）は触らず、保存済みの設定だけ差し替える。
+        setSettings((previous) => ({ ...previous, config: next.config }))
+        setNotice(
+          path.trim()
+            ? 'テンプレートを切り替えました（選択は保存済み）'
+            : 'テンプレートの選択を外しました',
+        )
+      } catch (cause) {
+        setError(describeError(cause))
+      }
+    },
+    [comfyTemplateDir, offline],
+  )
+
+  const browseTemplateDir = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      const selected = await pickFolder('H3 テンプレートの置き場を選択')
+      if (!selected) return
+      setComfyTemplateDir(selected)
+      // 選んだフォルダの中身をすぐ表示する（保存は「保存」を押したとき）。
+      await refreshTemplates(selected)
+    } catch (cause) {
+      setError(describeError(cause))
+    }
+  }, [refreshTemplates])
+
+  const browseTemplateFile = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      const selected = await pickJsonFile('H3 テンプレート（API 形式 JSON）を選択')
+      if (!selected) return
+      await chooseTemplate(selected)
+    } catch (cause) {
+      setError(describeError(cause))
+    }
+  }, [chooseTemplate])
+
+  const reloadTemplates = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    await refreshTemplates(comfyTemplateDir)
+  }, [comfyTemplateDir, refreshTemplates])
+
+  /** 選択中のテンプレートの概要（一覧に無ければ null = 個別指定）。 */
+  const selectedTemplate = useMemo(
+    () =>
+      templateList?.templates.find(
+        (template) => template.path === comfyTemplatePath.trim(),
+      ) ?? null,
+    [comfyTemplatePath, templateList],
+  )
 
   // -------------------------------------------------------------------------
   // ルート（即時反映）
@@ -1367,16 +1473,128 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 />
               </label>
               <label className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="w-24 flex-none text-muted-foreground">テンプレート</span>
+                <span className="w-24 flex-none text-muted-foreground">置き場</span>
                 <Input
                   className="min-w-0 flex-1 bg-black/25"
-                  value={comfyTemplatePath}
-                  placeholder="例: h3_ref2v_api.json"
-                  aria-label="H3 の API 形式 workflow テンプレート"
+                  value={comfyTemplateDir}
+                  placeholder="例: templates\h3"
+                  aria-label="H3 テンプレートの置き場"
                   spellCheck={false}
-                  onChange={(event) => setComfyTemplatePath(event.target.value)}
+                  onChange={(event) => setComfyTemplateDir(event.target.value)}
                 />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void browseTemplateDir()}
+                  disabled={offline}
+                  title="テンプレート（*.json）が入っているフォルダを選びます"
+                >
+                  <FolderOpen data-icon="inline-start" />
+                  参照…
+                </Button>
               </label>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">テンプレート</span>
+                <select
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-transparent px-2 text-sm text-foreground transition-colors duration-[var(--duration-fast)] ease-[var(--ease-standard)] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+                  value={comfyTemplatePath}
+                  aria-label="H3 の API 形式 workflow テンプレート"
+                  onChange={(event) => void chooseTemplate(event.target.value)}
+                >
+                  <option value="">（未選択）</option>
+                  {comfyTemplatePath.trim() !== '' &&
+                    !templateList?.templates.some(
+                      (template) => template.path === comfyTemplatePath.trim(),
+                    ) && (
+                      <option value={comfyTemplatePath}>
+                        {`（個別指定）${
+                          comfyTemplatePath.split(/[\\/]/).pop() || comfyTemplatePath
+                        }`}
+                      </option>
+                    )}
+                  {templateList?.templates.map((template) => (
+                    <option
+                      key={template.path}
+                      value={template.path}
+                      disabled={
+                        !template.valid && template.path !== comfyTemplatePath.trim()
+                      }
+                    >
+                      {template.display_name}
+                      {template.group === 'advanced' ? '（advanced）' : ''}
+                      {template.valid ? '' : '（読み込み不可）'}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void reloadTemplates()}
+                  disabled={templateLoading || offline}
+                  title="置き場の直下と advanced/ の *.json を読み直します"
+                >
+                  <RefreshCw
+                    data-icon="inline-start"
+                    className={templateLoading ? 'animate-spin' : undefined}
+                  />
+                  再読み込み
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void browseTemplateFile()}
+                  disabled={offline}
+                  title="一覧に無い JSON を個別に指定します"
+                >
+                  参照…
+                </Button>
+              </div>
+              {templateLoading && (
+                <p className="m-0 text-xs text-muted-foreground">テンプレートを読み込んでいます…</p>
+              )}
+              {templateList?.message && (
+                <p className="m-0 text-xs text-muted-foreground">{templateList.message}</p>
+              )}
+              {templateList && templateList.errors.length > 0 && (
+                <ul className="m-0 list-disc pl-5 text-xs text-[var(--destructive)]">
+                  {templateList.errors.map((message) => (
+                    <li key={message}>{message}</li>
+                  ))}
+                </ul>
+              )}
+              {selectedTemplate && (
+                <p
+                  className={`m-0 text-xs ${
+                    selectedTemplate.valid
+                      ? 'text-muted-foreground'
+                      : 'text-[var(--destructive)]'
+                  }`}
+                  role="status"
+                >
+                  {selectedTemplate.valid ? (
+                    <>
+                      概要: ckpt {selectedTemplate.checkpoint ?? '—'} / LoRA{' '}
+                      {selectedTemplate.loras.length > 0
+                        ? selectedTemplate.loras.join(', ')
+                        : '—'}{' '}
+                      / 既定{' '}
+                      {selectedTemplate.width && selectedTemplate.height
+                        ? `${selectedTemplate.width}×${selectedTemplate.height}`
+                        : '—'}
+                    </>
+                  ) : (
+                    <>
+                      このテンプレートは使えません:{' '}
+                      {selectedTemplate.error ?? 'JSON を読み込めません'}
+                    </>
+                  )}
+                </p>
+              )}
+              {!selectedTemplate && comfyTemplatePath.trim() !== '' && (
+                <p className="m-0 text-xs text-muted-foreground">
+                  選択中のテンプレートは一覧にありません（個別指定）。
+                </p>
+              )}
               <div className="flex flex-wrap gap-2">
                 <label className="flex min-w-0 flex-1 items-center gap-2 text-xs">
                   <span className="w-24 flex-none text-muted-foreground">参照 1</span>
@@ -1411,6 +1629,12 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   DEMO 生成を使う（GPU が無い環境向け。進捗だけ動き、結果ファイルは作りません）
                 </span>
               </label>
+              <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+                置き場の直下と <code className="rounded bg-muted px-1">advanced/</code> の{' '}
+                <code className="rounded bg-muted px-1">*.json</code> を候補にします。選ぶと
+                テンプレートのパスを保存し、次回起動でも同じ選択が残ります。壊れた JSON は
+                「読み込み不可」と表示し、選べません（「参照…」で個別指定もできます）。
+              </p>
               <p className="m-0 text-xs leading-relaxed text-muted-foreground">
                 テンプレートは H3（ref2v）の API 形式 JSON です。プロンプト・サイズ・フレーム数・
                 steps・seed を差し替え、出力は「出力フォルダ/&lt;job id&gt;/」へ保存します。参照画像は

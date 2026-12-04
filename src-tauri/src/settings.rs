@@ -77,6 +77,8 @@ pub struct SettingsPatch {
     pub comfy_output_dir: Option<String>,
     /// #123: H3 の API 形式 workflow テンプレートのパス。
     pub comfy_template_path: Option<String>,
+    /// #137: H3 テンプレートの置き場（空 = 未設定）。
+    pub comfy_template_dir: Option<String>,
     /// #123: H3 の参照画像（ComfyUI の input 内の名前）。
     pub comfy_ref_image: Option<String>,
     /// #123: H3 の 2 枚目の参照画像。
@@ -166,6 +168,9 @@ pub fn update(
     }
     if let Some(value) = &patch.comfy_template_path {
         app.comfy_template_path = value.clone();
+    }
+    if let Some(value) = &patch.comfy_template_dir {
+        app.comfy_template_dir = value.clone();
     }
     if let Some(value) = &patch.comfy_ref_image {
         app.comfy_ref_image = value.clone();
@@ -355,6 +360,7 @@ mod tests {
                 comfy_workflows_dir: Some(r"ComfyUI\user\default\workflows".to_string()),
                 comfy_output_dir: Some(r"X:\out\lab".to_string()),
                 comfy_template_path: Some(r"X:\work\h3_api.json".to_string()),
+                comfy_template_dir: Some(r"X:\work\templates".to_string()),
                 comfy_ref_image: Some("ref1.png".to_string()),
                 comfy_ref_image2: Some("ref2.png".to_string()),
                 comfy_demo: Some(false),
@@ -383,6 +389,7 @@ mod tests {
         );
         assert_eq!(settings.config.comfy_output_dir, r"X:\out\lab");
         assert_eq!(settings.config.comfy_template_path, r"X:\work\h3_api.json");
+        assert_eq!(settings.config.comfy_template_dir, r"X:\work\templates");
         assert_eq!(settings.config.comfy_ref_image, "ref1.png");
         assert_eq!(settings.config.comfy_ref_image2, "ref2.png");
         assert!(!settings.config.comfy_demo);

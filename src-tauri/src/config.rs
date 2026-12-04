@@ -112,6 +112,9 @@ pub struct AppConfig {
     /// #123: H3 の API 形式 workflow（ref2v）テンプレートのパス。
     /// 空なら REAL 生成できない（DEMO は動く）。
     pub comfy_template_path: String,
+    /// #137: H3 テンプレートの置き場。直下と `advanced/` の `*.json` を
+    /// 候補として列挙する。空なら一覧は出さず、`comfy_template_path` を直接使う。
+    pub comfy_template_dir: String,
     /// #123: H3 に渡す 1 枚目の参照画像（ComfyUI の `input` 内の名前）。
     /// 空ならテンプレートの値をそのまま使う。
     pub comfy_ref_image: String,
@@ -161,6 +164,7 @@ impl Default for AppConfig {
             comfy_workflows_dir: String::new(),
             comfy_output_dir: String::new(),
             comfy_template_path: String::new(),
+            comfy_template_dir: String::new(),
             comfy_ref_image: String::new(),
             comfy_ref_image2: String::new(),
             comfy_demo: true,
@@ -269,6 +273,7 @@ impl AppConfig {
         // パスの存在確認は生成開始時に行い、設定はユーザーの入力を勝手に書き換えない。
         self.comfy_output_dir = self.comfy_output_dir.trim().to_string();
         self.comfy_template_path = self.comfy_template_path.trim().to_string();
+        self.comfy_template_dir = self.comfy_template_dir.trim().to_string();
         self.comfy_ref_image = self.comfy_ref_image.trim().to_string();
         self.comfy_ref_image2 = self.comfy_ref_image2.trim().to_string();
         // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
@@ -414,6 +419,7 @@ mod tests {
         assert_eq!(config.comfy_workflows_dir, "");
         assert_eq!(config.comfy_output_dir, "");
         assert_eq!(config.comfy_template_path, "");
+        assert_eq!(config.comfy_template_dir, "");
         assert_eq!(config.comfy_ref_image, "");
         assert_eq!(config.comfy_ref_image2, "");
         assert!(config.comfy_demo, "DEMO は既定 ON（GPU が無くても動く）");
@@ -447,6 +453,7 @@ mod tests {
             comfy_workflows_dir: r"ComfyUI\user\default\workflows".to_string(),
             comfy_output_dir: r"X:\out\lab".to_string(),
             comfy_template_path: r"X:\work\h3_api.json".to_string(),
+            comfy_template_dir: r"X:\work\templates".to_string(),
             comfy_ref_image: "ref_image_1.png".to_string(),
             comfy_ref_image2: "ref_image_2.png".to_string(),
             comfy_demo: false,
@@ -694,6 +701,8 @@ mod tests {
     fn comfy_url_defaults_and_normalizes_without_breaking_old_config() {
         assert_eq!(AppConfig::default().comfy_url, DEFAULT_COMFY_URL);
         assert!(AppConfig::default().comfy_workflows_dir.is_empty());
+        // #137: 置き場は既定で未設定（従来どおりパス直指定も使える）
+        assert!(AppConfig::default().comfy_template_dir.is_empty());
 
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.json");
@@ -703,7 +712,7 @@ mod tests {
 
         fs::write(
             &path,
-            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  ComfyUI\\workflows  ","comfy_output_dir":"  X:\\out\\lab  ","comfy_template_path":"  X:\\work\\h3.json  ","comfy_ref_image":"  ref1.png  ","comfy_ref_image2":"  ref2.png  ","comfy_demo":false}"#,
+            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  ComfyUI\\workflows  ","comfy_output_dir":"  X:\\out\\lab  ","comfy_template_path":"  X:\\work\\h3.json  ","comfy_template_dir":"  X:\\work\\templates  ","comfy_ref_image":"  ref1.png  ","comfy_ref_image2":"  ref2.png  ","comfy_demo":false}"#,
         )
         .unwrap();
         let config = load(&path);
@@ -711,6 +720,7 @@ mod tests {
         assert_eq!(config.comfy_workflows_dir, r"ComfyUI\workflows");
         assert_eq!(config.comfy_output_dir, r"X:\out\lab");
         assert_eq!(config.comfy_template_path, r"X:\work\h3.json");
+        assert_eq!(config.comfy_template_dir, r"X:\work\templates");
         assert_eq!(config.comfy_ref_image, "ref1.png");
         assert_eq!(config.comfy_ref_image2, "ref2.png");
         assert!(!config.comfy_demo);

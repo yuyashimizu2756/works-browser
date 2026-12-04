@@ -58,6 +58,44 @@ pub struct H3Result {
     pub at: u64,
 }
 
+/// #137: テンプレート置き場の 1 件。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct H3TemplateEntry {
+    /// 拡張子なしのファイル名（ドロップダウンの表示名）。
+    pub display_name: String,
+    /// 拡張子付きのファイル名。
+    pub file_name: String,
+    /// 絶対パス（`comfy_template_path` にそのまま入れる）。
+    pub path: String,
+    /// `root`（直下）| `advanced`（`advanced/` 配下）。
+    pub group: String,
+    /// JSON を読めてオブジェクトだったか。false なら選択しても生成は始められない。
+    pub valid: bool,
+    /// 読めなかった理由（壊れた JSON など）。
+    pub error: Option<String>,
+    /// チェックポイント名（`CheckpointLoader*` の `ckpt_name`）。
+    pub checkpoint: Option<String>,
+    /// LoRA 名（`LoraLoader*` の `lora_name`、重複なし）。
+    pub loras: Vec<String>,
+    /// 既定の幅（`width` を持つノードから）。
+    pub width: Option<u32>,
+    /// 既定の高さ（`height` を持つノードから）。
+    pub height: Option<u32>,
+}
+
+/// #137: テンプレート置き場の列挙結果。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct H3TemplateListing {
+    /// 実際に読んだフォルダ（未設定なら空）。
+    pub dir: String,
+    /// 名前順のテンプレート。
+    pub templates: Vec<H3TemplateEntry>,
+    /// 読み飛ばしたファイル・読めなかったフォルダ（UI にそのまま出す）。
+    pub errors: Vec<String>,
+    /// 「未設定」「フォルダが無い」などの案内。エラーではない。
+    pub message: Option<String>,
+}
+
 /// UI に返すジョブの状態。
 #[derive(Debug, Clone, Serialize)]
 pub struct H3Job {
@@ -1205,6 +1243,219 @@ fn spawn_worker(
 }
 
 // ---------------------------------------------------------------------------
+// #137: テンプレート置き場の列挙
+// ---------------------------------------------------------------------------
+
+/// 拡張子（大文字小文字を無視）が `.json` か。
+fn is_json_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+}
+
+/// `inputs` から文字列の項目を取り出す。
+fn string_input(inputs: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    inputs
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn u32_input(inputs: &serde_json::Map<String, Value>, key: &str) -> Option<u32> {
+    inputs
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+}
+
+/// API 形式の workflow を軽く走査して、ckpt 名・LoRA 名・既定サイズを拾う。
+///
+/// ノード ID はテンプレート依存なので `class_type` と入力名だけで判断する。
+/// 見つからなくても失敗にしない（概要は「あれば出す」程度のもの）。
+fn summarize_template(value: &Value) -> (Option<String>, Vec<String>, Option<u32>, Option<u32>) {
+    let mut checkpoint = None;
+    let mut loras: Vec<String> = Vec::new();
+    // (width, height, 優先度)。H3 ノード > Latent ノード > その他。
+    let mut size: Option<(u32, u32, u8)> = None;
+
+    let Some(object) = value.as_object() else {
+        return (None, loras, None, None);
+    };
+    for node in object.values() {
+        let class_type = node
+            .get("class_type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let Some(inputs) = node.get("inputs").and_then(Value::as_object) else {
+            continue;
+        };
+
+        if checkpoint.is_none() && class_type.contains("CheckpointLoader") {
+            checkpoint = string_input(inputs, "ckpt_name");
+        }
+        if checkpoint.is_none() {
+            // class_type が空でも `ckpt_name` を持つノードは拾う。
+            checkpoint = string_input(inputs, "ckpt_name");
+        }
+        if class_type.contains("LoraLoader") {
+            if let Some(name) = string_input(inputs, "lora_name") {
+                if !loras.iter().any(|existing| existing == &name) {
+                    loras.push(name);
+                }
+            }
+        }
+
+        if let (Some(width), Some(height)) =
+            (u32_input(inputs, "width"), u32_input(inputs, "height"))
+        {
+            let priority = if class_type.contains("MiniMaxH3") {
+                2
+            } else if class_type.to_ascii_lowercase().contains("latent") {
+                1
+            } else {
+                0
+            };
+            if size.is_none_or(|(_, _, current)| priority > current) {
+                size = Some((width, height, priority));
+            }
+        }
+    }
+
+    let (width, height) = match size {
+        Some((width, height, _)) => (Some(width), Some(height)),
+        None => (None, None),
+    };
+    (checkpoint, loras, width, height)
+}
+
+/// 1 つのフォルダ（直下）の `*.json` を読んで `out` に足す。
+///
+/// 読み取りに失敗したファイルは列挙から外し、`errors` に理由を残す。
+fn collect_templates(
+    folder: &Path,
+    group: &str,
+    out: &mut Vec<H3TemplateEntry>,
+    errors: &mut Vec<String>,
+) {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) => {
+            errors.push(format!("{} を読めません: {error}", folder.display()));
+            return;
+        }
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !is_json_file(&path) {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let display_name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&file_name)
+            .to_string();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                errors.push(format!("{file_name} を読み飛ばしました: {error}"));
+                continue;
+            }
+        };
+
+        let mut template = H3TemplateEntry {
+            display_name,
+            file_name,
+            path: path.display().to_string(),
+            group: group.to_string(),
+            valid: false,
+            error: None,
+            checkpoint: None,
+            loras: Vec::new(),
+            width: None,
+            height: None,
+        };
+        match serde_json::from_str::<Value>(&text) {
+            Ok(value) if value.is_object() => {
+                template.valid = true;
+                let (checkpoint, loras, width, height) = summarize_template(&value);
+                template.checkpoint = checkpoint;
+                template.loras = loras;
+                template.width = width;
+                template.height = height;
+            }
+            Ok(_) => {
+                template.error =
+                    Some("JSON がオブジェクトではありません（API 形式ではありません）".to_string());
+            }
+            Err(error) => {
+                template.error = Some(format!("JSON を読み込めません: {error}"));
+            }
+        }
+        out.push(template);
+    }
+}
+
+/// 置き場の直下と `advanced/` の `*.json` を名前順に列挙する。
+///
+/// 未設定・存在しないフォルダでも失敗にしない（UI が案内を出せるように
+/// `message` を返す）。壊れた JSON は `valid = false` と理由付きで返す。
+pub fn list_templates(dir: &str) -> H3TemplateListing {
+    let dir = dir.trim();
+    let mut listing = H3TemplateListing {
+        dir: dir.to_string(),
+        templates: Vec::new(),
+        errors: Vec::new(),
+        message: None,
+    };
+    if dir.is_empty() {
+        listing.message =
+            Some("テンプレート置き場が未設定です（フォルダを指定してください）".to_string());
+        return listing;
+    }
+
+    let root = Path::new(dir);
+    if !root.is_dir() {
+        listing.message = Some(format!(
+            "テンプレート置き場が見つかりません: {}",
+            root.display()
+        ));
+        return listing;
+    }
+
+    collect_templates(root, "root", &mut listing.templates, &mut listing.errors);
+    let advanced = root.join("advanced");
+    if advanced.is_dir() {
+        collect_templates(
+            &advanced,
+            "advanced",
+            &mut listing.templates,
+            &mut listing.errors,
+        );
+    }
+
+    listing.templates.sort_by(|left, right| {
+        left.display_name
+            .to_lowercase()
+            .cmp(&right.display_name.to_lowercase())
+            .then_with(|| left.group.cmp(&right.group))
+            .then_with(|| left.file_name.cmp(&right.file_name))
+    });
+    if listing.templates.is_empty() && listing.message.is_none() {
+        listing.message = Some("テンプレート（*.json）がありません".to_string());
+    }
+    listing
+}
+
+// ---------------------------------------------------------------------------
 // Tauri コマンド
 // ---------------------------------------------------------------------------
 
@@ -1291,6 +1542,12 @@ pub fn h3_status(h3: State<'_, H3State>) -> Option<H3Job> {
 pub fn h3_results(state: State<'_, AppState>) -> Vec<H3Result> {
     let config = config::load(&state.config_path);
     list_results(&config)
+}
+
+/// #137: テンプレート置き場の `*.json` を列挙する（未設定・壊れた JSON でも失敗しない）。
+#[tauri::command]
+pub fn list_h3_templates(dir: String) -> H3TemplateListing {
+    list_templates(&dir)
 }
 
 // ---------------------------------------------------------------------------
@@ -1799,5 +2056,120 @@ mod tests {
         };
         cancel_remote(&config, "p1");
         handle.join().unwrap();
+    }
+
+    // -----------------------------------------------------------------------
+    // #137: テンプレート置き場の列挙
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn template_listing_without_dir_is_a_message_not_an_error() {
+        let listing = list_templates("   ");
+        assert!(listing.templates.is_empty());
+        assert!(listing.errors.is_empty());
+        assert!(listing.message.unwrap().contains("未設定"));
+    }
+
+    #[test]
+    fn template_listing_of_missing_or_empty_dir_does_not_fail() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        let listing = list_templates(&missing.display().to_string());
+        assert!(listing.templates.is_empty());
+        assert!(listing.message.unwrap().contains("見つかりません"));
+
+        let empty = dir.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let listing = list_templates(&empty.display().to_string());
+        assert!(listing.templates.is_empty());
+        assert!(listing.errors.is_empty());
+        assert!(listing.message.unwrap().contains("ありません"));
+    }
+
+    #[test]
+    fn template_listing_keeps_broken_json_with_a_reason() {
+        let dir = tempfile::TempDir::new().unwrap();
+        fs::write(dir.path().join("broken.json"), b"{ not json").unwrap();
+        fs::write(dir.path().join("not-object.json"), b"[1, 2, 3]").unwrap();
+        fs::write(dir.path().join("ignore.txt"), b"x").unwrap();
+
+        let listing = list_templates(&dir.path().display().to_string());
+        assert_eq!(listing.templates.len(), 2, "壊れた JSON も一覧には残す");
+        assert!(listing.templates.iter().all(|template| !template.valid));
+        let broken = listing
+            .templates
+            .iter()
+            .find(|template| template.file_name == "broken.json")
+            .unwrap();
+        assert!(broken.error.as_deref().unwrap().contains("JSON"));
+        let not_object = listing
+            .templates
+            .iter()
+            .find(|template| template.file_name == "not-object.json")
+            .unwrap();
+        assert!(not_object
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("オブジェクト"));
+        assert!(listing.message.is_none());
+    }
+
+    #[test]
+    fn template_listing_lists_root_and_advanced_with_summary() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let advanced = root.join("advanced");
+        fs::create_dir_all(&advanced).unwrap();
+
+        let summary = json!({
+            "5": {
+                "class_type": "MiniMaxH3ReferenceToVideo",
+                "inputs": { "prompt": "x", "width": 576, "height": 864 }
+            },
+            "10": {
+                "class_type": "CheckpointLoaderSimple",
+                "inputs": { "ckpt_name": "h3.safetensors" }
+            },
+            "11": {
+                "class_type": "LoraLoader",
+                "inputs": { "lora_name": "style.safetensors" }
+            }
+        });
+        fs::write(root.join("b_summary.json"), summary.to_string()).unwrap();
+        fs::write(root.join("a_empty.json"), b"{}").unwrap();
+        fs::write(root.join("ignore.txt"), b"x").unwrap();
+        fs::write(
+            advanced.join("c_advanced.json"),
+            json!({ "1": { "class_type": "PreviewImage", "inputs": {} } }).to_string(),
+        )
+        .unwrap();
+
+        let listing = list_templates(&root.display().to_string());
+        let names: Vec<&str> = listing
+            .templates
+            .iter()
+            .map(|template| template.display_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["a_empty", "b_summary", "c_advanced"], "名前順");
+
+        let summary = &listing.templates[1];
+        assert_eq!(summary.checkpoint.as_deref(), Some("h3.safetensors"));
+        assert_eq!(summary.loras, vec!["style.safetensors"]);
+        assert_eq!((summary.width, summary.height), (Some(576), Some(864)));
+        assert_eq!(summary.group, "root");
+        assert!(summary.valid);
+
+        let advanced = &listing.templates[2];
+        assert_eq!(advanced.group, "advanced");
+        assert_eq!(
+            advanced.path,
+            root.join("advanced")
+                .join("c_advanced.json")
+                .display()
+                .to_string()
+        );
+        assert!(listing.errors.is_empty());
+        assert!(listing.message.is_none());
     }
 }
