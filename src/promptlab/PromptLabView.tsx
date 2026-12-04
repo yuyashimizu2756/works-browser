@@ -1,8 +1,18 @@
-import { useState } from 'react'
-import type { ReactNode } from 'react'
-import { Bookmark, BookmarkPlus, Boxes, FlaskConical, Inbox, PlaySquare } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import type { DragEvent, ReactNode } from 'react'
+import {
+  Bookmark,
+  BookmarkPlus,
+  Boxes,
+  FlaskConical,
+  Inbox,
+  PlaySquare,
+} from 'lucide-react'
+import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { ThumbnailToggle } from '../library/Toolbar'
+import { CandidatePane } from './CandidatePane'
+import { normalizeForSearch, type CandidateBoard, type PromptCandidate } from './candidateModel'
 import {
   EMPTY_PROMPT_COMPOSITION,
   clonePromptComposition,
@@ -13,6 +23,7 @@ import {
 import { PromptBookmarksPanel } from './PromptBookmarksPanel'
 import { PromptCompositionView } from './PromptCompositionView'
 import { PromptMediaRow, type PromptMediaItem } from './PromptMediaRow'
+import { useCandidateBoard } from './useCandidateBoard'
 import { usePromptBookmarks } from './usePromptBookmarks'
 import { usePromptLabThumbnails } from './usePromptLabThumbnails'
 
@@ -29,33 +40,53 @@ export type PromptLabViewProps = {
    * ここから保存→復元の流れを確認できる。
    */
   initialComposition?: PromptComposition
+  /** テスト用。省略時は localStorage → サンプル候補。 */
+  initialCandidates?: CandidateBoard
+}
+
+const CANDIDATE_DRAG_TYPE = 'application/x-promptlab-candidate'
+
+function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
+  const types = event.dataTransfer.types
+  if (!types) return false
+  return Array.from(types).includes(type)
 }
 
 /**
- * #115 / #122: プロンプト工房タブ。
+ * #115 / #122 / #133: プロンプト工房タブ。
  *
  * H3 のプロンプトを「文単位のチップ」に分けて組み替える画面。
- * 3 ペインの配置は #115 のままに、#122 で次の 2 つを通した:
+ * 3 ペインの配置は #115 のまま。中央ペインは上から:
  *
- * - **ブクマ**: 現在の構成（採用・weight・ネガティブ）を保存 / 復元 / 改名 / 削除
- * - **画像の表示 / 非表示**: 起動時は非表示、`Ctrl+Shift+H`、行末の目で 1 件だけ表示
+ * - **採用プロンプト**: #122 の現在の構成（採用・weight・ネガティブ）。
+ *   #133 から、採用チップのクリック / Enter / ドラッグで候補へ戻せる。
+ * - **候補**: #133 の検索・フィルタ・追加・採用。候補行のクリック / Enter /
+ *   上の採用エリアへのドラッグで構成へ積む。
  *
- * 画像の実効値は App の `useThumbnailVisible` を共有する（新しい状態は作らない）。
- * 非表示中は `<img>` 自体を作らないので、画像リクエストも発生しない。
+ * ブクマと画像の表示 / 非表示は #122 の実装をそのまま使う。
  */
 export function PromptLabView({
   clips = [],
   takes = [],
   initialComposition = EMPTY_PROMPT_COMPOSITION,
+  initialCandidates,
 }: PromptLabViewProps = {}) {
   const { bookmarks, activeId, save, rename, remove, restore } = usePromptBookmarks()
   const thumbnails = usePromptLabThumbnails()
+  const candidates = useCandidateBoard({ initialBoard: initialCandidates })
   const [composition, setComposition] = useState<PromptComposition>(() =>
     clonePromptComposition(normalizePromptComposition(initialComposition)),
   )
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [status, setStatus] = useState('')
+  const [adoptDropActive, setAdoptDropActive] = useState(false)
+
+  const emptyComposition = isEmptyPromptComposition(composition)
+  const adoptedTexts = useMemo(
+    () => new Set(composition.adopted.map((chip) => normalizeForSearch(chip.text))),
+    [composition.adopted],
+  )
 
   const handleSave = () => {
     const saved = save(composition)
@@ -83,7 +114,47 @@ export function PromptLabView({
     setStatus(name ? `「${name}」を削除しました` : 'ブクマを削除しました')
   }
 
-  const emptyComposition = isEmptyPromptComposition(composition)
+  /** 候補 → 採用。構成の末尾へ weight 1 で足す（#122 の形へ載せる）。 */
+  const handleAdoptCandidate = (candidate: PromptCandidate) => {
+    if (adoptedTexts.has(normalizeForSearch(candidate.text))) return
+    candidates.adopt(candidate.id)
+    setComposition((current) => ({
+      ...current,
+      adopted: [
+        ...current.adopted,
+        { text: candidate.text, role: candidate.role, weight: 1 },
+      ],
+    }))
+    setStatus(`「${candidate.text}」を採用しました`)
+  }
+
+  /** 採用 → 候補。構成から外し、同じ本文を候補一覧へ戻す（重複は復元）。 */
+  const handleDemoteChip = (index: number) => {
+    const chip = composition.adopted[index]
+    if (!chip) return
+    candidates.add({ text: chip.text, role: chip.role })
+    setComposition((current) => ({
+      ...current,
+      adopted: current.adopted.filter((_, chipIndex) => chipIndex !== index),
+    }))
+    setStatus(`「${chip.text}」を候補へ戻しました`)
+  }
+
+  const handleAdoptDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+    setAdoptDropActive(true)
+  }
+
+  const handleAdoptDrop = (event: DragEvent<HTMLElement>) => {
+    if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
+    event.preventDefault()
+    setAdoptDropActive(false)
+    const id = event.dataTransfer.getData(CANDIDATE_DRAG_TYPE)
+    const candidate = candidates.board.candidates.find((row) => row.id === id)
+    if (candidate) handleAdoptCandidate(candidate)
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -173,15 +244,53 @@ export function PromptLabView({
 
         <section className="flex min-h-0 flex-col" aria-label="プロンプト">
           <PaneHeader title="採用プロンプト" count={composition.adopted.length} />
-          {emptyComposition ? (
-            <PaneEmpty
-              icon={<Inbox className="size-6" aria-hidden="true" />}
-              title="左のクリップを選んでください"
-              detail="プロンプトが文単位のチップに分かれて並びます。保存したブクマはここへ復元できます。"
-            />
-          ) : (
-            <PromptCompositionView composition={composition} />
-          )}
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            data-promptlab-adopt-zone
+            onDragOver={handleAdoptDragOver}
+            onDragLeave={() => setAdoptDropActive(false)}
+            onDrop={handleAdoptDrop}
+          >
+            {emptyComposition ? (
+              <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
+                <Inbox className="size-3.5" aria-hidden="true" />
+                <span>
+                  左のクリップを選ぶか、下の候補をクリックするとここへ採用されます。
+                </span>
+              </div>
+            ) : (
+              <div
+                className={cn(
+                  'max-h-[42%] min-h-0 flex-none overflow-y-auto',
+                  adoptDropActive ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]' : '',
+                )}
+              >
+                <PromptCompositionView
+                  composition={composition}
+                  onDemote={handleDemoteChip}
+                />
+              </div>
+            )}
+
+            <div
+              className={cn(
+                'min-h-0 flex-1 border-t border-[var(--line)]',
+                adoptDropActive ? 'ring-1 ring-[var(--brand)] ring-inset' : '',
+              )}
+              data-promptlab-adopt-list
+            >
+              <CandidatePane
+                board={candidates.board}
+                adoptedTexts={adoptedTexts}
+                onAdd={candidates.add}
+                onAdopt={handleAdoptCandidate}
+                onDemote={handleDemoteChip}
+                onDelete={candidates.softDelete}
+                onRestore={candidates.restore}
+                onToggleFavorite={candidates.toggleFavorite}
+              />
+            </div>
+          </div>
         </section>
 
         <section className="flex min-h-0 flex-col" aria-label="生成結果">
