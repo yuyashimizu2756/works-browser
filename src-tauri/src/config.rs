@@ -52,6 +52,9 @@ pub const THUMB_CACHE_LIMIT_RANGE_MB: RangeInclusive<u32> = 0..=102_400;
 /// #8: 品質の範囲。
 pub const THUMB_QUALITY_RANGE: RangeInclusive<f32> = 1.0..=100.0;
 
+/// #116: プロンプト工房のライブラリとして走査するフォルダの最大件数。
+pub const MAX_PROMPT_ROOTS: usize = 50;
+
 /// `config.json` の中身。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -109,6 +112,13 @@ pub struct AppConfig {
     /// `None` は未分類。存在しないフォルダが残っていても、読み込み時に
     /// [`AppConfig::normalized`] は消さない（DB 側の一覧と突き合わせて UI が未分類へ倒す）。
     pub last_favorite_folder: Option<i64>,
+    /// #116: プロンプト工房のライブラリとして走査するフォルダ。
+    ///
+    /// 索引 DB の `roots`（ライブラリの走査対象）とは独立。ここに追加しても
+    /// 作品・ファイルの索引は増えない。H3 のバッチフォルダ
+    /// （`<batch>/prompts/<id>.txt` + `clips/<id>_*.mp4` + `index.json`）を
+    /// 含むフォルダ、またはバッチフォルダそのものを指定する。
+    pub prompt_roots: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -138,6 +148,7 @@ impl Default for AppConfig {
             comfy_url: DEFAULT_COMFY_URL.to_string(),
             comfy_workflows_dir: String::new(),
             last_favorite_folder: None,
+            prompt_roots: Vec::new(),
         }
     }
 }
@@ -214,6 +225,29 @@ impl AppConfig {
             self.comfy_url = DEFAULT_COMFY_URL.to_string();
         }
         self.comfy_workflows_dir = self.comfy_workflows_dir.trim().to_string();
+        // #116: プロンプトルートは前後の空白・引用符を落とし、空・重複
+        // （大文字小文字と区切り文字の違いを無視）を畳む。索引 DB の
+        // `roots` とは別物なので、ここでは存在チェックをしない
+        // （フォルダが消えていても設定は残し、走査時に「欠損」として扱う）。
+        let mut prompt_roots: Vec<String> = Vec::new();
+        for root in self.prompt_roots {
+            let value = normalize_prompt_root(&root);
+            if value.is_empty() {
+                continue;
+            }
+            let key = prompt_root_key(&value);
+            if prompt_roots
+                .iter()
+                .any(|existing| prompt_root_key(existing) == key)
+            {
+                continue;
+            }
+            prompt_roots.push(value);
+            if prompt_roots.len() >= MAX_PROMPT_ROOTS {
+                break;
+            }
+        }
+        self.prompt_roots = prompt_roots;
         // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
         self.last_favorite_folder = self.last_favorite_folder.filter(|id| *id > 0);
         self
@@ -223,6 +257,25 @@ impl AppConfig {
     pub fn thumb_cache_limit_bytes(&self) -> u64 {
         u64::from(self.thumb_cache_limit_mb) * 1024 * 1024
     }
+}
+
+/// #116: プロンプトルートの表示用の整形（空白・引用符・末尾の区切りを落とす）。
+fn normalize_prompt_root(value: &str) -> String {
+    let trimmed = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    let mut out = trimmed.to_string();
+    // `D:\` のようなドライブ直下は残す（3 文字以下は触らない）。
+    while out.len() > 3 && (out.ends_with('\\') || out.ends_with('/')) {
+        out.pop();
+    }
+    out
+}
+
+/// #116: 重複判定のキー（区切り文字と大文字小文字を無視する）。
+fn prompt_root_key(value: &str) -> String {
+    value
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 /// 設定ファイルの場所。`WORKS_BROWSER_CONFIG` があればそれを使う。
@@ -337,6 +390,7 @@ mod tests {
         assert_eq!(config.comfy_url, DEFAULT_COMFY_URL);
         assert_eq!(config.comfy_workflows_dir, "");
         assert_eq!(config.last_favorite_folder, None);
+        assert!(config.prompt_roots.is_empty(), "プロンプトルートは既定で空");
     }
 
     #[test]
@@ -364,6 +418,7 @@ mod tests {
             comfy_url: "http://127.0.0.1:9000".to_string(),
             comfy_workflows_dir: r"D:\ComfyUI\user\default\workflows".to_string(),
             last_favorite_folder: Some(42),
+            prompt_roots: vec![r"D:\work\prompts".to_string()],
         };
         save(&path, &config).unwrap();
         assert_eq!(load(&path), config);
@@ -649,6 +704,57 @@ mod tests {
         // 0 以下は未分類に丸める。
         fs::write(&path, br#"{"last_favorite_folder":-3}"#).unwrap();
         assert_eq!(load(&path).last_favorite_folder, None);
+    }
+
+    /// #116: プロンプトルートは索引 DB の roots と独立して config.json に残る。
+    #[test]
+    fn prompt_roots_default_empty_and_normalize() {
+        assert!(AppConfig::default().prompt_roots.is_empty());
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        // 項目の無い古い設定でも空配列に丸まる（マイグレーション不要）
+        fs::write(&path, br#"{"view_mode":"files"}"#).unwrap();
+        assert!(load(&path).prompt_roots.is_empty());
+
+        fs::write(
+            &path,
+            br#"{"prompt_roots":["  \"D:\\work\\prompts\"  ","", "  ","d:/work/PROMPTS","D:\\Other\\"]}"#,
+        )
+        .unwrap();
+        let config = load(&path);
+        assert_eq!(
+            config.prompt_roots,
+            vec![r"D:\work\prompts", r"D:\Other"],
+            "空白・引用符・末尾の区切りを落とし、大文字小文字と区切り文字の違いを重複として畳む"
+        );
+
+        save(
+            &path,
+            &AppConfig {
+                prompt_roots: vec![r"D:\work\prompts".to_string()],
+                ..AppConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            load(&path).prompt_roots,
+            vec![r"D:\work\prompts".to_string()],
+            "保存しても索引 DB の roots には影響しない"
+        );
+    }
+
+    #[test]
+    fn prompt_roots_are_capped() {
+        let config = AppConfig {
+            prompt_roots: (0..MAX_PROMPT_ROOTS + 10)
+                .map(|index| format!(r"D:\prompts\{index}"))
+                .collect(),
+            ..AppConfig::default()
+        };
+        let normalized = config.normalized();
+        assert_eq!(normalized.prompt_roots.len(), MAX_PROMPT_ROOTS);
+        assert_eq!(normalized.prompt_roots[0], r"D:\prompts\0");
     }
 
     #[test]

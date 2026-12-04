@@ -3,10 +3,14 @@ import {
   cacheUsagePercent,
   DEFAULT_EXCLUDE_PATTERNS,
   excludePatternsToText,
+  MAX_PROMPT_ROOTS,
+  mergePromptRoots,
   normalizeCacheLimitMb,
+  normalizePromptRoot,
   normalizeQuality,
   openSettingsFromUrl,
   parseExcludePatterns,
+  removePromptRoot,
   requiresRescan,
 } from '../src/settings/model.ts'
 
@@ -82,6 +86,33 @@ test('深さの変更は再走査が必要、有効 / 無効は不要', () => {
       { excludePatterns: ['node_modules'], depthByRoot: { 1: 1 } },
     ),
   ).toBe(false)
+})
+
+// ---------------------------------------------------------------------------
+// プロンプト工房のルート（#116）
+// ---------------------------------------------------------------------------
+
+test('プロンプトルートは空白・引用符・末尾の区切りを落とす', () => {
+  expect(normalizePromptRoot('  "D:\\work\\prompts\\"  ')).toBe('D:\\work\\prompts')
+  expect(normalizePromptRoot('D:\\')).toBe('D:\\')
+  expect(normalizePromptRoot('   ')).toBe('')
+})
+
+test('プロンプトルートは大文字小文字と区切り文字の違いを重複として畳む', () => {
+  const merged = mergePromptRoots(
+    ['D:\\work\\prompts'],
+    ['  d:/work/PROMPTS/  ', 'D:\\Other', ''],
+  )
+  expect(merged).toEqual(['D:\\work\\prompts', 'D:\\Other'])
+})
+
+test('プロンプトルートは上限までで、削除は表記ゆれを無視する', () => {
+  const many = Array.from({ length: MAX_PROMPT_ROOTS + 5 }, (_, index) => `D:\\p\\${index}`)
+  expect(mergePromptRoots([], many)).toHaveLength(MAX_PROMPT_ROOTS)
+
+  expect(removePromptRoot(['D:\\work\\prompts', 'D:\\Other'], 'd:/work/PROMPTS/')).toEqual([
+    'D:\\Other',
+  ])
 })
 
 // ---------------------------------------------------------------------------

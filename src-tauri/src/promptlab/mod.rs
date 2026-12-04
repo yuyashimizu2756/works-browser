@@ -4,5 +4,6 @@
 //! UI から使うときは [`chunk::chunk_prompt`] を呼ぶ。
 
 pub mod chunk;
+pub mod library;
 
 pub use chunk::{chunk_prompt, role_of, Chunk, Role};

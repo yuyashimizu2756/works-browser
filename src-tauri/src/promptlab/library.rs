@@ -1,0 +1,741 @@
+//! プロンプト工房のライブラリ走査（#116）。
+//!
+//! 設定 `prompt_roots` のフォルダを読み、H3 のバッチフォルダ
+//! （`<batch>/prompts/<id>.txt` + `clips/<id>_*.mp4` + `index.json`）を
+//! 1 件ずつ [`PromptItem`] にまとめる。
+//!
+//! - 索引 DB（`roots` / `works` / `files`）には一切触れない。既存のライブラリを
+//!   汚さないための独立した走査。
+//! - ルート未設定・フォルダ欠損・空プロンプト・壊れた `index.json` でも止まらない。
+//!   欠損や読めなかったファイルは件数（`missing_*`）と `errors` に残す。
+//! - `clips/<id>_*.mp4` は既知の id（prompt のファイル名 / `index.json` の `id`）と
+//!   前方一致で対応づける。id に `_` を含んでも壊れないよう、**長い id を優先**する。
+//!   `__norm` 付きの派生クリップは数えない（本体だけを 1 件として扱う）。
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::index::db;
+
+/// `index.json` 1 件のうち、ライブラリに必要な項目だけを読む。
+#[derive(Debug, Default, Deserialize)]
+struct IndexEntry {
+    #[serde(default)]
+    id: Option<String>,
+    /// 参照画像（`ref`）のファイル名。`ref` は Rust の予約語なので別名にする。
+    #[serde(default, rename = "ref")]
+    reference: Option<String>,
+    #[serde(default)]
+    face_sim: Option<f64>,
+}
+
+/// 1 件分の走査結果。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PromptItem {
+    /// バッチ内の id（`prompts/<id>.txt` のファイル名 / `index.json` の `id`）。
+    pub id: String,
+    /// 設定されたプロンプトルート（表示用パス）。
+    pub root: String,
+    /// バッチフォルダの名前。
+    pub batch: String,
+    /// バッチフォルダの絶対パス（表示用）。
+    pub batch_path: String,
+    /// プロンプトのテキスト。ファイルが無い・読めない場合は `None`。
+    /// 空ファイルは `Some("")`（「空プロンプト」と「ファイル欠損」を区別する）。
+    pub prompt: Option<String>,
+    /// プロンプトファイルの絶対パス（空プロンプトでも入る）。
+    pub prompt_path: Option<String>,
+    /// 最初のクリップの絶対パス（無ければ `None`）。
+    pub clip_path: Option<String>,
+    /// 一致したクリップの絶対パス（`__norm` を除く・名前順）。
+    pub clips: Vec<String>,
+    /// `index.json` の `ref`（参照画像）。未設定は `None`。
+    pub reference: Option<String>,
+    /// `index.json` の `face_sim`。未設定は `None`。
+    pub face_sim: Option<f64>,
+}
+
+/// 件数のまとまり（ルート別・全体で共通）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct PromptCounts {
+    /// 見つかったバッチフォルダ数。
+    pub batches: u64,
+    /// id の数（prompt / clip / index.json の和集合）。
+    pub items: u64,
+    /// 読めたプロンプトファイル数（空ファイルも含む）。
+    pub prompts: u64,
+    /// 一致したクリップファイル数（`__norm` を除く実ファイル）。
+    pub clips: u64,
+    /// `ref` がある件数。
+    pub with_ref: u64,
+    /// `face_sim` がある件数。
+    pub with_face_sim: u64,
+    /// プロンプトが無い（または読めない）件数。
+    pub missing_prompts: u64,
+    /// クリップが 1 本も無い件数。
+    pub missing_clips: u64,
+    /// プロンプトはあるが中身が空の件数。
+    pub empty_prompts: u64,
+}
+
+impl PromptCounts {
+    fn add(&mut self, other: &Self) {
+        self.batches += other.batches;
+        self.items += other.items;
+        self.prompts += other.prompts;
+        self.clips += other.clips;
+        self.with_ref += other.with_ref;
+        self.with_face_sim += other.with_face_sim;
+        self.missing_prompts += other.missing_prompts;
+        self.missing_clips += other.missing_clips;
+        self.empty_prompts += other.empty_prompts;
+    }
+}
+
+/// 1 つのプロンプトルートの結果。
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptRootSummary {
+    /// 設定されたパス（表示用）。
+    pub path: String,
+    /// フォルダが存在するか。存在しない・フォルダでない場合は `false`。
+    pub exists: bool,
+    /// 走査できなかった理由（欠損・権限なしなど）。
+    pub error: Option<String>,
+    /// このルートの件数。
+    pub counts: PromptCounts,
+}
+
+/// `scan_prompt_roots` の戻り値。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PromptScanSummary {
+    /// ルート別の結果（設定順）。
+    pub roots: Vec<PromptRootSummary>,
+    /// 全ルートの合計。UI の件数表示はこれを使う。
+    pub totals: PromptCounts,
+    /// 存在しなかったルートの数。
+    pub missing_roots: u64,
+    /// 走査にかかった時間（ミリ秒）。
+    pub duration_ms: u64,
+    /// 読めなかったファイルなどの注意（最大 [`MAX_ERRORS`] 件）。
+    pub errors: Vec<String>,
+    /// 見つかった項目（ルート順 → バッチ名順 → id 順）。
+    pub entries: Vec<PromptItem>,
+}
+
+/// `errors` に残す最大件数（壊れたフォルダで UI が巨大にならないように）。
+const MAX_ERRORS: usize = 20;
+
+/// プロンプト 1 ファイルの上限。これを超えるファイルは読まずに欠損扱いにする。
+const MAX_PROMPT_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct ItemBuilder {
+    prompt_path: Option<PathBuf>,
+    prompt: Option<String>,
+    clips: Vec<PathBuf>,
+    reference: Option<String>,
+    face_sim: Option<f64>,
+}
+
+/// 設定されたプロンプトルートをすべて走査する。
+///
+/// ルートが空なら空のサマリを返す（エラーにしない）。1 つのルートが欠損・
+/// 権限なしでも、残りのルートは走査する。
+pub fn scan(prompt_roots: &[String]) -> PromptScanSummary {
+    let started = Instant::now();
+    let mut summary = PromptScanSummary::default();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for root in prompt_roots {
+        let path = Path::new(root);
+        let display = db::display_path(path);
+        // 設定は `config::normalized` で畳んでいるが、直接呼ばれても二重走査しない。
+        let key = display.replace('/', "\\").to_lowercase();
+        if key.trim().is_empty() || !seen.insert(key) {
+            continue;
+        }
+
+        let root_summary = scan_root(path, display, &mut summary.entries, &mut summary.errors);
+        if root_summary.exists {
+            summary.totals.add(&root_summary.counts);
+        } else {
+            summary.missing_roots += 1;
+        }
+        summary.roots.push(root_summary);
+    }
+
+    summary.duration_ms = started.elapsed().as_millis() as u64;
+    summary
+}
+
+fn scan_root(
+    path: &Path,
+    display: String,
+    entries: &mut Vec<PromptItem>,
+    errors: &mut Vec<String>,
+) -> PromptRootSummary {
+    let mut summary = PromptRootSummary {
+        path: display,
+        exists: false,
+        error: None,
+        counts: PromptCounts::default(),
+    };
+
+    match fs::metadata(path) {
+        Err(source) => {
+            let message = format!("フォルダが見つかりません: {}: {source}", summary.path);
+            summary.error = Some(message.clone());
+            push_error(errors, message);
+            return summary;
+        }
+        Ok(meta) if !meta.is_dir() => {
+            let message = format!("フォルダではありません: {}", summary.path);
+            summary.error = Some(message.clone());
+            push_error(errors, message);
+            return summary;
+        }
+        Ok(_) => {
+            summary.exists = true;
+        }
+    }
+
+    for batch in batch_dirs(path, errors) {
+        summary.counts.batches += 1;
+        let counts = scan_batch(&batch, &summary.path, entries, errors);
+        summary.counts.add(&counts);
+    }
+
+    summary
+}
+
+/// ルート直下、または 1 階層下のバッチフォルダを返す（名前順）。
+///
+/// ルート自身がバッチ（`prompts/` か `clips/` を持つ）ならそれだけを使う。
+/// `index.json` だけのフォルダ（参照画像の置き場など）はバッチにしない。
+fn batch_dirs(root: &Path, errors: &mut Vec<String>) -> Vec<PathBuf> {
+    if is_batch_dir(root) {
+        return vec![root.to_path_buf()];
+    }
+
+    let read = match fs::read_dir(root) {
+        Ok(read) => read,
+        Err(source) => {
+            push_error(
+                errors,
+                format!("フォルダを開けません: {}: {source}", db::display_path(root)),
+            );
+            return Vec::new();
+        }
+    };
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for entry in read.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+            continue;
+        }
+        // 隠しフォルダ（`.git` など）は走査しない。
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if is_batch_dir(&path) {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+fn is_batch_dir(dir: &Path) -> bool {
+    dir.join("prompts").is_dir() || dir.join("clips").is_dir()
+}
+
+/// 1 つのバッチフォルダを走査して件数を返す。項目は `entries` に積む。
+fn scan_batch(
+    batch: &Path,
+    root_label: &str,
+    entries: &mut Vec<PromptItem>,
+    errors: &mut Vec<String>,
+) -> PromptCounts {
+    let mut builders: BTreeMap<String, ItemBuilder> = BTreeMap::new();
+    read_prompts(batch, &mut builders, errors);
+    read_index(batch, &mut builders, errors);
+    attach_clips(batch, &mut builders);
+
+    let batch_name = batch
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| db::display_path(batch));
+    let batch_path = db::display_path(batch);
+
+    let mut counts = PromptCounts::default();
+    for (id, builder) in builders {
+        let mut clips: Vec<String> = builder
+            .clips
+            .iter()
+            .map(|path| db::display_path(path))
+            .collect();
+        clips.sort();
+
+        let item = PromptItem {
+            id,
+            root: root_label.to_string(),
+            batch: batch_name.clone(),
+            batch_path: batch_path.clone(),
+            prompt: builder.prompt,
+            prompt_path: builder.prompt_path.map(|path| db::display_path(&path)),
+            clip_path: clips.first().cloned(),
+            clips,
+            reference: builder.reference,
+            face_sim: builder.face_sim,
+        };
+
+        counts.items += 1;
+        match item.prompt.as_deref() {
+            Some(text) => {
+                counts.prompts += 1;
+                if text.trim().is_empty() {
+                    counts.empty_prompts += 1;
+                }
+            }
+            None => {
+                counts.missing_prompts += 1;
+            }
+        }
+        counts.clips += item.clips.len() as u64;
+        if item.clips.is_empty() {
+            counts.missing_clips += 1;
+        }
+        if item.reference.is_some() {
+            counts.with_ref += 1;
+        }
+        if item.face_sim.is_some() {
+            counts.with_face_sim += 1;
+        }
+
+        entries.push(item);
+    }
+
+    counts
+}
+
+/// `prompts/<id>.txt` を読み、id → ビルダーにプロンプトを入れる。
+fn read_prompts(
+    batch: &Path,
+    builders: &mut BTreeMap<String, ItemBuilder>,
+    errors: &mut Vec<String>,
+) {
+    let dir = batch.join("prompts");
+    // `prompts/` が無いのは正常（clips だけのバッチもある）。
+    let Ok(read) = fs::read_dir(&dir) else {
+        return;
+    };
+
+    for entry in read.flatten() {
+        let path = entry.path();
+        let is_txt = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"));
+        if !is_txt || !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
+            continue;
+        }
+        let Some(id) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+
+        let builder = builders.entry(id).or_default();
+        builder.prompt_path = Some(path.clone());
+        match read_prompt_text(&path) {
+            Ok(text) => builder.prompt = Some(text),
+            Err(source) => {
+                push_error(
+                    errors,
+                    format!(
+                        "プロンプトを読めません: {}: {source}",
+                        db::display_path(&path)
+                    ),
+                );
+                builder.prompt = None;
+            }
+        }
+    }
+}
+
+fn read_prompt_text(path: &Path) -> io::Result<String> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_PROMPT_BYTES {
+        return Err(io::Error::other("ファイルが大きすぎます"));
+    }
+    let bytes = fs::read(path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    // BOM と前後の空白・改行を落とす。空プロンプトは `Some("")` になる。
+    Ok(text.trim_start_matches('\u{feff}').trim().to_string())
+}
+
+/// `index.json` の `id` / `ref` / `face_sim` を読む。壊れていても走査は続ける。
+fn read_index(
+    batch: &Path,
+    builders: &mut BTreeMap<String, ItemBuilder>,
+    errors: &mut Vec<String>,
+) {
+    let path = batch.join("index.json");
+    if !path.is_file() {
+        return;
+    }
+
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(source) => {
+            push_error(
+                errors,
+                format!(
+                    "index.json を読めません: {}: {source}",
+                    db::display_path(&path)
+                ),
+            );
+            return;
+        }
+    };
+    let parsed: Vec<IndexEntry> = match serde_json::from_slice(&bytes) {
+        Ok(parsed) => parsed,
+        Err(source) => {
+            push_error(
+                errors,
+                format!(
+                    "index.json を解析できません: {}: {source}",
+                    db::display_path(&path)
+                ),
+            );
+            return;
+        }
+    };
+
+    for entry in parsed {
+        let Some(id) = entry
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let builder = builders.entry(id.to_string()).or_default();
+        if let Some(reference) = entry
+            .reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            builder.reference = Some(reference.to_string());
+        }
+        if let Some(face_sim) = entry.face_sim.filter(|value| value.is_finite()) {
+            builder.face_sim = Some(face_sim);
+        }
+    }
+}
+
+/// `clips/<id>_*.mp4` を既知の id に対応づける。
+///
+/// id 自体に `_` が含まれる（`p01_wall_undress`）ため、単純な分割ではなく
+/// 「`<id>_` で始まる」かつ「最も長い id」を選ぶ。`__norm` の派生は数えない。
+fn attach_clips(batch: &Path, builders: &mut BTreeMap<String, ItemBuilder>) {
+    let dir = batch.join("clips");
+    let Ok(read) = fs::read_dir(&dir) else {
+        return;
+    };
+
+    // 長い id を先に比較する（`p01_wall` より `p01_wall_undress` を優先）。
+    let mut ids: Vec<(String, String)> = builders
+        .keys()
+        .map(|id| (id.clone(), id.to_lowercase()))
+        .collect();
+    ids.sort_by(|(left, _), (right, _)| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+
+    for entry in read.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let lower_name = name.to_lowercase();
+        if !lower_name.ends_with(".mp4") || lower_name.contains("__norm") {
+            continue;
+        }
+        let matched = ids.iter().find(|(_, lower_id)| {
+            lower_name
+                .strip_prefix(lower_id.as_str())
+                .is_some_and(|rest| rest.starts_with('_'))
+        });
+        let Some((id, _)) = matched else {
+            continue;
+        };
+        if let Some(builder) = builders.get_mut(id) {
+            builder.clips.push(path);
+        }
+    }
+
+    // 念のため、ディレクトリの列挙順に依存しないよう名前順にそろえる。
+    for builder in builders.values_mut() {
+        builder.clips.sort();
+    }
+}
+
+fn push_error(errors: &mut Vec<String>, message: String) {
+    if errors.len() < MAX_ERRORS {
+        errors.push(message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn write(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    fn touch(path: &Path) {
+        write(path, "");
+    }
+
+    fn roots(dir: &Path) -> Vec<String> {
+        vec![db::display_path(dir)]
+    }
+
+    #[test]
+    fn no_roots_returns_empty_summary() {
+        let summary = scan(&[]);
+        assert!(summary.roots.is_empty());
+        assert!(summary.entries.is_empty());
+        assert_eq!(summary.totals.items, 0);
+        assert_eq!(summary.missing_roots, 0);
+        assert!(summary.errors.is_empty());
+    }
+
+    #[test]
+    fn missing_root_is_reported_without_failing() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        let summary = scan(&roots(&missing));
+
+        assert_eq!(summary.missing_roots, 1);
+        assert_eq!(summary.roots.len(), 1);
+        assert!(!summary.roots[0].exists);
+        assert!(summary.roots[0].error.is_some());
+        assert!(!summary.errors.is_empty());
+        assert!(summary.entries.is_empty());
+    }
+
+    #[test]
+    fn file_root_is_reported_as_not_a_folder() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("not-a-folder.txt");
+        write(&file, "hello");
+
+        let summary = scan(&roots(&file));
+        assert_eq!(summary.missing_roots, 1);
+        assert!(!summary.roots[0].exists);
+        assert!(summary.roots[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("フォルダではありません"));
+    }
+
+    #[test]
+    fn scans_prompts_clips_and_index_with_counts() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch_a");
+        write(&batch.join("prompts").join("p01.txt"), "line one");
+        write(&batch.join("prompts").join("p02.txt"), "");
+        write(&batch.join("prompts").join("p09.txt"), "prompt only");
+        touch(&batch.join("clips").join("p01_00001_.mp4"));
+        touch(&batch.join("clips").join("p01_00002_.mp4"));
+        touch(&batch.join("clips").join("p02_00001_.mp4"));
+        touch(&batch.join("clips").join("p02_00001__norm.mp4"));
+        touch(&batch.join("clips").join("orphan_99999_.mp4"));
+        write(
+            &batch.join("index.json"),
+            r#"[
+              {"id":"p01","ref":"ref_a.jpg","face_sim":0.51},
+              {"id":"p02","face_sim":0.62},
+              {"id":"p03","ref":"ref_c.jpg"}
+            ]"#,
+        );
+
+        let summary = scan(&roots(dir.path()));
+
+        assert_eq!(summary.missing_roots, 0);
+        assert_eq!(summary.totals.batches, 1);
+        assert_eq!(summary.totals.items, 4, "p01/p02/p03/p09 の和集合");
+        assert_eq!(summary.totals.prompts, 3);
+        assert_eq!(summary.totals.empty_prompts, 1);
+        assert_eq!(summary.totals.missing_prompts, 1, "p03 は index のみ");
+        assert_eq!(summary.totals.clips, 3, "__norm と孤立クリップは数えない");
+        assert_eq!(summary.totals.missing_clips, 2, "p03 と p09");
+        assert_eq!(summary.totals.with_ref, 2);
+        assert_eq!(summary.totals.with_face_sim, 2);
+
+        let items: BTreeMap<&str, &PromptItem> = summary
+            .entries
+            .iter()
+            .map(|item| (item.id.as_str(), item))
+            .collect();
+        assert_eq!(items["p01"].prompt.as_deref(), Some("line one"));
+        assert_eq!(items["p01"].clips.len(), 2);
+        assert_eq!(items["p01"].reference.as_deref(), Some("ref_a.jpg"));
+        assert_eq!(items["p02"].prompt.as_deref(), Some(""));
+        assert_eq!(items["p02"].face_sim, Some(0.62));
+        assert!(items["p03"].prompt.is_none());
+        assert!(items["p03"].clips.is_empty());
+        assert_eq!(items["p09"].clip_path, None);
+        assert!(items["p01"].batch_path.ends_with("batch_a"));
+    }
+
+    #[test]
+    fn root_can_be_a_single_batch_folder() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch_self");
+        write(&batch.join("prompts").join("only.txt"), "just one");
+        touch(&batch.join("clips").join("only_00001_.mp4"));
+
+        let summary = scan(&roots(&batch));
+        assert_eq!(summary.totals.batches, 1);
+        assert_eq!(summary.totals.items, 1);
+        assert_eq!(summary.totals.prompts, 1);
+        assert_eq!(summary.totals.clips, 1);
+        assert_eq!(summary.entries[0].batch, "batch_self");
+    }
+
+    #[test]
+    fn scans_multiple_batches_under_a_root() {
+        let dir = TempDir::new().unwrap();
+        for name in ["batch_b", "batch_a"] {
+            let batch = dir.path().join(name);
+            write(&batch.join("prompts").join(format!("{name}_001.txt")), name);
+            touch(&batch.join("clips").join(format!("{name}_001_00001_.mp4")));
+        }
+        // index.json だけのフォルダはバッチ扱いしない。
+        write(
+            &dir.path().join("refs").join("index.json"),
+            r#"[{"id":"ref_only","ref":"x.jpg"}]"#,
+        );
+
+        let summary = scan(&roots(dir.path()));
+        assert_eq!(summary.totals.batches, 2);
+        assert_eq!(summary.totals.items, 2);
+        assert!(
+            summary
+                .entries
+                .iter()
+                .all(|item| item.batch.starts_with("batch_")),
+            "index.json だけの refs は含めない"
+        );
+    }
+
+    #[test]
+    fn clip_ids_prefer_the_longest_match() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch");
+        write(&batch.join("prompts").join("p01_wall.txt"), "short");
+        write(&batch.join("prompts").join("p01_wall_undress.txt"), "long");
+        touch(&batch.join("clips").join("p01_wall_00001_.mp4"));
+        touch(&batch.join("clips").join("p01_wall_undress_00002_.mp4"));
+
+        let summary = scan(&roots(&batch));
+        let items: BTreeMap<&str, &PromptItem> = summary
+            .entries
+            .iter()
+            .map(|item| (item.id.as_str(), item))
+            .collect();
+        assert_eq!(items["p01_wall"].clips.len(), 1);
+        assert_eq!(items["p01_wall_undress"].clips.len(), 1);
+        assert_eq!(summary.totals.clips, 2);
+    }
+
+    #[test]
+    fn broken_index_json_does_not_stop_the_scan() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch");
+        write(&batch.join("prompts").join("p01.txt"), "ok");
+        write(&batch.join("index.json"), "{ not json");
+        touch(&batch.join("clips").join("p01_00001_.mp4"));
+
+        let summary = scan(&roots(&batch));
+        assert_eq!(summary.totals.items, 1);
+        assert_eq!(summary.totals.prompts, 1);
+        assert_eq!(summary.totals.clips, 1);
+        assert!(summary
+            .errors
+            .iter()
+            .any(|error| error.contains("index.json")));
+    }
+
+    /// プロトタイプ相当（190 件）のバッチでも件数がずれない。
+    #[test]
+    fn scans_190_entries_with_expected_counts() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch_190");
+        fs::create_dir_all(batch.join("prompts")).unwrap();
+        fs::create_dir_all(batch.join("clips")).unwrap();
+
+        let mut index = String::from("[\n");
+        for number in 0..190 {
+            let id = format!("p{number:03}");
+            write(&batch.join("prompts").join(format!("{id}.txt")), &id);
+            touch(&batch.join("clips").join(format!("{id}_00001_.mp4")));
+            if number > 0 {
+                index.push_str(",\n");
+            }
+            if number % 2 == 0 {
+                index.push_str(&format!(
+                    r#"  {{"id":"{id}","ref":"ref.jpg","face_sim":0.5}}"#
+                ));
+            } else {
+                index.push_str(&format!(r#"  {{"id":"{id}","face_sim":0.6}}"#));
+            }
+        }
+        index.push_str("\n]");
+        write(&batch.join("index.json"), &index);
+
+        let summary = scan(&roots(dir.path()));
+        assert_eq!(summary.totals.batches, 1);
+        assert_eq!(summary.totals.items, 190);
+        assert_eq!(summary.totals.prompts, 190);
+        assert_eq!(summary.totals.clips, 190);
+        assert_eq!(summary.totals.with_ref, 95);
+        assert_eq!(summary.totals.with_face_sim, 190);
+        assert_eq!(summary.totals.missing_prompts, 0);
+        assert_eq!(summary.totals.missing_clips, 0);
+        assert_eq!(summary.entries.len(), 190);
+    }
+
+    #[test]
+    fn duplicate_roots_are_scanned_once() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch");
+        write(&batch.join("prompts").join("p01.txt"), "x");
+        let root = db::display_path(&batch);
+        let summary = scan(&[root.clone(), root.to_uppercase()]);
+
+        assert_eq!(summary.roots.len(), 1);
+        assert_eq!(summary.totals.items, 1);
+    }
+}
