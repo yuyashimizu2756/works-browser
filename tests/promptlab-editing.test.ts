@@ -96,7 +96,6 @@ describe('#120 下書きの保存と復元', () => {
     const source = original()
     const draft = loadPromptDraft('test', source)
     expect(draft.adopted.map((c) => c.text)).toEqual(['text a', 'text b', 'text c'])
-    expect(draft.candidates).toEqual([])
     expect(hasPromptDraft('test')).toBe(false)
   })
 
@@ -104,7 +103,6 @@ describe('#120 下書きの保存と復元', () => {
     const source = original()
     const draft = {
       adopted: [editable('c', 1.25), editable('a'), editable('b')],
-      candidates: [editable('x')],
     }
     savePromptDraft('test', source, draft)
     expect(hasPromptDraft('test')).toBe(true)
@@ -112,14 +110,12 @@ describe('#120 下書きの保存と復元', () => {
     const restored = loadPromptDraft('test', source)
     expect(restored.adopted.map((c) => c.id)).toEqual(['c', 'a', 'b'])
     expect(restored.adopted[0].weight).toBe(1.25)
-    expect(restored.candidates.map((c) => c.text)).toEqual(['text x'])
   })
 
   it('キーごとに別の下書きを持つ', () => {
     const source = original()
     savePromptDraft('first', source, {
       adopted: [editable('a', 0.8), editable('b'), editable('c')],
-      candidates: [],
     })
     expect(loadPromptDraft('second', source).adopted.map((c) => c.text)).toEqual([
       'text a',
@@ -133,7 +129,6 @@ describe('#120 下書きの保存と復元', () => {
     const source = original()
     savePromptDraft('test', source, {
       adopted: [editable('c'), editable('a', 0.5)],
-      candidates: [],
     })
     expect(window.localStorage.getItem(promptDraftKey('test'))).not.toBeNull()
 
@@ -160,7 +155,6 @@ describe('#120 下書きの保存と復元', () => {
     const source = original()
     savePromptDraft('test', source, {
       adopted: toEditableChips(source),
-      candidates: [],
     })
     expect(hasPromptDraft('test')).toBe(false)
   })
@@ -175,7 +169,6 @@ describe('#120 下書きの保存と復元', () => {
           { id: 'dup', text: 'same id 1', role: 'camera', weight: 1 },
           { id: 'dup', text: 'same id 2', role: 'light', weight: 0.1 },
         ],
-        candidates: [],
       }),
     )
     const restored = loadPromptDraft('test', source)
@@ -184,9 +177,9 @@ describe('#120 下書きの保存と復元', () => {
     expect(new Set(restored.adopted.map((c) => c.id)).size).toBe(3)
   })
 
-  it('候補だけが残っていれば「元に戻す」対象（未保存の変更）になる', () => {
+  it('元の内容と違えば「元に戻す」対象（未保存の変更）になる', () => {
     const source = original()
-    const draft = { adopted: toEditableChips(source), candidates: [editable('x')] }
+    const draft = { adopted: [editable('x')] }
     expect(isPromptDraftPristine(source, draft)).toBe(false)
     savePromptDraft('test', source, draft)
     expect(hasPromptDraft('test')).toBe(true)

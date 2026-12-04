@@ -4,6 +4,7 @@
  * - ロール色つきのチップ一覧（ID / CAM / STYLE / LIGHT / SAY / AUD / ACT）
  * - ドラッグ並べ替え + Alt+↑↓ のキーボード並べ替え
  * - クリックでポップオーバー（全文・weight 0.5–1.5・候補へ移動・ブクマ保存）
+ * - 行末の戻すボタン / ポップオーバー / 候補一覧へのドラッグで候補へ移動（#133）
  * - 編集状態は下書きとして保存し、「元に戻す」で元プロンプトへ戻す
  *
  * 保存先は #122 の `PromptComposition`（採用 + ネガティブ）で、下書きだけを
@@ -11,7 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, DragEvent, KeyboardEvent } from 'react'
-import { RotateCcw } from 'lucide-react'
+import { RotateCcw, Undo2 } from 'lucide-react'
 import {
   formatPromptWeight,
   type PromptChip,
@@ -20,6 +21,7 @@ import { ChipPopover } from './ChipPopover'
 import {
   chipSignature,
   clearPromptDraft,
+  hasPromptDraft,
   isPromptDraftPristine,
   loadPromptDraft,
   moveChipBeside,
@@ -46,6 +48,8 @@ export type PromptEditorProps = {
   /** 下書きの保存キー。未指定は構成全体の 1 本。 */
   draftId?: string
   onAdoptedChange: (adopted: PromptChip[]) => void
+  /** 採用チップを候補へ戻す（#133 の候補ボードが受け取る）。 */
+  onDemote: (index: number) => void
   /** 現在の構成をブクマへ保存する（#122）。 */
   onSaveBookmark: () => void
   /** 画面ヘッダーの status 表示に出す短い通知。 */
@@ -54,7 +58,6 @@ export type PromptEditorProps = {
 
 type OpenChip = {
   id: string
-  zone: 'adopted' | 'candidate'
   anchor: DOMRect | null
 }
 
@@ -64,6 +67,7 @@ export function PromptEditor({
   original,
   draftId,
   onAdoptedChange,
+  onDemote,
   onSaveBookmark,
   onStatus,
 }: PromptEditorProps) {
@@ -81,6 +85,7 @@ export function PromptEditor({
   const chipRefs = useRef(new Map<string, HTMLButtonElement>())
   const lastSignature = useRef(chipSignature(draft.adopted))
   const initialPropSignature = useRef<string | null>(chipSignature(adopted))
+  const hasLocalEdit = useRef(false)
   const onAdoptedChangeRef = useRef(onAdoptedChange)
   const onStatusRef = useRef(onStatus)
   onAdoptedChangeRef.current = onAdoptedChange
@@ -107,7 +112,10 @@ export function PromptEditor({
     }
     if (signature === lastSignature.current) return
     lastSignature.current = signature
-    setDraft({ adopted: toEditableChips(adopted), candidates: [] })
+    const next: EditableDraft = { adopted: toEditableChips(adopted) }
+    setDraft(next)
+    // 並べ替え・weight を編集した後なら、候補からの採用やドラッグ移動も下書きへ追随させる。
+    if (hasLocalEdit.current) savePromptDraft(storageKey, original, next)
   }, [adopted])
 
   // キーボードで並べ替えたあと、同じチップにフォーカスを残す。
@@ -120,6 +128,7 @@ export function PromptEditor({
   const commit = useCallback(
     (next: EditableDraft) => {
       setDraft(next)
+      hasLocalEdit.current = true
       const plain = toPromptChips(next.adopted)
       lastSignature.current = chipSignature(plain)
       onAdoptedChangeRef.current(plain)
@@ -128,9 +137,9 @@ export function PromptEditor({
     [original, storageKey],
   )
 
-  const openAt = useCallback((chip: EditableChip, zone: OpenChip['zone'], element: HTMLElement) => {
+  const openAt = useCallback((chip: EditableChip, element: HTMLElement) => {
     const rect = element.getBoundingClientRect()
-    setOpenChip((current) => (current?.id === chip.id ? null : { id: chip.id, zone, anchor: rect }))
+    setOpenChip((current) => (current?.id === chip.id ? null : { id: chip.id, anchor: rect }))
   }, [])
 
   /** Esc・外側クリックで閉じたときは、開いたチップへフォーカスを戻す。 */
@@ -151,16 +160,21 @@ export function PromptEditor({
     [commit, draft],
   )
 
-  const handleDragStart = useCallback((event: DragEvent<HTMLElement>, chip: EditableChip) => {
-    setDraggingId(chip.id)
-    setOpenChip(null)
-    event.dataTransfer.effectAllowed = 'move'
-    try {
-      event.dataTransfer.setData('text/plain', chip.id)
-    } catch {
-      // jsdom など dataTransfer が最小限の環境でも並べ替えは動かす。
-    }
-  }, [])
+  const handleDragStart = useCallback(
+    (event: DragEvent<HTMLElement>, chip: EditableChip, index: number) => {
+      setDraggingId(chip.id)
+      setOpenChip(null)
+      event.dataTransfer.effectAllowed = 'move'
+      try {
+        event.dataTransfer.setData('text/plain', chip.text)
+        // #133: 候補一覧へドロップされたら「候補へ戻す」に使う。
+        event.dataTransfer.setData('application/x-promptlab-adopted', String(index))
+      } catch {
+        // jsdom など dataTransfer が最小限の環境でも並べ替えは動かす。
+      }
+    },
+    [],
+  )
 
   const clearDrag = useCallback(() => {
     setDraggingId(null)
@@ -216,9 +230,10 @@ export function PromptEditor({
 
   const handleReset = useCallback(() => {
     if (!dirty) return
-    const next: EditableDraft = { adopted: toEditableChips(original), candidates: [] }
+    const next: EditableDraft = { adopted: toEditableChips(original) }
     setDraft(next)
     lastSignature.current = chipSignature(next.adopted)
+    hasLocalEdit.current = false
     onAdoptedChangeRef.current(toPromptChips(next.adopted))
     clearPromptDraft(storageKey)
     onStatusRef.current?.('元のプロンプトに戻しました')
@@ -230,10 +245,30 @@ export function PromptEditor({
     onSaveBookmark()
   }, [onSaveBookmark])
 
+  /**
+   * 採用チップを候補へ戻す。#133 の候補ボードが正なので、削除は親の
+   * `onDemote(index)` に任せ、こちらは下書きを先に更新する。
+   */
+  const handleDemote = useCallback(
+    (index: number) => {
+      const chip = draft.adopted[index]
+      if (!chip) return
+      // すでに編集下書きがあるときだけ追随させる。候補ボード（#133）へ移した
+      // だけの状態で新しい下書きを作らない（再起動時に重複して戻さない）。
+      const persistDraft = hasLocalEdit.current || hasPromptDraft(storageKey)
+      const next: EditableDraft = { adopted: removeChip(draft.adopted, chip.id) }
+      setDraft(next)
+      hasLocalEdit.current = true
+      lastSignature.current = chipSignature(next.adopted)
+      if (persistDraft) savePromptDraft(storageKey, original, next)
+      onDemote(index)
+      onStatusRef.current?.('候補へ移動しました')
+    },
+    [draft.adopted, onDemote, original, storageKey],
+  )
+
   const open = openChip
-    ? (draft.adopted.find((chip) => chip.id === openChip.id) ??
-      draft.candidates.find((chip) => chip.id === openChip.id) ??
-      null)
+    ? (draft.adopted.find((chip) => chip.id === openChip.id) ?? null)
     : null
 
   return (
@@ -271,57 +306,27 @@ export function PromptEditor({
           </p>
         ) : (
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0" aria-label="採用チップ">
-            {draft.adopted.map((chip) => (
+            {draft.adopted.map((chip, index) => (
               <li key={chip.id} className="m-0">
                 <ChipButton
                   chip={chip}
+                  index={index}
                   dragging={draggingId === chip.id}
                   dropTarget={dropTarget?.id === chip.id ? dropTarget.after : null}
                   buttonRef={(element) => {
                     if (element) chipRefs.current.set(chip.id, element)
                     else chipRefs.current.delete(chip.id)
                   }}
-                  onClick={(element) => openAt(chip, 'adopted', element)}
+                  onClick={(element) => openAt(chip, element)}
+                  onDemote={() => handleDemote(index)}
                   onKeyDown={(event) => handleKeyDown(event, chip)}
-                  onDragStart={(event) => handleDragStart(event, chip)}
+                  onDragStart={(event) => handleDragStart(event, chip, index)}
                   onDragOver={(event) => handleDragOver(event, chip)}
                   onDragLeave={() =>
                     setDropTarget((current) => (current?.id === chip.id ? null : current))
                   }
                   onDrop={(event) => handleDrop(event, chip)}
                   onDragEnd={clearDrag}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <div className="mt-3 flex items-center gap-2">
-          <h3 className="m-0 text-[11px] font-semibold text-[var(--text-secondary)]">候補</h3>
-          <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
-            {draft.candidates.length}
-          </span>
-          <span className="text-[10px] text-[var(--text-tertiary)]">採用から移動したチップ</span>
-        </div>
-        {draft.candidates.length === 0 ? (
-          <p className="mt-1.5 mb-0 text-[11px] text-[var(--text-tertiary)]">
-            候補はありません。
-          </p>
-        ) : (
-          <ul
-            className="mt-1.5 mb-0 grid list-none grid-cols-2 gap-1.5 p-0"
-            aria-label="候補チップ"
-          >
-            {draft.candidates.map((chip) => (
-              <li key={chip.id} className="m-0 min-w-0">
-                <ChipButton
-                  chip={chip}
-                  candidate
-                  dragging={false}
-                  dropTarget={null}
-                  buttonRef={undefined}
-                  onClick={(element) => openAt(chip, 'candidate', element)}
-                  onKeyDown={(event) => handleKeyDown(event, chip)}
                 />
               </li>
             ))}
@@ -385,37 +390,21 @@ export function PromptEditor({
           chip={open}
           chipId={open.id}
           anchor={openChip.anchor}
-          zone={openChip.zone}
           onClose={closePopover}
           onChangeWeight={(weight) =>
             commit({
               ...draft,
               adopted: setChipWeight(draft.adopted, open.id, weight),
-              candidates: setChipWeight(draft.candidates, open.id, weight),
             })
           }
           onMove={() => {
-            if (openChip.zone === 'adopted') {
-              commit({
-                adopted: removeChip(draft.adopted, open.id),
-                candidates: [open, ...removeChip(draft.candidates, open.id)],
-              })
-              onStatusRef.current?.('候補へ移動しました')
-            } else {
-              commit({
-                adopted: [...draft.adopted, open],
-                candidates: removeChip(draft.candidates, open.id),
-              })
-              onStatusRef.current?.('採用に戻しました')
-            }
+            const index = draft.adopted.findIndex((chip) => chip.id === open.id)
+            if (index >= 0) handleDemote(index)
             setOpenChip(null)
           }}
           onBookmark={handleBookmark}
           onRemove={() => {
-            commit({
-              adopted: removeChip(draft.adopted, open.id),
-              candidates: removeChip(draft.candidates, open.id),
-            })
+            commit({ adopted: removeChip(draft.adopted, open.id) })
             setOpenChip(null)
             onStatusRef.current?.('チップを削除しました')
           }}
@@ -427,11 +416,12 @@ export function PromptEditor({
 
 type ChipButtonProps = {
   chip: EditableChip
-  candidate?: boolean
+  index: number
   dragging: boolean
   dropTarget: boolean | null
   buttonRef: ((element: HTMLButtonElement | null) => void) | undefined
   onClick: (element: HTMLElement) => void
+  onDemote: () => void
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void
   onDragStart?: (event: DragEvent<HTMLElement>) => void
   onDragOver?: (event: DragEvent<HTMLElement>) => void
@@ -442,11 +432,12 @@ type ChipButtonProps = {
 
 function ChipButton({
   chip,
-  candidate = false,
+  index,
   dragging,
   dropTarget,
   buttonRef,
   onClick,
+  onDemote,
   onKeyDown,
   onDragStart,
   onDragOver,
@@ -466,13 +457,9 @@ function ChipButton({
         : 'shadow-[inset_0_2px_0_var(--brand)]'
 
   return (
-    <button
-      ref={buttonRef}
-      type="button"
+    <div
+      draggable
       data-promptlab-chip={chip.id}
-      draggable={!candidate}
-      onClick={(event) => onClick(event.currentTarget)}
-      onKeyDown={onKeyDown}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -480,31 +467,53 @@ function ChipButton({
       onDragEnd={onDragEnd}
       style={style}
       className={[
-        'grid w-full min-w-0 cursor-grab grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-0.5 rounded-md border border-[var(--line)] border-l-2 bg-[var(--raised)] p-1.5 text-left transition-colors hover:border-[var(--line-strong)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]',
-        candidate ? 'cursor-pointer' : '',
+        'flex w-full min-w-0 cursor-grab items-start gap-1 rounded-md border border-[var(--line)] border-l-2 bg-[var(--raised)] transition-colors hover:border-[var(--line-strong)]',
         dragging ? 'opacity-40' : '',
         dropClass,
       ].join(' ')}
     >
-      <span
-        className="truncate text-[9px] font-bold tracking-[0.06em] uppercase"
-        style={{ color: ROLE_COLORS[chip.role] }}
+      <button
+        ref={buttonRef}
+        type="button"
+        data-promptlab-chip={chip.id}
+        aria-label={`「${chip.text}」を編集`}
+        onClick={(event) => onClick(event.currentTarget)}
+        onKeyDown={onKeyDown}
+        className="grid min-w-0 flex-1 cursor-grab grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-0.5 p-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
       >
-        {roleLabel(chip.role)}
-      </span>
-      <span
-        className={[
-          'font-mono text-[10px] tabular-nums',
-          Math.abs(chip.weight - 1) > 0.001
-            ? 'font-bold text-[var(--brand)]'
-            : 'text-[var(--text-tertiary)]',
-        ].join(' ')}
+        <span
+          className="truncate text-[9px] font-bold tracking-[0.06em] uppercase"
+          style={{ color: ROLE_COLORS[chip.role] }}
+        >
+          {roleLabel(chip.role)}
+        </span>
+        <span
+          className={[
+            'font-mono text-[10px] tabular-nums',
+            Math.abs(chip.weight - 1) > 0.001
+              ? 'font-bold text-[var(--brand)]'
+              : 'text-[var(--text-tertiary)]',
+          ].join(' ')}
+        >
+          {chip.weight.toFixed(2)}
+        </span>
+        <span className="col-span-2 line-clamp-3 text-[11px] leading-relaxed break-words text-[var(--text-secondary)]">
+          {chip.text}
+        </span>
+      </button>
+      <button
+        type="button"
+        data-promptlab-chip-demote={index}
+        onClick={(event) => {
+          event.stopPropagation()
+          onDemote()
+        }}
+        aria-label={`「${chip.text}」を候補へ戻す`}
+        title="候補へ戻す"
+        className="mt-1 mr-1 grid size-5 flex-none place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
       >
-        {chip.weight.toFixed(2)}
-      </span>
-      <span className="col-span-2 line-clamp-3 text-[11px] leading-relaxed break-words text-[var(--text-secondary)]">
-        {chip.text}
-      </span>
-    </button>
+        <Undo2 className="size-3" aria-hidden="true" />
+      </button>
+    </div>
   )
 }

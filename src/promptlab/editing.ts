@@ -1,10 +1,9 @@
 /**
  * #120: チップ編集のデータモデルと下書きの保存。
  *
- * 型・weight の正規化・ロールの語彙は #117 / #122 の `composition.ts` を正とし、
+ * 型・weight の正規化・ロールの語彙・採用⇄候補の移動は #117 / #122 / #133 を正とし、
  * ここでは編集に必要な ID・並べ替え・下書き（localStorage）だけを扱う。
- * DB（#118 の `pl_chunks`）が使えるようになったら、load / save だけを
- * Tauri コマンドへ差し替えれば呼び出し側は変えずに済む。
+ * 候補ペインのデータは #133 の `useCandidateBoard` が持つ（ここには持たない）。
  */
 import {
   normalizePromptChip,
@@ -17,7 +16,6 @@ export type EditableChip = PromptChip & { id: string }
 
 export type EditableDraft = {
   adopted: EditableChip[]
-  candidates: EditableChip[]
 }
 
 const DRAFT_PREFIX = 'works-browser.promptlab-draft:'
@@ -59,11 +57,11 @@ export function isPromptDraftPristine(
   original: readonly PromptChip[],
   draft: EditableDraft,
 ): boolean {
-  return draft.candidates.length === 0 && sameChips(original, draft.adopted)
+  return sameChips(original, draft.adopted)
 }
 
 function pristineDraft(fallback: readonly PromptChip[]): EditableDraft {
-  return { adopted: toEditableChips(fallback), candidates: [] }
+  return { adopted: toEditableChips(fallback) }
 }
 
 /* ------------------------------------------------------------------ reorder */
@@ -191,14 +189,9 @@ export function loadPromptDraft(
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return pristineDraft(fallback)
     const record = parsed as Record<string, unknown>
-    const seen = new Set<string>()
-    const adopted = sanitizeChipList(record.adopted, seen)
+    const adopted = sanitizeChipList(record.adopted, new Set<string>())
     if (!adopted) return pristineDraft(fallback)
-    const candidates = record.candidates === undefined
-      ? []
-      : sanitizeChipList(record.candidates, seen)
-    if (!candidates) return pristineDraft(fallback)
-    return { adopted, candidates }
+    return { adopted }
   } catch {
     return pristineDraft(fallback)
   }
@@ -222,12 +215,6 @@ export function savePromptDraft(
       JSON.stringify({
         version: 1,
         adopted: draft.adopted.map(({ id, text, role, weight }) => ({ id, text, role, weight })),
-        candidates: draft.candidates.map(({ id, text, role, weight }) => ({
-          id,
-          text,
-          role,
-          weight,
-        })),
         updatedAt: Date.now(),
       }),
     )

@@ -43,7 +43,6 @@ export type ChipPopoverProps = {
   /** 編集用の安定キー（表示 ID にだけ使う）。 */
   chipId: string
   anchor: DOMRect | null
-  zone: 'adopted' | 'candidate'
   onClose: () => void
   onChangeWeight: (weight: number) => void
   onMove: () => void
@@ -55,7 +54,6 @@ export function ChipPopover({
   chip,
   chipId,
   anchor,
-  zone,
   onClose,
   onChangeWeight,
   onMove,
@@ -110,7 +108,7 @@ export function ChipPopover({
           className="m-0 text-[11px] font-semibold tracking-[0.06em] uppercase"
           style={{ color: roleColor }}
         >
-          {roleLabel(chip.role)} ・ {zone === 'adopted' ? '採用中' : '候補'}
+          {roleLabel(chip.role)} ・ 採用中
         </p>
         <button
           type="button"
@@ -160,7 +158,7 @@ export function ChipPopover({
           className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--line-strong)] px-2 text-xs text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--text-primary)]"
         >
           <MoveRight className="size-3.5" aria-hidden="true" />
-          {zone === 'adopted' ? '候補へ移動' : '採用に戻す'}
+          候補へ移動
         </button>
         <button
           type="button"

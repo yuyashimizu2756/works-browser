@@ -22,11 +22,13 @@ function Harness({
   draftId,
   negative = [],
   onSave = () => {},
+  onDemote = () => {},
 }: {
   initial: PromptChip[]
   draftId?: string
   negative?: PromptChip[]
   onSave?: () => void
+  onDemote?: (index: number) => void
 }) {
   const [adopted, setAdopted] = useState<PromptChip[]>(initial)
   return (
@@ -36,13 +38,16 @@ function Harness({
       original={initial}
       draftId={draftId}
       onAdoptedChange={setAdopted}
+      onDemote={onDemote}
       onSaveBookmark={onSave}
     />
   )
 }
 
 function adoptedButtons(): HTMLElement[] {
-  return within(screen.getByRole('list', { name: '採用チップ' })).getAllByRole('button')
+  return within(screen.getByRole('list', { name: '採用チップ' })).getAllByRole('button', {
+    name: /を編集$/,
+  })
 }
 
 function preview(): string {
@@ -171,19 +176,26 @@ describe('#120 チップ編集 UI', () => {
     expect(window.localStorage.getItem(promptDraftKey('reset'))).toBeNull()
   })
 
-  it('候補へ移動して採用に戻せる', () => {
-    render(<Harness initial={sourceChips()} />)
+  it('チップの「候補へ戻す」で onDemote(index) を呼ぶ', () => {
+    const onDemote = vi.fn()
+    render(<Harness initial={sourceChips()} onDemote={onDemote} />)
 
-    fireEvent.click(adoptedButtons()[0])
+    fireEvent.click(
+      screen.getByRole('button', { name: '「Soft daylight (left).」を候補へ戻す' }),
+    )
+
+    expect(onDemote).toHaveBeenCalledWith(0)
+  })
+
+  it('ポップオーバーの「候補へ移動」も onDemote(index) を呼ぶ', () => {
+    const onDemote = vi.fn()
+    render(<Harness initial={sourceChips()} onDemote={onDemote} />)
+
+    fireEvent.click(adoptedButtons()[1])
     fireEvent.click(screen.getByRole('button', { name: '候補へ移動' }))
-    expect(adoptedButtons()).toHaveLength(2)
 
-    const candidates = screen.getByRole('list', { name: '候補チップ' })
-    fireEvent.click(within(candidates).getByRole('button', { name: /Soft daylight/ }))
-    fireEvent.click(screen.getByRole('button', { name: '採用に戻す' }))
-
-    expect(adoptedButtons()).toHaveLength(3)
-    expect(screen.queryByRole('list', { name: '候補チップ' })).toBeNull()
+    expect(onDemote).toHaveBeenCalledWith(1)
+    expect(screen.queryByRole('dialog', { name: 'チップを編集' })).toBeNull()
   })
 
   it('ポップオーバーから現在の構成のブクマ保存を呼ぶ', () => {
