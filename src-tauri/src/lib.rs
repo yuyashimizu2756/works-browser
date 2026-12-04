@@ -16,6 +16,7 @@ pub mod roots;
 pub mod settings;
 pub mod shield;
 pub mod tagsuggest;
+pub mod templates;
 pub mod thumbs;
 
 use commands::AppState;
@@ -196,8 +197,9 @@ pub fn run() {
             h3::h3_cancel,
             h3::h3_status,
             h3::h3_results,
-            // #137: H3 テンプレートのプリセット一覧
-            h3::list_h3_templates,
+            // #139: テンプレート一覧とサンプル（テンプレ置き場配下のみ）
+            templates::comfy_template_list,
+            templates::comfy_template_sample,
             commands::thumb_queue_size,
             commands::thumb_status,
             commands::retry_thumb,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { AlertTriangle, Dices, Loader2, Play, Square } from 'lucide-react'
@@ -41,9 +42,15 @@ export function composePromptText(chips: readonly PromptChip[], separator = ' ')
 export function H3GenerationPanel({
   composition,
   onResults,
+  templateButton,
+  templatePath,
 }: {
   composition: PromptComposition
   onResults: (results: H3Result[]) => void
+  /** #139: 生成ペイン上部に出すテンプレート選択ボタン。 */
+  templateButton?: ReactNode
+  /** #139: 選択中テンプレート（親のモーダルで更新される）。 */
+  templatePath?: string
 }) {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [width, setWidth] = useState(String(H3_DEFAULT_WIDTH))
@@ -61,9 +68,10 @@ export function H3GenerationPanel({
   const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
   const busy = starting || isH3Busy(job)
   const percent = h3Percent(job)
+  const selectedTemplatePath = (templatePath ?? config?.comfy_template_path ?? '').trim()
   const missingRealSettings = useMemo(
-    () => !demo && (!config?.comfy_output_dir.trim() || !config?.comfy_template_path.trim()),
-    [config, demo],
+    () => !demo && (!config?.comfy_output_dir.trim() || !selectedTemplatePath),
+    [config, demo, selectedTemplatePath],
   )
 
   const reloadResults = useCallback(async () => {
@@ -163,6 +171,7 @@ export function H3GenerationPanel({
           採用 {composition.adopted.length} 文 / ネガ {composition.negative.length} 文
         </span>
         {offline && <Badge variant="outline">デスクトップ版で生成できます</Badge>}
+        {templateButton && <div className="ml-auto min-w-0">{templateButton}</div>}
       </div>
 
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">

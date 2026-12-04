@@ -258,31 +258,46 @@ export type H3JobRequest = {
   demo?: boolean
 }
 
-/** #137: テンプレート置き場の 1 件（Rust の `H3TemplateEntry`）。 */
-export type H3TemplateEntry = {
-  /** 拡張子なしのファイル名（ドロップダウンの表示名）。 */
-  display_name: string
-  file_name: string
-  /** `comfy_template_path` にそのまま入れる絶対パス。 */
-  path: string
-  group: 'root' | 'advanced'
-  /** JSON を読めてオブジェクトだったか。false なら生成には使えない。 */
-  valid: boolean
-  error: string | null
-  checkpoint: string | null
-  loras: string[]
-  width: number | null
-  height: number | null
+/** #139: テンプレートのサンプル 1 件（Rust 側 `templates::TemplateSample`）。 */
+export type TemplateSample = {
+  /** テンプレ置き場からの相対パス。 */
+  file: string
+  /** 元にしたクリップ名（任意）。 */
+  clip: string | null
 }
 
-/** #137: `list_h3_templates` の戻り値。 */
-export type H3TemplateListing = {
+/** #139: テンプレート 1 件（Rust 側 `templates::TemplateEntry`）。 */
+export type TemplateEntry = {
+  /** 拡張子なしのファイル名。 */
+  name: string
+  /** meta の label（無ければ `name`）。 */
+  label: string
+  tags: string[]
+  note: string
+  samples: TemplateSample[]
+  /** JSON のフルパス（選択すると `comfy_template_path` に保存する）。 */
+  path: string
+  /** `root`（直下）| `advanced`（`advanced/` 配下）。 */
+  group: 'root' | 'advanced'
+  /** `<name>.meta.json` があったか。 */
+  meta_found: boolean
+  /** meta が壊れていたときの警告。 */
+  warning: string | null
+}
+
+/** #139: `comfy_template_list` の戻り値。 */
+export type TemplateList = {
   dir: string
-  templates: H3TemplateEntry[]
-  /** 読み飛ばしたファイル・読めなかったフォルダ。 */
-  errors: string[]
-  /** 「未設定」「フォルダが無い」などの案内。 */
-  message: string | null
+  templates: TemplateEntry[]
+  /** 置き場が未設定・無いなどの全体の警告。 */
+  warnings: string[]
+}
+
+/** #139: `comfy_template_sample` の戻り値。 */
+export type TemplateSampleData = {
+  mime: string
+  /** `<img src>` にそのまま渡せる data URL。 */
+  data_url: string
 }
 
 /** `meta://progress` イベント（#60）。 */
@@ -1070,9 +1085,11 @@ export const api = {
   h3Status: () => invoke<H3Job | null>('h3_status'),
   /** #123: 保存済みのテイク一覧（新しい順）。 */
   h3Results: () => invoke<H3Result[]>('h3_results'),
-  /** #137: テンプレート置き場の直下と `advanced/` の `*.json` を列挙する。 */
-  listH3Templates: (dir: string) =>
-    invoke<H3TemplateListing>('list_h3_templates', { dir }),
+  /** #139: テンプレ置き場の一覧（meta 付き）。 */
+  comfyTemplateList: () => invoke<TemplateList>('comfy_template_list'),
+  /** #139: サンプル 1 枚を data URL で受け取る（非表示の間は呼ばない）。 */
+  comfyTemplateSample: (name: string, group: TemplateEntry['group'], sample: string) =>
+    invoke<TemplateSampleData>('comfy_template_sample', { name, group, sample }),
   /** #15: 作品 id から削除対象のファイル id を引く（UI はパスを渡さない）。 */
   workFileIds: (workIds: number[]) => invoke<number[]>('work_file_ids', { workIds }),
   /** #15: 選択したファイルを削除する。既定はゴミ箱、`permanent` で恒久削除。 */
