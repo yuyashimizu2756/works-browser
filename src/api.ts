@@ -258,6 +258,33 @@ export type H3JobRequest = {
   demo?: boolean
 }
 
+/** #137: テンプレート置き場の 1 件（Rust の `H3TemplateEntry`）。 */
+export type H3TemplateEntry = {
+  /** 拡張子なしのファイル名（ドロップダウンの表示名）。 */
+  display_name: string
+  file_name: string
+  /** `comfy_template_path` にそのまま入れる絶対パス。 */
+  path: string
+  group: 'root' | 'advanced'
+  /** JSON を読めてオブジェクトだったか。false なら生成には使えない。 */
+  valid: boolean
+  error: string | null
+  checkpoint: string | null
+  loras: string[]
+  width: number | null
+  height: number | null
+}
+
+/** #137: `list_h3_templates` の戻り値。 */
+export type H3TemplateListing = {
+  dir: string
+  templates: H3TemplateEntry[]
+  /** 読み飛ばしたファイル・読めなかったフォルダ。 */
+  errors: string[]
+  /** 「未設定」「フォルダが無い」などの案内。 */
+  message: string | null
+}
+
 /** `meta://progress` イベント（#60）。 */
 export type MetaProgress = {
   done: number
@@ -608,6 +635,8 @@ export type AppConfig = {
   comfy_output_dir: string
   /** #123: H3 の API 形式 workflow テンプレートのパス。 */
   comfy_template_path: string
+  /** #137: H3 テンプレートの置き場。空なら一覧を出さない。 */
+  comfy_template_dir: string
   /** #123: H3 の 1 枚目の参照画像（ComfyUI の input 内の名前）。 */
   comfy_ref_image: string
   /** #123: H3 の 2 枚目の参照画像。空なら 1 枚参照。 */
@@ -725,6 +754,8 @@ export type SettingsPatch = {
   /** #123: 工房の生成結果フォルダ・H3 テンプレート・参照画像・DEMO。 */
   comfy_output_dir?: string
   comfy_template_path?: string
+  /** #137: H3 テンプレートの置き場。 */
+  comfy_template_dir?: string
   comfy_ref_image?: string
   comfy_ref_image2?: string
   comfy_demo?: boolean
@@ -1039,6 +1070,9 @@ export const api = {
   h3Status: () => invoke<H3Job | null>('h3_status'),
   /** #123: 保存済みのテイク一覧（新しい順）。 */
   h3Results: () => invoke<H3Result[]>('h3_results'),
+  /** #137: テンプレート置き場の直下と `advanced/` の `*.json` を列挙する。 */
+  listH3Templates: (dir: string) =>
+    invoke<H3TemplateListing>('list_h3_templates', { dir }),
   /** #15: 作品 id から削除対象のファイル id を引く（UI はパスを渡さない）。 */
   workFileIds: (workIds: number[]) => invoke<number[]>('work_file_ids', { workIds }),
   /** #15: 選択したファイルを削除する。既定はゴミ箱、`permanent` で恒久削除。 */

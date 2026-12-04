@@ -42,6 +42,7 @@ const CONFIG: AppConfig = {
   comfy_workflows_dir: '',
   comfy_output_dir: '',
   comfy_template_path: '',
+  comfy_template_dir: '',
   comfy_ref_image: '',
   comfy_ref_image2: '',
   comfy_demo: true,
