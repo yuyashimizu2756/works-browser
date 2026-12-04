@@ -6,6 +6,7 @@
 pub mod background;
 pub mod favorite;
 pub mod meta;
+pub mod prompt;
 pub mod smart;
 
 use std::path::PathBuf;

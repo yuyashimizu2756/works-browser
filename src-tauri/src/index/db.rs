@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -472,6 +472,92 @@ CREATE INDEX IF NOT EXISTS idx_pl_jobs_item ON pl_jobs(item_id, id);
 CREATE INDEX IF NOT EXISTS idx_pl_jobs_state ON pl_jobs(state);
 "#;
 
+/// プロンプト候補のデータ層（#132、スキーマ v18）。
+///
+/// 「単語・句・文・ブロック」の 4 粒度を `prompt_units.kind` で持つ。
+/// **物理削除はしない**。削除は `deleted_at`、編集は `prompt_unit_versions` への
+/// 追記で表し、本文の現在値だけを `prompt_units.text` に持つ。
+/// 検索は FTS5 の **trigram** トークナイザで日本語の部分一致
+/// （「ポニー」→「ポニーテール」）を行う。
+///
+/// `tags` は JSON 配列（`["髪","黒"]`）で保存する。FTS に載せるのは本文だけ。
+const SCHEMA_V18: &str = r#"
+CREATE TABLE IF NOT EXISTS prompt_units (
+  id          INTEGER PRIMARY KEY,
+  kind        TEXT NOT NULL,                 -- 'word' | 'phrase' | 'sentence' | 'block'
+  text        TEXT NOT NULL,
+  lang        TEXT NOT NULL DEFAULT '',      -- 'ja' | 'en' など
+  role        TEXT NOT NULL DEFAULT '',      -- 'hair' | 'face' など
+  tags        TEXT NOT NULL DEFAULT '[]',    -- JSON 配列
+  favorite    INTEGER NOT NULL DEFAULT 0,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  deleted_at  INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_prompt_units_live
+  ON prompt_units(deleted_at, favorite, created_at);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_kind ON prompt_units(kind);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_role ON prompt_units(role);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_lang ON prompt_units(lang);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_usage ON prompt_units(usage_count);
+
+CREATE TABLE IF NOT EXISTS prompt_unit_versions (
+  id         INTEGER PRIMARY KEY,
+  unit_id    INTEGER NOT NULL REFERENCES prompt_units(id) ON DELETE CASCADE,
+  text       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_prompt_unit_versions_unit
+  ON prompt_unit_versions(unit_id, id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS prompt_units_fts USING fts5(
+  text,
+  content = 'prompt_units',
+  content_rowid = 'id',
+  tokenize = 'trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS prompt_units_fts_ai AFTER INSERT ON prompt_units BEGIN
+  INSERT INTO prompt_units_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS prompt_units_fts_ad AFTER DELETE ON prompt_units BEGIN
+  INSERT INTO prompt_units_fts(prompt_units_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS prompt_units_fts_au AFTER UPDATE OF text ON prompt_units BEGIN
+  INSERT INTO prompt_units_fts(prompt_units_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+  INSERT INTO prompt_units_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+-- 既存行があっても FTS を本文と一致させる（新規 DB では空なので no-op）。
+INSERT INTO prompt_units_fts(prompt_units_fts) VALUES ('rebuild');
+
+CREATE TABLE IF NOT EXISTS collections (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_collections_live
+  ON collections(deleted_at, created_at);
+
+CREATE TABLE IF NOT EXISTS collection_items (
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  unit_id       INTEGER NOT NULL REFERENCES prompt_units(id) ON DELETE CASCADE,
+  position      INTEGER NOT NULL,
+  PRIMARY KEY (collection_id, unit_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_items_unit
+  ON collection_items(unit_id);
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -646,6 +732,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 
     if current < 17 {
         conn.execute_batch(SCHEMA_V17)?;
+    }
+
+    if current < 18 {
+        conn.execute_batch(SCHEMA_V18)?;
     }
 
     if current < SCHEMA_VERSION {
@@ -1074,6 +1164,125 @@ pub struct FavoriteFolder {
 
 /// お気に入りフォルダ名の上限。
 pub const FAVORITE_FOLDER_NAME_MAX: usize = 60;
+
+// ---------------------------------------------------------------------------
+// プロンプト候補（#132）
+// ---------------------------------------------------------------------------
+
+/// プロンプト候補の粒度。単語 → 句 → 文 → ブロックの 4 段階。
+pub const PROMPT_UNIT_KINDS: &[&str] = &["word", "phrase", "sentence", "block"];
+
+/// 本文の上限（文字数）。1 ブロックを丸ごと入れても収まる長さ。
+pub const PROMPT_UNIT_TEXT_MAX: usize = 4000;
+
+/// タグ 1 個の上限（文字数）。
+pub const PROMPT_UNIT_TAG_MAX: usize = 32;
+
+/// コレクション名の上限（文字数）。
+pub const COLLECTION_NAME_MAX: usize = 80;
+
+/// プロンプト候補 1 件。「単語・句・文・ブロック」を `kind` で区別する。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PromptUnit {
+    pub id: i64,
+    /// `word` | `phrase` | `sentence` | `block`。
+    pub kind: String,
+    /// 現在の本文。旧本文は [`PromptUnitVersion`] に残る。
+    pub text: String,
+    /// `ja` | `en` など。未設定は空文字。
+    pub lang: String,
+    /// `hair` | `face` | `outfit` など。未設定は空文字。
+    pub role: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    /// 生成に使った回数（「未使用」フィルタは `0` で判定する）。
+    pub usage_count: i64,
+    pub created_at: i64,
+    /// 論理削除の時刻。`None` なら生きている。
+    pub deleted_at: Option<i64>,
+}
+
+/// 本文の版（追記のみ）。作成時と、本文を変えた更新時に 1 行増える。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PromptUnitVersion {
+    pub id: i64,
+    pub unit_id: i64,
+    pub text: String,
+    pub created_at: i64,
+}
+
+/// 作成時の入力。
+#[derive(Debug, Clone)]
+pub struct PromptUnitInput {
+    pub kind: String,
+    pub text: String,
+    pub lang: Option<String>,
+    pub role: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub favorite: Option<bool>,
+}
+
+/// 更新時の入力。指定した項目だけ変える。本文を変えたときだけ版を追記する。
+#[derive(Debug, Clone, Default)]
+pub struct PromptUnitPatch {
+    pub kind: Option<String>,
+    pub text: Option<String>,
+    pub lang: Option<String>,
+    pub role: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub favorite: Option<bool>,
+}
+
+/// 一覧 / 検索の絞り込み条件。
+#[derive(Debug, Clone)]
+pub struct PromptUnitFilter {
+    /// 本文の部分一致（3 文字以上は FTS5 trigram、2 文字以下は LIKE）。
+    pub query: Option<String>,
+    pub kind: Option<String>,
+    pub role: Option<String>,
+    pub lang: Option<String>,
+    pub favorite: Option<bool>,
+    /// `true` なら `usage_count = 0` だけ。
+    pub unused: bool,
+    /// 論理削除した候補も含める（既定は含めない）。
+    pub include_deleted: bool,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl Default for PromptUnitFilter {
+    fn default() -> Self {
+        Self {
+            query: None,
+            kind: None,
+            role: None,
+            lang: None,
+            favorite: None,
+            unused: false,
+            include_deleted: false,
+            limit: 500,
+            offset: 0,
+        }
+    }
+}
+
+/// 1 ページ分のプロンプト候補と、条件に一致する総数。
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptUnitPage {
+    pub units: Vec<PromptUnit>,
+    pub total: i64,
+}
+
+/// プロンプト候補のコレクション（フォルダ）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Collection {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+    /// 生きている候補の件数（論理削除した候補は数えない）。
+    pub item_count: i64,
+}
 
 // ---------------------------------------------------------------------------
 // roots
@@ -4043,6 +4252,547 @@ pub fn move_favorite_folder(
     get_favorite_folder(conn, id)
 }
 
+// ---------------------------------------------------------------------------
+// プロンプト候補（#132）
+// ---------------------------------------------------------------------------
+
+const PROMPT_UNIT_COLUMNS: &str =
+    "u.id, u.kind, u.text, u.lang, u.role, u.tags, u.favorite, u.usage_count, u.created_at, u.deleted_at";
+
+fn map_prompt_unit(row: &Row<'_>) -> rusqlite::Result<PromptUnit> {
+    let tags_raw: String = row.get(5)?;
+    Ok(PromptUnit {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        text: row.get(2)?,
+        lang: row.get(3)?,
+        role: row.get(4)?,
+        tags: serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default(),
+        favorite: row.get::<_, i64>(6)? != 0,
+        usage_count: row.get(7)?,
+        created_at: row.get(8)?,
+        deleted_at: row.get(9)?,
+    })
+}
+
+fn normalize_kind(raw: &str) -> Result<String> {
+    let kind = raw.trim().to_ascii_lowercase();
+    if PROMPT_UNIT_KINDS.contains(&kind.as_str()) {
+        Ok(kind)
+    } else {
+        Err(IndexError::InvalidPromptUnit(format!(
+            "kind は {} のいずれかを指定してください（指定値: {raw}）",
+            PROMPT_UNIT_KINDS.join(" / ")
+        )))
+    }
+}
+
+fn normalize_text(raw: &str) -> Result<String> {
+    let text = raw.trim().to_string();
+    if text.is_empty() {
+        return Err(IndexError::InvalidPromptUnit("本文が空です".to_string()));
+    }
+    if text.chars().count() > PROMPT_UNIT_TEXT_MAX {
+        return Err(IndexError::InvalidPromptUnit(format!(
+            "本文は {PROMPT_UNIT_TEXT_MAX} 文字以内にしてください"
+        )));
+    }
+    Ok(text)
+}
+
+fn normalize_optional(raw: Option<&str>) -> String {
+    raw.map(str::trim).unwrap_or_default().to_string()
+}
+
+fn normalize_tags(raw: Option<&[String]>) -> Result<Vec<String>> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in raw.unwrap_or_default() {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().count() > PROMPT_UNIT_TAG_MAX {
+            return Err(IndexError::InvalidPromptUnit(format!(
+                "タグは {PROMPT_UNIT_TAG_MAX} 文字以内にしてください（指定値: {tag}）"
+            )));
+        }
+        if !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    Ok(tags)
+}
+
+fn tags_json(tags: &[String]) -> Result<String> {
+    serde_json::to_string(tags)
+        .map_err(|error| IndexError::InvalidPromptUnit(format!("タグを保存できません: {error}")))
+}
+
+fn prompt_unit_by_id(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    let sql = format!("SELECT {PROMPT_UNIT_COLUMNS} FROM prompt_units u WHERE u.id = ?1");
+    conn.query_row(&sql, [id], map_prompt_unit)
+        .optional()?
+        .ok_or(IndexError::PromptUnitNotFound(id))
+}
+
+/// 1 件取得する（論理削除済みでも返す）。
+pub fn get_prompt_unit(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)
+}
+
+/// 候補を作る。本文の初版を `prompt_unit_versions` に同時に残す。
+pub fn create_prompt_unit(conn: &Connection, input: &PromptUnitInput) -> Result<PromptUnit> {
+    let kind = normalize_kind(&input.kind)?;
+    let text = normalize_text(&input.text)?;
+    let lang = normalize_optional(input.lang.as_deref());
+    let role = normalize_optional(input.role.as_deref());
+    let tags = normalize_tags(input.tags.as_deref())?;
+    let tags = tags_json(&tags)?;
+    let favorite = i64::from(input.favorite.unwrap_or(false));
+    let created_at = now_ms();
+
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute(
+        "INSERT INTO prompt_units(kind, text, lang, role, tags, favorite, usage_count, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+        params![kind, text, lang, role, tags, favorite, created_at],
+    )?;
+    let id = transaction.last_insert_rowid();
+    transaction.execute(
+        "INSERT INTO prompt_unit_versions(unit_id, text, created_at) VALUES (?1, ?2, ?3)",
+        params![id, text, created_at],
+    )?;
+    transaction.commit()?;
+
+    prompt_unit_by_id(conn, id)
+}
+
+/// 候補を更新する。**本文が変わったときだけ**新しい版を追記する。
+///
+/// お気に入りやタグだけの変更で版が増えると履歴が読みにくくなるため、
+/// 版は本文の変更履歴に限定している。
+pub fn update_prompt_unit(
+    conn: &Connection,
+    id: i64,
+    patch: &PromptUnitPatch,
+) -> Result<PromptUnit> {
+    let current = prompt_unit_by_id(conn, id)?;
+
+    let kind = match patch.kind.as_deref() {
+        Some(raw) => normalize_kind(raw)?,
+        None => current.kind.clone(),
+    };
+    let text = match patch.text.as_deref() {
+        Some(raw) => normalize_text(raw)?,
+        None => current.text.clone(),
+    };
+    let lang = patch
+        .lang
+        .as_deref()
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| current.lang.clone());
+    let role = patch
+        .role
+        .as_deref()
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| current.role.clone());
+    let tags = match patch.tags.as_deref() {
+        Some(raw) => normalize_tags(Some(raw))?,
+        None => current.tags.clone(),
+    };
+    let tags = tags_json(&tags)?;
+    let favorite = i64::from(patch.favorite.unwrap_or(current.favorite));
+    let text_changed = text != current.text;
+
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute(
+        "UPDATE prompt_units
+            SET kind = ?2, text = ?3, lang = ?4, role = ?5, tags = ?6, favorite = ?7
+          WHERE id = ?1",
+        params![id, kind, text, lang, role, tags, favorite],
+    )?;
+    if text_changed {
+        transaction.execute(
+            "INSERT INTO prompt_unit_versions(unit_id, text, created_at) VALUES (?1, ?2, ?3)",
+            params![id, text, now_ms()],
+        )?;
+    }
+    transaction.commit()?;
+
+    prompt_unit_by_id(conn, id)
+}
+
+/// 論理削除する（`deleted_at` を立てるだけ。本文と版は残す）。
+pub fn delete_prompt_unit(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE prompt_units SET deleted_at = COALESCE(deleted_at, ?2) WHERE id = ?1",
+        params![id, now_ms()],
+    )?;
+    prompt_unit_by_id(conn, id)
+}
+
+/// 論理削除を戻す。
+pub fn restore_prompt_unit(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE prompt_units SET deleted_at = NULL WHERE id = ?1",
+        [id],
+    )?;
+    prompt_unit_by_id(conn, id)
+}
+
+/// 生成に使ったことを記録する（`usage_count` を 1 増やす）。
+pub fn record_prompt_unit_use(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE prompt_units SET usage_count = usage_count + 1 WHERE id = ?1",
+        [id],
+    )?;
+    prompt_unit_by_id(conn, id)
+}
+
+/// 本文の版を古い順に返す（現在の本文も最後の版として入っている）。
+pub fn list_prompt_unit_versions(
+    conn: &Connection,
+    unit_id: i64,
+) -> Result<Vec<PromptUnitVersion>> {
+    prompt_unit_by_id(conn, unit_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, unit_id, text, created_at FROM prompt_unit_versions
+          WHERE unit_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([unit_id], |row| {
+        Ok(PromptUnitVersion {
+            id: row.get(0)?,
+            unit_id: row.get(1)?,
+            text: row.get(2)?,
+            created_at: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// FTS5 trigram 用の検索語。3 文字未満は trigram が効かないので `None`。
+fn prompt_fts_query(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() < 3 {
+        return None;
+    }
+    // FTS の構文を壊す `"` は二重化して 1 つのフレーズとして扱う。
+    let mut cleaned = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if ch == '"' {
+            cleaned.push('"');
+        }
+        cleaned.push(ch);
+    }
+    Some(format!("\"{cleaned}\""))
+}
+
+fn prompt_unit_where(filter: &PromptUnitFilter) -> Result<(String, Vec<Value>)> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
+
+    if !filter.include_deleted {
+        clauses.push("u.deleted_at IS NULL".to_string());
+    }
+    if let Some(kind) = filter
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        clauses.push("u.kind = ?".to_string());
+        values.push(Value::Text(normalize_kind(kind)?));
+    }
+    for (column, value) in [
+        ("u.role = ?", filter.role.as_deref()),
+        ("u.lang = ?", filter.lang.as_deref()),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
+            clauses.push(column.to_string());
+            values.push(Value::Text(value.to_string()));
+        }
+    }
+    if let Some(favorite) = filter.favorite {
+        clauses.push("u.favorite = ?".to_string());
+        values.push(Value::Integer(i64::from(favorite)));
+    }
+    if filter.unused {
+        clauses.push("u.usage_count = 0".to_string());
+    }
+    if let Some(query) = filter
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        if let Some(match_query) = prompt_fts_query(query) {
+            clauses.push(
+                "u.id IN (SELECT rowid FROM prompt_units_fts
+                           WHERE prompt_units_fts MATCH ?)"
+                    .to_string(),
+            );
+            values.push(Value::Text(match_query));
+        } else if let Some(pattern) = search_pattern(Some(query)) {
+            // 2 文字以下（「髪」など）は trigram に載らないため LIKE で拾う。
+            clauses.push("u.text LIKE ? ESCAPE '\\'".to_string());
+            values.push(Value::Text(pattern));
+        }
+    }
+
+    let sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    Ok((sql, values))
+}
+
+/// 一覧（`query` があれば検索も兼ねる）。論理削除した候補は既定で除く。
+pub fn list_prompt_units(conn: &Connection, filter: &PromptUnitFilter) -> Result<PromptUnitPage> {
+    let (where_sql, values) = prompt_unit_where(filter)?;
+    let total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM prompt_units u{where_sql}"),
+        params_from_iter(values.iter()),
+        |row| row.get(0),
+    )?;
+
+    let limit = filter.limit.clamp(1, 1000);
+    let offset = filter.offset.max(0);
+    let sql = format!(
+        "SELECT {PROMPT_UNIT_COLUMNS} FROM prompt_units u{where_sql}
+          ORDER BY u.favorite DESC, u.created_at DESC, u.id DESC
+          LIMIT ? OFFSET ?"
+    );
+    let mut paged = values;
+    paged.push(Value::Integer(limit));
+    paged.push(Value::Integer(offset));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let units = stmt
+        .query_map(params_from_iter(paged.iter()), map_prompt_unit)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(PromptUnitPage { units, total })
+}
+
+/// 本文の部分一致検索。`filter.query` を上書きして一覧と同じ並びで返す。
+pub fn search_prompt_units(
+    conn: &Connection,
+    query: &str,
+    filter: &PromptUnitFilter,
+) -> Result<PromptUnitPage> {
+    let mut filter = filter.clone();
+    filter.query = Some(query.to_string());
+    list_prompt_units(conn, &filter)
+}
+
+// ---------------------------------------------------------------------------
+// コレクション（#132）
+// ---------------------------------------------------------------------------
+
+fn collection_item_count_sql(alias: &str) -> String {
+    format!(
+        "(SELECT COUNT(*) FROM collection_items ci
+            JOIN prompt_units u ON u.id = ci.unit_id
+           WHERE ci.collection_id = {alias}.id AND u.deleted_at IS NULL)"
+    )
+}
+
+fn map_collection(row: &Row<'_>) -> rusqlite::Result<Collection> {
+    Ok(Collection {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        deleted_at: row.get(3)?,
+        item_count: row.get(4)?,
+    })
+}
+
+fn collection_by_id(conn: &Connection, id: i64) -> Result<Collection> {
+    let sql = format!(
+        "SELECT c.id, c.name, c.created_at, c.deleted_at, {}
+           FROM collections c WHERE c.id = ?1",
+        collection_item_count_sql("c")
+    );
+    conn.query_row(&sql, [id], map_collection)
+        .optional()?
+        .ok_or(IndexError::CollectionNotFound(id))
+}
+
+fn normalize_collection_name(raw: &str) -> Result<String> {
+    let name = raw.trim().to_string();
+    if name.is_empty() {
+        return Err(IndexError::InvalidCollection(
+            "コレクション名が空です".to_string(),
+        ));
+    }
+    if name.chars().count() > COLLECTION_NAME_MAX {
+        return Err(IndexError::InvalidCollection(format!(
+            "コレクション名は {COLLECTION_NAME_MAX} 文字以内にしてください"
+        )));
+    }
+    Ok(name)
+}
+
+/// コレクションの一覧（新しく作った順）。`include_deleted` で論理削除も含める。
+pub fn list_collections(conn: &Connection, include_deleted: bool) -> Result<Vec<Collection>> {
+    let where_sql = if include_deleted {
+        ""
+    } else {
+        " WHERE c.deleted_at IS NULL"
+    };
+    let sql = format!(
+        "SELECT c.id, c.name, c.created_at, c.deleted_at, {}
+           FROM collections c{where_sql}
+          ORDER BY c.created_at DESC, c.id DESC",
+        collection_item_count_sql("c")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], map_collection)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn create_collection(conn: &Connection, name: &str) -> Result<Collection> {
+    let name = normalize_collection_name(name)?;
+    conn.execute(
+        "INSERT INTO collections(name, created_at) VALUES (?1, ?2)",
+        params![name, now_ms()],
+    )?;
+    collection_by_id(conn, conn.last_insert_rowid())
+}
+
+pub fn rename_collection(conn: &Connection, id: i64, name: &str) -> Result<Collection> {
+    collection_by_id(conn, id)?;
+    let name = normalize_collection_name(name)?;
+    conn.execute(
+        "UPDATE collections SET name = ?2 WHERE id = ?1",
+        params![id, name],
+    )?;
+    collection_by_id(conn, id)
+}
+
+/// 論理削除する。所属行は残すので、復元すれば元どおりになる。
+pub fn delete_collection(conn: &Connection, id: i64) -> Result<Collection> {
+    collection_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE collections SET deleted_at = COALESCE(deleted_at, ?2) WHERE id = ?1",
+        params![id, now_ms()],
+    )?;
+    collection_by_id(conn, id)
+}
+
+pub fn restore_collection(conn: &Connection, id: i64) -> Result<Collection> {
+    collection_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE collections SET deleted_at = NULL WHERE id = ?1",
+        [id],
+    )?;
+    collection_by_id(conn, id)
+}
+
+/// コレクションの中身を `position` 順に返す。論理削除した候補は既定で除く。
+pub fn list_collection_units(
+    conn: &Connection,
+    collection_id: i64,
+    include_deleted: bool,
+) -> Result<Vec<PromptUnit>> {
+    collection_by_id(conn, collection_id)?;
+    let live = if include_deleted {
+        ""
+    } else {
+        " AND u.deleted_at IS NULL"
+    };
+    let sql = format!(
+        "SELECT {PROMPT_UNIT_COLUMNS}
+           FROM collection_items ci
+           JOIN prompt_units u ON u.id = ci.unit_id
+          WHERE ci.collection_id = ?1{live}
+          ORDER BY ci.position, ci.unit_id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([collection_id], map_prompt_unit)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 末尾に追加する。既に入っていれば何もしない。
+pub fn add_collection_item(conn: &Connection, collection_id: i64, unit_id: i64) -> Result<()> {
+    let collection = collection_by_id(conn, collection_id)?;
+    if collection.deleted_at.is_some() {
+        return Err(IndexError::CollectionNotFound(collection_id));
+    }
+    let unit = prompt_unit_by_id(conn, unit_id)?;
+    if unit.deleted_at.is_some() {
+        return Err(IndexError::InvalidPromptUnit(
+            "論理削除した候補はコレクションに追加できません".to_string(),
+        ));
+    }
+
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?1 AND unit_id = ?2",
+        params![collection_id, unit_id],
+        |row| row.get(0),
+    )?;
+    if exists > 0 {
+        return Ok(());
+    }
+    let position: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM collection_items WHERE collection_id = ?1",
+        [collection_id],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO collection_items(collection_id, unit_id, position) VALUES (?1, ?2, ?3)",
+        params![collection_id, unit_id, position],
+    )?;
+    Ok(())
+}
+
+/// コレクションから外す（所属行だけを消し、候補そのものは残す）。
+pub fn remove_collection_item(conn: &Connection, collection_id: i64, unit_id: i64) -> Result<()> {
+    collection_by_id(conn, collection_id)?;
+    conn.execute(
+        "DELETE FROM collection_items WHERE collection_id = ?1 AND unit_id = ?2",
+        params![collection_id, unit_id],
+    )?;
+    Ok(())
+}
+
+/// 渡された順に `position` を振り直す。含まれていない候補は末尾のまま残す。
+pub fn reorder_collection_items(
+    conn: &Connection,
+    collection_id: i64,
+    unit_ids: &[i64],
+) -> Result<()> {
+    collection_by_id(conn, collection_id)?;
+    let transaction = conn.unchecked_transaction()?;
+    for unit_id in unit_ids {
+        let exists: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?1 AND unit_id = ?2",
+            params![collection_id, unit_id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(IndexError::InvalidCollection(format!(
+                "候補 {unit_id} はコレクションに入っていません"
+            )));
+        }
+    }
+    for (position, unit_id) in unit_ids.iter().enumerate() {
+        transaction.execute(
+            "UPDATE collection_items SET position = ?3
+              WHERE collection_id = ?1 AND unit_id = ?2",
+            params![collection_id, unit_id, position as i64],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod migration_tests {
     use super::*;
@@ -4380,13 +5130,13 @@ mod migration_tests {
         assert_eq!(counts.uncategorized, 1);
     }
 
-    /// #118: 新規 DB は v17 で作られ、工房の表が揃う。
+    /// #118: 新規 DB は最新版で作られ、工房の表が揃う。
     #[test]
-    fn new_database_is_created_at_v17() {
+    fn new_database_is_created_at_latest_version() {
         let conn = open_in_memory().unwrap();
 
-        assert_eq!(SCHEMA_VERSION, 17);
-        assert_eq!(schema_version(&conn).unwrap(), 17);
+        assert_eq!(SCHEMA_VERSION, 18);
+        assert_eq!(schema_version(&conn).unwrap(), 18);
 
         for table in [
             "pl_batches",
@@ -4423,7 +5173,7 @@ mod migration_tests {
 
         migrate(&conn).unwrap();
 
-        assert_eq!(schema_version(&conn).unwrap(), 17);
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
 
         for table in [
             "pl_batches",
@@ -4490,7 +5240,7 @@ mod migration_tests {
 
         migrate(&conn).unwrap();
 
-        assert_eq!(schema_version(&conn).unwrap(), 17);
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
         let (roots, works, files, tags): (i64, i64, i64, i64) = conn
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM roots),
@@ -4687,5 +5437,97 @@ mod migration_tests {
             .query_row("SELECT COUNT(*) FROM pl_items", [], |row| row.get(0))
             .unwrap();
         assert_eq!(items, 0, "バッチの削除で項目も消える");
+    }
+
+    /// #132: v17 の DB を開くと v18 になり、プロンプト候補の表と FTS が足される。
+    /// 既存の工房テーブル（`pl_*`）の行は消えない。
+    #[test]
+    fn v17_database_gains_prompt_unit_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '17')", [])
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO pl_batches(root_path, batch, created_at)
+             VALUES ('synthetic/root', 'batch', 1);
+             INSERT INTO pl_items(batch_id, name, prompt, created_at)
+             VALUES (1, 'item', 'synthetic prompt', 1);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        for table in [
+            "prompt_units",
+            "prompt_unit_versions",
+            "prompt_units_fts",
+            "collections",
+            "collection_items",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{table} が作られていません");
+        }
+        for trigger in [
+            "prompt_units_fts_ai",
+            "prompt_units_fts_ad",
+            "prompt_units_fts_au",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                    [trigger],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{trigger} が作られていません");
+        }
+
+        let fts_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master
+                  WHERE type = 'table' AND name = 'prompt_units_fts'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            fts_sql.contains("trigram"),
+            "FTS は trigram トークナイザで作る: {fts_sql}"
+        );
+
+        let pl_items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pl_items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(pl_items, 1, "既存の工房データは残る");
+
+        // 新規作成した候補が FTS に載り、すぐ検索できる。
+        conn.execute(
+            "INSERT INTO prompt_units(kind, text, lang, role, tags, favorite, usage_count, created_at)
+             VALUES ('phrase', 'ポニーテール、長い黒髪', 'ja', 'hair', '[]', 0, 0, 1)",
+            [],
+        )
+        .unwrap();
+        let hit: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM prompt_units_fts WHERE prompt_units_fts MATCH ?1",
+                [r#""ポニー""#],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hit, 1, "INSERT 時に FTS へ同期される");
     }
 }
