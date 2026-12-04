@@ -36,9 +36,9 @@ describe('#120 weight 変換（プロトタイプ同一）', () => {
     expect(wrapWeight({ text: 'A (quiet) room.', weight: 1.25 })).toBe(
       '(A \\(quiet\\) room.:1.25)',
     )
-    expect(escapePromptText('C:\\work\\shot.png')).toBe('C:\\\\work\\\\shot.png')
-    expect(wrapWeight({ text: 'C:\\work\\shot.png', weight: 1 })).toBe(
-      'C:\\\\work\\\\shot.png',
+    expect(escapePromptText('shots\\day\\01.png')).toBe('shots\\\\day\\\\01.png')
+    expect(wrapWeight({ text: 'shots\\day\\01.png', weight: 1 })).toBe(
+      'shots\\\\day\\\\01.png',
     )
   })
 
