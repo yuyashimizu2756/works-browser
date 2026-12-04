@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -404,6 +404,74 @@ INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
    WHERE favorite = 1 AND favorite_folder_id IS NOT NULL;
 "#;
 
+/// プロンプト工房のデータ（#118、スキーマ v17）。
+///
+/// 既存の `works` / `files` とは独立した表だけを足す。バッチは元フォルダ
+/// （`root_path` + `batch`）で一意、項目はバッチ内の `name` で一意。
+/// 子の表は親を消すと `ON DELETE CASCADE` で消える（`pl_bookmarks.source_item_id` と
+/// `pl_jobs.item_id` は `NULL` 可で、元の項目を指さない行も作れる）。
+const SCHEMA_V17: &str = r#"
+CREATE TABLE IF NOT EXISTS pl_batches (
+  id         INTEGER PRIMARY KEY,
+  root_path  TEXT NOT NULL,
+  batch      TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (root_path, batch)
+);
+
+CREATE TABLE IF NOT EXISTS pl_items (
+  id         INTEGER PRIMARY KEY,
+  batch_id   INTEGER NOT NULL REFERENCES pl_batches(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  prompt     TEXT NOT NULL,
+  clip_path  TEXT,
+  thumb_key  TEXT,
+  ref        TEXT,
+  face_sim   REAL,
+  mtime      INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  UNIQUE (batch_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS pl_chunks (
+  id       INTEGER PRIMARY KEY,
+  item_id  INTEGER NOT NULL REFERENCES pl_items(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  text     TEXT NOT NULL,
+  role     TEXT NOT NULL,
+  weight   REAL NOT NULL DEFAULT 1.0,
+  UNIQUE (item_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS pl_bookmarks (
+  id             INTEGER PRIMARY KEY,
+  name           TEXT NOT NULL,
+  source_item_id INTEGER REFERENCES pl_items(id) ON DELETE CASCADE,
+  negative       INTEGER NOT NULL DEFAULT 0,
+  chunks_json    TEXT NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pl_bookmarks_source
+  ON pl_bookmarks(source_item_id);
+
+CREATE TABLE IF NOT EXISTS pl_jobs (
+  id           INTEGER PRIMARY KEY,
+  item_id      INTEGER REFERENCES pl_items(id) ON DELETE CASCADE,
+  state        TEXT NOT NULL,
+  progress     REAL NOT NULL DEFAULT 0,
+  stage        TEXT,
+  params_json  TEXT,
+  results_json TEXT,
+  created_at   INTEGER NOT NULL,
+  finished_at  INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_pl_jobs_item ON pl_jobs(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_pl_jobs_state ON pl_jobs(state);
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -574,6 +642,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 
     if current < 16 {
         conn.execute_batch(SCHEMA_V16)?;
+    }
+
+    if current < 17 {
+        conn.execute_batch(SCHEMA_V17)?;
     }
 
     if current < SCHEMA_VERSION {
@@ -4258,7 +4330,7 @@ mod migration_tests {
         .unwrap();
 
         migrate(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 16);
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
 
         let table: i64 = conn
             .query_row(
@@ -4306,5 +4378,314 @@ mod migration_tests {
         let counts = favorite_file_counts(&conn).unwrap();
         assert_eq!(counts.all, 2);
         assert_eq!(counts.uncategorized, 1);
+    }
+
+    /// #118: 新規 DB は v17 で作られ、工房の表が揃う。
+    #[test]
+    fn new_database_is_created_at_v17() {
+        let conn = open_in_memory().unwrap();
+
+        assert_eq!(SCHEMA_VERSION, 17);
+        assert_eq!(schema_version(&conn).unwrap(), 17);
+
+        for table in [
+            "pl_batches",
+            "pl_items",
+            "pl_chunks",
+            "pl_bookmarks",
+            "pl_jobs",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{table} が作られていません");
+        }
+    }
+
+    /// #118: v16 の DB を開くと、既存の表に触らず工房の表だけが足される。
+    #[test]
+    fn v16_database_gains_prompt_lab_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '16')", [])
+            .unwrap();
+
+        migrate(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), 17);
+
+        for table in [
+            "pl_batches",
+            "pl_items",
+            "pl_chunks",
+            "pl_bookmarks",
+            "pl_jobs",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{table} が作られていません");
+        }
+
+        // 工房の子テーブルは親を消すと消える（`ON DELETE CASCADE`）。
+        for (table, parent) in [
+            ("pl_items", "pl_batches"),
+            ("pl_chunks", "pl_items"),
+            ("pl_bookmarks", "pl_items"),
+            ("pl_jobs", "pl_items"),
+        ] {
+            let cascades: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM pragma_foreign_key_list('{table}') \
+                              WHERE \"table\" = ?1 AND on_delete = 'CASCADE'"
+                    ),
+                    [parent],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(cascades, 1, "{table} -> {parent} が CASCADE ではありません");
+        }
+    }
+
+    /// #118: v16 → v17 の移行で既存テーブルの行が消えない。
+    #[test]
+    fn v16_migration_keeps_existing_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '16')", [])
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+       VALUES ('r', 'r', 'r', 1, 1, 0);
+       INSERT INTO works(root_id, rel_path, title, kind, cover_file_id, file_count, total_bytes, mtime, created_at, updated_at)
+       VALUES (1, 'w', 'w', 'image', NULL, 1, 1, 0, 0, 0);
+       INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+       VALUES (1, 'w/a.png', 'a.png', 'image', 1, 0, 1);
+       INSERT INTO tags(name, color, created_at) VALUES ('tag', '#000000', 0);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), 17);
+        let (roots, works, files, tags): (i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM roots),
+                        (SELECT COUNT(*) FROM works),
+                        (SELECT COUNT(*) FROM files),
+                        (SELECT COUNT(*) FROM tags)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((roots, works, files, tags), (1, 1, 1, 1));
+
+        let (name, favorite): (String, i64) = conn
+            .query_row("SELECT name, favorite FROM files", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(name, "a.png");
+        assert_eq!(favorite, 1, "既存の列の値は変わらない");
+    }
+
+    /// #118: 工房テーブルの基本 CRUD と、親削除に追随する削除。
+    #[test]
+    fn prompt_lab_tables_support_basic_crud() {
+        let conn = open_in_memory().unwrap();
+
+        // 作成: バッチ → 項目 → チャンク・ブックマーク・ジョブ
+        conn.execute(
+            "INSERT INTO pl_batches(root_path, batch, created_at) VALUES (?1, ?2, ?3)",
+            params!["D:/synthetic/root", "batch-a", 1_000_i64],
+        )
+        .unwrap();
+        let batch_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO pl_items(
+               batch_id, name, prompt, clip_path, thumb_key, ref, face_sim, mtime, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                batch_id,
+                "item-1",
+                "synthetic prompt",
+                "clips/item-1.mp4",
+                "thumb/item-1",
+                "ref-1",
+                0.75_f64,
+                1_234_i64,
+                1_000_i64
+            ],
+        )
+        .unwrap();
+        let item_id = conn.last_insert_rowid();
+
+        for (position, text, role, weight) in [
+            (0_i64, "synthetic chunk", "positive", 1.0_f64),
+            (1_i64, "synthetic negative", "negative", 0.5_f64),
+        ] {
+            conn.execute(
+                "INSERT INTO pl_chunks(item_id, position, text, role, weight)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![item_id, position, text, role, weight],
+            )
+            .unwrap();
+        }
+
+        conn.execute(
+            "INSERT INTO pl_bookmarks(
+               name, source_item_id, negative, chunks_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                "bookmark-1",
+                item_id,
+                0_i64,
+                r#"[{"role":"positive","text":"synthetic chunk","weight":1.0}]"#,
+                1_000_i64,
+                1_000_i64
+            ],
+        )
+        .unwrap();
+        let bookmark_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO pl_jobs(
+               item_id, state, progress, stage, params_json, results_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                item_id,
+                "queued",
+                0.0_f64,
+                "waiting",
+                r#"{"steps":4}"#,
+                Option::<String>::None,
+                1_000_i64
+            ],
+        )
+        .unwrap();
+        let job_id = conn.last_insert_rowid();
+
+        // 読み出し
+        let (prompt, face_sim): (String, f64) = conn
+            .query_row(
+                "SELECT prompt, face_sim FROM pl_items WHERE id = ?1",
+                [item_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(prompt, "synthetic prompt");
+        assert_eq!(face_sim, 0.75);
+
+        let chunks: Vec<(i64, String, f64)> = conn
+            .prepare(
+                "SELECT position, text, weight FROM pl_chunks WHERE item_id = ?1 ORDER BY position",
+            )
+            .unwrap()
+            .query_map([item_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            chunks,
+            vec![
+                (0, "synthetic chunk".to_string(), 1.0),
+                (1, "synthetic negative".to_string(), 0.5),
+            ]
+        );
+
+        // 更新
+        conn.execute(
+            "UPDATE pl_items SET prompt = ?1 WHERE id = ?2",
+            params!["updated prompt", item_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE pl_chunks SET weight = ?1 WHERE item_id = ?2 AND position = 0",
+            params![2.0_f64, item_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE pl_bookmarks SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params!["bookmark-1-edited", 2_000_i64, bookmark_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE pl_jobs SET state = 'done', progress = 1.0, finished_at = ?1 WHERE id = ?2",
+            params![2_000_i64, job_id],
+        )
+        .unwrap();
+
+        let (prompt, state, progress, finished): (String, String, f64, i64) = conn
+            .query_row(
+                "SELECT i.prompt, j.state, j.progress, j.finished_at
+                   FROM pl_items i JOIN pl_jobs j ON j.item_id = i.id
+                  WHERE j.id = ?1",
+                [job_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(prompt, "updated prompt");
+        assert_eq!(state, "done");
+        assert_eq!(progress, 1.0);
+        assert_eq!(finished, 2_000);
+
+        // 一意制約（root_path + batch）
+        assert!(
+            conn.execute(
+                "INSERT INTO pl_batches(root_path, batch, created_at) VALUES (?1, ?2, ?3)",
+                params!["D:/synthetic/root", "batch-a", 3_000_i64],
+            )
+            .is_err(),
+            "同じ root_path + batch は作れない"
+        );
+
+        // 削除: 項目を消すと子の行も消える
+        conn.execute("DELETE FROM pl_items WHERE id = ?1", [item_id])
+            .unwrap();
+        for table in ["pl_chunks", "pl_bookmarks", "pl_jobs"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table} は項目の削除に追随する");
+        }
+
+        // バッチを消すと項目も消える
+        conn.execute(
+            "INSERT INTO pl_items(batch_id, name, prompt, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![batch_id, "item-2", "synthetic prompt 2", 4_000_i64],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM pl_batches WHERE id = ?1", [batch_id])
+            .unwrap();
+        let items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pl_items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(items, 0, "バッチの削除で項目も消える");
     }
 }
