@@ -43,6 +43,7 @@ import {
   initialSearchFromUrl,
 } from './lib/emptyState'
 import { buildRootAccentMap, rootAccentFor } from './library/accents'
+import { rememberComfyStatus } from './library/comfy'
 import type { DeleteIntent, DeleteRequest } from './library/DeleteFlow'
 import { LibraryView } from './library/LibraryView'
 import type { CompareItem } from './library/compareItems'
@@ -444,6 +445,18 @@ export default function App() {
       // 古い Windows や Tauri 未接続でもUIは動かす
     })
   }, [bench, shielded])
+
+  // #136: 起動時に ComfyUI の接続状態を 1 回だけ確認する（UI はブロックしない）。
+  // 結果は生成ペイン / 設定画面の初期表示に使う。
+  useEffect(() => {
+    if (bench) return
+    void api
+      .comfyStatus()
+      .then(rememberComfyStatus)
+      .catch(() => {
+        // 未起動でも起動は止めない（設定画面の「再確認」でやり直せる）
+      })
+  }, [bench])
 
   // 実行中のサムネイル生成も止める（購読は effectiveThumbnailsVisible で外れる）
   useEffect(() => {

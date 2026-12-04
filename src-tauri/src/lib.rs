@@ -154,7 +154,7 @@ pub fn run() {
             commands::favorite::add_file_to_folders,
             commands::favorite::remove_file_from_folders,
             // #73: ComfyUI 連携
-            comfy::comfy_check,
+            comfy::comfy_status,
             comfy::comfy_open,
             comfy::comfy_queue_prompt,
             commands::thumb_queue_size,

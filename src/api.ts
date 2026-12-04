@@ -194,9 +194,14 @@ export type ComfyQueueResult = {
   url: string
 }
 
-/** #73: 接続確認（`GET /system_stats`）の結果。 */
+/** #73 / #136: 接続確認（`GET /system_stats`）の結果。 */
 export type ComfyStatus = {
   ok: boolean
+  /**
+   * 失敗の種類（#136）。`ok` / `refused` / `timeout` / `dns` / `empty_url` /
+   * `invalid_url` / `http` / `error`。
+   */
+  kind: string
   url: string
   version: string | null
   message: string
@@ -890,8 +895,12 @@ export const api = {
   /** #73: 保存済みの API 形式プロンプトを ComfyUI のキューへ送る。 */
   comfyQueuePrompt: (fileId: number) =>
     invoke<ComfyQueueResult>('comfy_queue_prompt', { fileId }),
-  /** #73: 設定の URL に `GET /system_stats` して接続を確認する。 */
-  comfyCheck: () => invoke<ComfyStatus>('comfy_check'),
+  /**
+   * #136: `GET /system_stats` で ComfyUI の接続状態を確認する（2 秒で打ち切り）。
+   * `url` を渡すとその URL（設定画面の入力中の値）だけを確認し、保存はしない。
+   */
+  comfyStatus: (url?: string) =>
+    invoke<ComfyStatus>('comfy_status', { url: url ?? null }),
   /** #15: 作品 id から削除対象のファイル id を引く（UI はパスを渡さない）。 */
   workFileIds: (workIds: number[]) => invoke<number[]>('work_file_ids', { workIds }),
   /** #15: 選択したファイルを削除する。既定はゴミ箱、`permanent` で恒久削除。 */
