@@ -26,6 +26,9 @@ use crate::meta::GenerationMeta;
 
 /// HTTP のタイムアウト。プロンプトの送信は少し待つ。
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+/// #136: 接続状態の確認（`GET /system_stats`）のタイムアウト。
+/// 設定画面を開いたときに待たされないよう、プロンプト送信より短くする。
+const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 /// エラー本文を UI に出す長さの上限。
 const MAX_DETAIL_CHARS: usize = 400;
 /// workflow ファイル名の上限（拡張子を除く）。
@@ -63,6 +66,9 @@ pub struct ComfyQueueResult {
 #[derive(Debug, Clone, Serialize)]
 pub struct ComfyStatus {
     pub ok: bool,
+    /// 失敗の種類（`ok` / `refused` / `timeout` / `dns` / `empty_url` /
+    /// `invalid_url` / `http` / `error`）。UI は理由の表示に使う。
+    pub kind: String,
     /// 確認した URL。
     pub url: String,
     /// `system.comfyui_version`（取れれば）。
@@ -219,23 +225,37 @@ pub fn write_workflow_file(path: &Path, json: &str) -> Result<(), String> {
         .map_err(|error| format!("workflow を保存できません（{}）: {error}", path.display()))
 }
 
-/// `GET /system_stats` で接続を確認する。
+/// `GET /system_stats` で接続を確認する（保存済みの設定を使う）。
 pub fn check(config: &AppConfig) -> ComfyStatus {
-    let shown = config.comfy_url.clone();
-    let base = match normalize_base(&config.comfy_url) {
+    check_url(&config.comfy_url)
+}
+
+/// `GET /system_stats` で接続を確認する。
+///
+/// #136: 設定画面の入力中の URL も確認できるように、URL を引数で受け取る。
+/// ここでは保存はせず、接続確認だけを行う。
+pub fn check_url(url: &str) -> ComfyStatus {
+    let shown = url.trim().to_string();
+    let base = match normalize_base(url) {
         Ok(base) => base,
         Err(message) => {
+            let kind = if url.trim().is_empty() {
+                "empty_url"
+            } else {
+                "invalid_url"
+            };
             return ComfyStatus {
                 ok: false,
+                kind: kind.to_string(),
                 url: shown,
                 version: None,
                 message,
-            }
+            };
         }
     };
     let endpoint = system_stats_url(&base);
 
-    match agent().get(&endpoint).call() {
+    match agent(STATUS_TIMEOUT).get(&endpoint).call() {
         Ok(mut response) => {
             let status = response.status().as_u16();
             // 本文の読み取り失敗は従来どおり「空の応答」として扱う
@@ -245,6 +265,7 @@ pub fn check(config: &AppConfig) -> ComfyStatus {
             if is_http_error(status) {
                 return ComfyStatus {
                     ok: false,
+                    kind: "http".to_string(),
                     url: endpoint,
                     version: None,
                     message: format!(
@@ -265,17 +286,22 @@ pub fn check(config: &AppConfig) -> ComfyStatus {
             };
             ComfyStatus {
                 ok: true,
+                kind: "ok".to_string(),
                 url: endpoint,
                 version,
                 message,
             }
         }
-        Err(error) => ComfyStatus {
-            ok: false,
-            url: endpoint.clone(),
-            version: None,
-            message: transport_message(&endpoint, &error),
-        },
+        Err(error) => {
+            let kind = classify_error(&error);
+            ComfyStatus {
+                ok: false,
+                kind: kind.to_string(),
+                url: endpoint.clone(),
+                version: None,
+                message: status_transport_message(kind, &endpoint, &error),
+            }
+        }
     }
 }
 
@@ -298,7 +324,7 @@ pub fn queue(config: &AppConfig, api_prompt: &str) -> Result<ComfyQueueResult, S
     })
     .to_string();
 
-    let result = agent()
+    let result = agent(HTTP_TIMEOUT)
         .post(&endpoint)
         .header("Content-Type", "application/json")
         .send(body.as_str());
@@ -327,6 +353,72 @@ fn transport_message(endpoint: &str, error: &ureq::Error) -> String {
     format!(
         "ComfyUI に接続できません（{endpoint}）。ComfyUI が起動しているか、URL が正しいか確認してください: {error}"
     )
+}
+
+/// #136: 接続確認の失敗を UI が区別できる種類に分ける。
+fn classify_error(error: &ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::Timeout(_) => "timeout",
+        ureq::Error::HostNotFound => "dns",
+        ureq::Error::Io(io) => classify_io_error(io),
+        _ => "error",
+    }
+}
+
+fn classify_io_error(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+
+    match error.kind() {
+        ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::NetworkDown
+        // ポート 0 など「接続先が存在しない」アドレスは OS が即座に拒否する
+        | ErrorKind::AddrNotAvailable => return "refused",
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => return "timeout",
+        ErrorKind::NotFound => return "dns",
+        _ => {}
+    }
+    // Windows の getaddrinfo は WSAHOST_NOT_FOUND 等を「分類なし」の IO エラーで返す。
+    if matches!(
+        error.raw_os_error(),
+        Some(11001) | Some(11002) | Some(11003) | Some(11004)
+    ) {
+        return "dns";
+    }
+    let text = error.to_string().to_ascii_lowercase();
+    if text.contains("refused") {
+        "refused"
+    } else if text.contains("timed out") || text.contains("timeout") {
+        "timeout"
+    } else if text.contains("no such host")
+        || text.contains("name or service not known")
+        || text.contains("failed to lookup")
+        || text.contains("nodename nor servname")
+    {
+        "dns"
+    } else {
+        "error"
+    }
+}
+
+/// #136: 接続確認の失敗理由を日本語で返す。
+fn status_transport_message(kind: &str, endpoint: &str, error: &ureq::Error) -> String {
+    match kind {
+        "refused" => format!(
+            "ComfyUI に接続できません（接続拒否）。ComfyUI が起動しているか確認してください（{endpoint}）"
+        ),
+        "timeout" => format!(
+            "ComfyUI に接続できません（タイムアウト）。{} 秒以内に応答がありませんでした（{endpoint}）",
+            STATUS_TIMEOUT.as_secs()
+        ),
+        "dns" => format!(
+            "ComfyUI に接続できません（名前解決失敗）。URL のホスト名を確認してください（{endpoint}）"
+        ),
+        _ => transport_message(endpoint, error),
+    }
 }
 
 /// `/prompt` の 200 応答から `prompt_id` を取り出す。
@@ -462,15 +554,15 @@ pub fn new_client_id() -> String {
     )
 }
 
-fn agent() -> ureq::Agent {
+fn agent(timeout: Duration) -> ureq::Agent {
     // ureq 3 の Agent は Config から作る。
     // - timeout_global: 応答本文の読み取りまで含めた 1 回の呼び出しの上限
-    //   （ureq 2 の `AgentBuilder::timeout` に相当）。
+    //   （ureq 2 の `AgentBuilder::timeout` に相当）。#136 の接続確認は 2 秒。
     // - http_status_as_error(false): 4xx / 5xx でも本文を読んで、日本語メッセージに
     //   理由（ComfyUI の error 詳細）を載せられるようにする。
     // - max_redirects(5): ureq 2 の既定と同じ回数。
     ureq::Agent::config_builder()
-        .timeout_global(Some(HTTP_TIMEOUT))
+        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(5)
         .build()
@@ -481,15 +573,23 @@ fn agent() -> ureq::Agent {
 // Tauri コマンド
 // ---------------------------------------------------------------------------
 
-/// 設定の URL に `GET /system_stats` して接続を確認する（設定画面）。
+/// 設定の URL に `GET /system_stats` して接続を確認する（設定画面 / 生成ペイン）。
 ///
-/// ネットワークで最大 20 秒待つので、UI を止めないよう別スレッドで実行する。
+/// #136: `url` を渡すとその URL（設定画面の入力中の値）だけを確認する。
+/// 省略した場合は保存済みの設定を使い、いずれの場合も保存はしない。
+/// ネットワークで最大 2 秒待つので、UI を止めないよう別スレッドで実行する。
 #[tauri::command]
-pub async fn comfy_check(state: State<'_, AppState>) -> Result<ComfyStatus, String> {
+pub async fn comfy_status(
+    state: State<'_, AppState>,
+    url: Option<String>,
+) -> Result<ComfyStatus, String> {
     let config_path = state.config_path.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let config = config::load(&config_path);
-        check(&config)
+    tauri::async_runtime::spawn_blocking(move || match url {
+        Some(url) => check_url(&url),
+        None => {
+            let config = config::load(&config_path);
+            check(&config)
+        }
     })
     .await
     .map_err(|error| format!("接続確認が異常終了しました: {error}"))
@@ -772,6 +872,118 @@ mod tests {
         assert!(is_http_error(500));
         assert!(is_http_error(599));
         assert!(!is_http_error(600));
+    }
+
+    #[test]
+    fn classifies_transport_errors_for_the_status_ui() {
+        assert_eq!(classify_error(&ureq::Error::HostNotFound), "dns");
+        assert_eq!(
+            classify_error(&ureq::Error::Timeout(ureq::Timeout::Global)),
+            "timeout"
+        );
+        assert_eq!(
+            classify_error(&ureq::Error::Io(std::io::Error::from(
+                std::io::ErrorKind::ConnectionRefused
+            ))),
+            "refused"
+        );
+        assert_eq!(
+            classify_error(&ureq::Error::Io(std::io::Error::from(
+                std::io::ErrorKind::TimedOut
+            ))),
+            "timeout"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // #136: 接続状態の確認（未起動 / タイムアウト / URL 未設定 / 成功）
+    // -----------------------------------------------------------------------
+
+    /// `/system_stats` の 1 回分だけ応答するモックサーバ。返り値はベース URL。
+    fn spawn_stats_server(body: &'static str) -> String {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// 接続は受けるが応答しないモックサーバ（タイムアウト用）。
+    fn spawn_hanging_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                // クライアントが 2 秒でタイムアウトするまで接続を保持する
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn status_reports_version_when_comfyui_responds() {
+        let base = spawn_stats_server(r#"{"system":{"comfyui_version":"0.3.40"}}"#);
+        let status = check_url(&base);
+        assert!(status.ok, "{}", status.message);
+        assert_eq!(status.kind, "ok");
+        assert_eq!(status.version.as_deref(), Some("0.3.40"));
+        assert!(status.message.contains("0.3.40"), "{}", status.message);
+        assert_eq!(status.url, format!("{base}/system_stats"));
+    }
+
+    #[test]
+    fn status_reports_refused_when_nothing_is_listening() {
+        // ポート 0 には誰も待ち受けられないので、OS が即座に接続を拒否する
+        // （ComfyUI が落ちているときと同じ「未起動」の扱いになる）。
+        let status = check_url("http://127.0.0.1:0");
+        assert!(!status.ok);
+        assert_eq!(status.kind, "refused", "{}", status.message);
+        assert!(status.message.contains("接続拒否"), "{}", status.message);
+    }
+
+    #[test]
+    fn status_reports_timeout_within_two_seconds() {
+        let base = spawn_hanging_server();
+        let started = std::time::Instant::now();
+        let status = check_url(&base);
+        assert!(!status.ok);
+        assert_eq!(status.kind, "timeout", "{}", status.message);
+        assert!(
+            status.message.contains("タイムアウト"),
+            "{}",
+            status.message
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "2 秒で打ち切られていません: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn status_reports_empty_url_without_network() {
+        let status = check_url("   ");
+        assert!(!status.ok);
+        assert_eq!(status.kind, "empty_url");
+        assert!(
+            status.message.contains("URL が設定されていません"),
+            "{}",
+            status.message
+        );
+        assert!(check_url("https://comfy.example.com").kind == "invalid_url");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { getVersion } from '@tauri-apps/api/app'
 import { isTauri } from '@tauri-apps/api/core'
@@ -42,7 +42,14 @@ import type {
   SettingsPatch,
 } from '../api'
 import { describeError, formatBytes, formatCount, formatDate } from '../lib/format'
-import { comfySettingsPatch } from '../library/comfy'
+import {
+  comfySettingsPatch,
+  comfyStatusLabel,
+  comfyStatusReason,
+  COMFY_STATUS_DEBOUNCE_MS,
+  lastComfyStatus,
+  rememberComfyStatus,
+} from '../library/comfy'
 import { pickFolders } from '../library/rootPicker'
 import {
   cacheUsagePercent,
@@ -163,7 +170,10 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   // #73: ComfyUI 連携
   const [comfyUrl, setComfyUrl] = useState('http://127.0.0.1:8188')
   const [comfyWorkflowsDir, setComfyWorkflowsDir] = useState('')
-  const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(null)
+  const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(() => lastComfyStatus())
+  const [comfyChecking, setComfyChecking] = useState(false)
+  /** #136: 遅れて返った古い結果で新しい結果を上書きしないための連番。 */
+  const comfyStatusSeq = useRef(0)
   // #60: 生成情報の索引と付与率
   const [metaReport, setMetaReport] = useState<MetaReport | null>(null)
   const [metaProgress, setMetaProgress] = useState<MetaProgress | null>(null)
@@ -262,7 +272,6 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setSaving(true)
     setError(null)
     setNotice(null)
-    setComfyStatus(null)
     try {
       const nextPatterns = parseExcludePatterns(excludeText)
       const patch: SettingsPatch = {
@@ -427,29 +436,40 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     }
   }, [ffmpegPath])
 
-  // #73: ComfyUI の接続確認。Rust は設定値だけを使うので、入力中の値を
-  // 先に保存してから `GET /system_stats` を叩く（他の編集中の項目は触らない）。
+  // #136: ComfyUI の接続確認。入力中の URL を渡して確認だけ行う（保存はしない）。
+  // ネットワークは Rust 側の別スレッドで走るので、UI はブロックしない。
   const checkComfy = useCallback(async () => {
-    setError(null)
-    setNotice(null)
-    setComfyStatus(null)
-    setBusy('ComfyUI に接続しています…')
+    const seq = ++comfyStatusSeq.current
+    const url = comfyUrl.trim()
+    setComfyChecking(true)
     try {
-      const next = await api.updateSettings(comfySettingsPatch(comfyUrl, comfyWorkflowsDir))
-      // applySettings は使わない（編集中の除外パターン等を巻き戻さない）
-      setSettings(next)
-      setComfyUrl(next.config.comfy_url)
-      setComfyWorkflowsDir(next.config.comfy_workflows_dir)
-      const status = await api.comfyCheck()
-      setComfyStatus(status)
-      if (status.ok) setNotice(status.message)
-      else setError(status.message)
+      const status = await api.comfyStatus(url)
+      rememberComfyStatus(status)
+      if (seq === comfyStatusSeq.current) setComfyStatus(status)
     } catch (cause) {
-      setError(describeError(cause))
+      if (seq === comfyStatusSeq.current) {
+        setComfyStatus({
+          ok: false,
+          kind: 'error',
+          url,
+          version: null,
+          message: describeError(cause),
+        })
+      }
     } finally {
-      setBusy(null)
+      if (seq === comfyStatusSeq.current) setComfyChecking(false)
     }
-  }, [comfyUrl, comfyWorkflowsDir])
+  }, [comfyUrl])
+
+  // 設定画面を開いたとき / URL を変えたときは、デバウンスして 1 回だけ確認する
+  // （ポーリングはしない）。
+  useEffect(() => {
+    if (!open || loading || offline) return
+    const timer = window.setTimeout(() => {
+      void checkComfy()
+    }, COMFY_STATUS_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [open, loading, offline, comfyUrl, checkComfy])
 
   const clearCache = useCallback(async () => {
     if (!confirmClearCache) {
@@ -994,7 +1014,6 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 spellCheck={false}
                 onChange={(event) => {
                   setComfyWorkflowsDir(event.target.value)
-                  setComfyStatus(null)
                 }}
               />
             </label>
@@ -1004,33 +1023,68 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
               （ComfyUI の <code className="rounded bg-muted px-1">user/default/workflows</code>）。
               空欄なら保存せず、API 形式のコピーだけを使えます。
             </p>
+            {/* #136: 接続状態（開いたとき / URL 変更時に自動で 1 回確認） */}
+            <div
+              className="rounded-lg border border-border bg-muted/25 px-2.5 py-2 text-xs"
+              aria-live="polite"
+            >
+              <p className="m-0 flex flex-wrap items-center gap-1.5">
+                <span className="text-muted-foreground">接続状態:</span>
+                {!comfyStatus && comfyChecking ? (
+                  <span className="flex items-center gap-1 text-muted-foreground">
+                    <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
+                    確認しています…
+                  </span>
+                ) : (
+                  <>
+                    <Badge
+                      variant={comfyStatus?.ok ? 'default' : comfyStatus ? 'destructive' : 'outline'}
+                    >
+                      {comfyStatusLabel(comfyStatus)}
+                    </Badge>
+                    {comfyStatus && !comfyStatus.ok && (
+                      <span className="text-[var(--destructive)]">
+                        {comfyStatusReason(comfyStatus.kind)}
+                      </span>
+                    )}
+                    {comfyChecking && comfyStatus && (
+                      <RefreshCw
+                        className="size-3 animate-spin text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </>
+                )}
+              </p>
+              {comfyStatus ? (
+                <p
+                  className={`mt-1 mb-0 text-xs ${
+                    comfyStatus.ok ? 'text-[var(--success)]' : 'text-muted-foreground'
+                  }`}
+                  role="status"
+                >
+                  {comfyStatus.message}
+                </p>
+              ) : (
+                !comfyChecking && (
+                  <p className="mt-1 mb-0 text-xs text-muted-foreground">
+                    まだ確認していません（URL を入れると自動で確認します）。
+                  </p>
+                )
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => void checkComfy()}
-                disabled={busy !== null || offline}
-                title="入力中の URL を保存してから GET /system_stats で確認します"
+                disabled={comfyChecking || offline}
+                title="入力中の URL に GET /system_stats で確認します（保存はしません）"
               >
-                <Wand2 data-icon="inline-start" />
-                {busy === 'ComfyUI に接続しています…' ? '確認しています…' : '接続確認'}
+                <RefreshCw data-icon="inline-start" />
+                {comfyChecking ? '確認しています…' : '再確認'}
               </Button>
-              {comfyStatus && (
-                <Badge variant={comfyStatus.ok ? 'default' : 'destructive'}>
-                  {comfyStatus.ok ? '接続 OK' : '接続できません'}
-                </Badge>
-              )}
             </div>
-            {comfyStatus && (
-              <p
-                className={`m-0 text-xs ${
-                  comfyStatus.ok ? 'text-[var(--success)]' : 'text-[var(--destructive)]'
-                }`}
-                role="status"
-              >
-                {comfyStatus.message}
-              </p>
-            )}
           </section>
 
           <Separator />
