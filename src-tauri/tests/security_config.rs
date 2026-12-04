@@ -72,7 +72,10 @@ fn csp_allows_the_media_schemes_the_app_uses() {
         ("img-src", "http://asset.localhost"),
         ("img-src", "wbm:"),
         ("img-src", "http://wbm.localhost"),
+        ("img-src", "http://plmedia.localhost"),
         ("media-src", "http://wbm.localhost"),
+        ("media-src", "plmedia:"),
+        ("media-src", "http://plmedia.localhost"),
         ("connect-src", "ipc:"),
         ("connect-src", "http://ipc.localhost"),
     ] {

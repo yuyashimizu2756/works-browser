@@ -107,6 +107,18 @@ pub struct AppConfig {
     /// #73: ComfyUI の workflows フォルダ（`ComfyUI/user/default/workflows`）。
     /// 空なら「ComfyUI へ」で workflow を保存できない。
     pub comfy_workflows_dir: String,
+    /// #123: 工房の生成結果（テイク）を置くフォルダ。空なら REAL 生成できない。
+    pub comfy_output_dir: String,
+    /// #123: H3 の API 形式 workflow（ref2v）テンプレートのパス。
+    /// 空なら REAL 生成できない（DEMO は動く）。
+    pub comfy_template_path: String,
+    /// #123: H3 に渡す 1 枚目の参照画像（ComfyUI の `input` 内の名前）。
+    /// 空ならテンプレートの値をそのまま使う。
+    pub comfy_ref_image: String,
+    /// #123: H3 に渡す 2 枚目の参照画像。空なら 1 枚参照のまま。
+    pub comfy_ref_image2: String,
+    /// #123: GPU が無い環境向けの DEMO 生成（進捗だけ動く）。既定は ON。
+    pub comfy_demo: bool,
     /// #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。
     ///
     /// `None` は未分類。存在しないフォルダが残っていても、読み込み時に
@@ -147,6 +159,11 @@ impl Default for AppConfig {
             show_intermediate_files: false,
             comfy_url: DEFAULT_COMFY_URL.to_string(),
             comfy_workflows_dir: String::new(),
+            comfy_output_dir: String::new(),
+            comfy_template_path: String::new(),
+            comfy_ref_image: String::new(),
+            comfy_ref_image2: String::new(),
+            comfy_demo: true,
             last_favorite_folder: None,
             prompt_roots: Vec::new(),
         }
@@ -248,6 +265,12 @@ impl AppConfig {
             }
         }
         self.prompt_roots = prompt_roots;
+        // #123: 出力フォルダ・テンプレート・参照画像は前後の空白だけ落とす。
+        // パスの存在確認は生成開始時に行い、設定はユーザーの入力を勝手に書き換えない。
+        self.comfy_output_dir = self.comfy_output_dir.trim().to_string();
+        self.comfy_template_path = self.comfy_template_path.trim().to_string();
+        self.comfy_ref_image = self.comfy_ref_image.trim().to_string();
+        self.comfy_ref_image2 = self.comfy_ref_image2.trim().to_string();
         // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
         self.last_favorite_folder = self.last_favorite_folder.filter(|id| *id > 0);
         self
@@ -389,6 +412,11 @@ mod tests {
         );
         assert_eq!(config.comfy_url, DEFAULT_COMFY_URL);
         assert_eq!(config.comfy_workflows_dir, "");
+        assert_eq!(config.comfy_output_dir, "");
+        assert_eq!(config.comfy_template_path, "");
+        assert_eq!(config.comfy_ref_image, "");
+        assert_eq!(config.comfy_ref_image2, "");
+        assert!(config.comfy_demo, "DEMO は既定 ON（GPU が無くても動く）");
         assert_eq!(config.last_favorite_folder, None);
         assert!(config.prompt_roots.is_empty(), "プロンプトルートは既定で空");
     }
@@ -416,7 +444,12 @@ mod tests {
             index_mpeg_ts: true,
             show_intermediate_files: true,
             comfy_url: "http://127.0.0.1:9000".to_string(),
-            comfy_workflows_dir: r"D:\ComfyUI\user\default\workflows".to_string(),
+            comfy_workflows_dir: r"ComfyUI\user\default\workflows".to_string(),
+            comfy_output_dir: r"X:\out\lab".to_string(),
+            comfy_template_path: r"X:\work\h3_api.json".to_string(),
+            comfy_ref_image: "ref_image_1.png".to_string(),
+            comfy_ref_image2: "ref_image_2.png".to_string(),
+            comfy_demo: false,
             last_favorite_folder: Some(42),
             prompt_roots: vec![r"D:\work\prompts".to_string()],
         };
@@ -670,12 +703,17 @@ mod tests {
 
         fs::write(
             &path,
-            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  D:\\ComfyUI\\workflows  "}"#,
+            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  ComfyUI\\workflows  ","comfy_output_dir":"  X:\\out\\lab  ","comfy_template_path":"  X:\\work\\h3.json  ","comfy_ref_image":"  ref1.png  ","comfy_ref_image2":"  ref2.png  ","comfy_demo":false}"#,
         )
         .unwrap();
         let config = load(&path);
         assert_eq!(config.comfy_url, "http://192.168.0.5:8188");
-        assert_eq!(config.comfy_workflows_dir, r"D:\ComfyUI\workflows");
+        assert_eq!(config.comfy_workflows_dir, r"ComfyUI\workflows");
+        assert_eq!(config.comfy_output_dir, r"X:\out\lab");
+        assert_eq!(config.comfy_template_path, r"X:\work\h3.json");
+        assert_eq!(config.comfy_ref_image, "ref1.png");
+        assert_eq!(config.comfy_ref_image2, "ref2.png");
+        assert!(!config.comfy_demo);
 
         fs::write(&path, br#"{"comfy_url":"   "}"#).unwrap();
         assert_eq!(load(&path).comfy_url, DEFAULT_COMFY_URL);

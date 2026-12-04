@@ -91,6 +91,11 @@ const FALLBACK_SETTINGS: AppSettings = {
     show_intermediate_files: false,
     comfy_url: 'http://127.0.0.1:8188',
     comfy_workflows_dir: '',
+    comfy_output_dir: '',
+    comfy_template_path: '',
+    comfy_ref_image: '',
+    comfy_ref_image2: '',
+    comfy_demo: true,
     last_favorite_folder: null,
     prompt_roots: [],
   },
@@ -184,6 +189,12 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [comfyChecking, setComfyChecking] = useState(false)
   /** #136: 遅れて返った古い結果で新しい結果を上書きしないための連番。 */
   const comfyStatusSeq = useRef(0)
+  // #123: H3 の生成（結果フォルダ・テンプレート・参照画像・DEMO）
+  const [comfyOutputDir, setComfyOutputDir] = useState('')
+  const [comfyTemplatePath, setComfyTemplatePath] = useState('')
+  const [comfyRefImage, setComfyRefImage] = useState('')
+  const [comfyRefImage2, setComfyRefImage2] = useState('')
+  const [comfyDemo, setComfyDemo] = useState(true)
   // #60: 生成情報の索引と付与率
   const [metaReport, setMetaReport] = useState<MetaReport | null>(null)
   const [metaProgress, setMetaProgress] = useState<MetaProgress | null>(null)
@@ -218,6 +229,11 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setComfyUrl(next.config.comfy_url)
     setComfyWorkflowsDir(next.config.comfy_workflows_dir)
     setPromptRoots(next.config.prompt_roots ?? [])
+    setComfyOutputDir(next.config.comfy_output_dir)
+    setComfyTemplatePath(next.config.comfy_template_path)
+    setComfyRefImage(next.config.comfy_ref_image)
+    setComfyRefImage2(next.config.comfy_ref_image2)
+    setComfyDemo(next.config.comfy_demo)
     // 保存済みの音量設定を次回の再生に効かせる
     persistRememberVolume(next.config.remember_volume)
   }, [])
@@ -293,10 +309,20 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       rememberVolume !== config.remember_volume ||
       showIntermediate !== config.show_intermediate_files ||
       comfyUrl.trim() !== config.comfy_url ||
-      comfyWorkflowsDir.trim() !== config.comfy_workflows_dir
+      comfyWorkflowsDir.trim() !== config.comfy_workflows_dir ||
+      comfyOutputDir.trim() !== config.comfy_output_dir ||
+      comfyTemplatePath.trim() !== config.comfy_template_path ||
+      comfyRefImage.trim() !== config.comfy_ref_image ||
+      comfyRefImage2.trim() !== config.comfy_ref_image2 ||
+      comfyDemo !== config.comfy_demo
     )
   }, [
     cacheLimit,
+    comfyDemo,
+    comfyOutputDir,
+    comfyRefImage,
+    comfyRefImage2,
+    comfyTemplatePath,
     comfyUrl,
     comfyWorkflowsDir,
     excludeText,
@@ -325,6 +351,11 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         remember_volume: rememberVolume,
         show_intermediate_files: showIntermediate,
         ...comfySettingsPatch(comfyUrl, comfyWorkflowsDir),
+        comfy_output_dir: comfyOutputDir.trim(),
+        comfy_template_path: comfyTemplatePath.trim(),
+        comfy_ref_image: comfyRefImage.trim(),
+        comfy_ref_image2: comfyRefImage2.trim(),
+        comfy_demo: comfyDemo,
       }
       const next = await api.updateSettings(patch)
       applySettings(next)
@@ -353,6 +384,11 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     applySettings,
     backgroundThumbs,
     cacheLimit,
+    comfyDemo,
+    comfyOutputDir,
+    comfyRefImage,
+    comfyRefImage2,
+    comfyTemplatePath,
     comfyUrl,
     comfyWorkflowsDir,
     excludeText,
@@ -1316,6 +1352,71 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   </p>
                 )
               )}
+            </div>
+            <div className="mt-1 flex flex-col gap-1.5 rounded-md border border-border/60 p-2">
+              <p className="m-0 text-xs font-medium text-foreground">H3 生成（プロンプト工房）</p>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">出力フォルダ</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyOutputDir}
+                  placeholder="例: output\lab"
+                  aria-label="生成結果の保存先フォルダ"
+                  spellCheck={false}
+                  onChange={(event) => setComfyOutputDir(event.target.value)}
+                />
+              </label>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">テンプレート</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyTemplatePath}
+                  placeholder="例: h3_ref2v_api.json"
+                  aria-label="H3 の API 形式 workflow テンプレート"
+                  spellCheck={false}
+                  onChange={(event) => setComfyTemplatePath(event.target.value)}
+                />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <label className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                  <span className="w-24 flex-none text-muted-foreground">参照 1</span>
+                  <Input
+                    className="min-w-0 flex-1 bg-black/25"
+                    value={comfyRefImage}
+                    placeholder="ref_image_1.png"
+                    aria-label="H3 の 1 枚目の参照画像"
+                    spellCheck={false}
+                    onChange={(event) => setComfyRefImage(event.target.value)}
+                  />
+                </label>
+                <label className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                  <span className="w-16 flex-none text-muted-foreground">参照 2</span>
+                  <Input
+                    className="min-w-0 flex-1 bg-black/25"
+                    value={comfyRefImage2}
+                    placeholder="任意"
+                    aria-label="H3 の 2 枚目の参照画像"
+                    spellCheck={false}
+                    onChange={(event) => setComfyRefImage2(event.target.value)}
+                  />
+                </label>
+              </div>
+              <label className="flex items-start gap-2 text-xs">
+                <Checkbox
+                  checked={comfyDemo}
+                  aria-label="DEMO 生成を使う"
+                  onCheckedChange={(value) => setComfyDemo(value === true)}
+                />
+                <span>
+                  DEMO 生成を使う（GPU が無い環境向け。進捗だけ動き、結果ファイルは作りません）
+                </span>
+              </label>
+              <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+                テンプレートは H3（ref2v）の API 形式 JSON です。プロンプト・サイズ・フレーム数・
+                steps・seed を差し替え、出力は「出力フォルダ/&lt;job id&gt;/」へ保存します。参照画像は
+                ComfyUI の <code className="rounded bg-muted px-1">input</code> 内の名前を指定します
+                （空ならテンプレートの値のまま）。
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button

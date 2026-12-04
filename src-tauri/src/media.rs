@@ -195,6 +195,46 @@ fn forbidden_response() -> Response<Vec<u8>> {
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+/// `Origin` / `Range` を検証して、指定パスを配信する。
+///
+/// #123: H3 の結果（`plmedia://`）からも使う。DB を引かない以外は `respond` と同じ。
+pub fn respond_path(request: &Request<Vec<u8>>, path: &Path) -> Response<Vec<u8>> {
+    let origin = match origin_of(request) {
+        Some(origin) => origin,
+        None => return forbidden_response(),
+    };
+    if !path.is_file() {
+        return error_response(StatusCode::NOT_FOUND, "ファイルが見つかりません", &origin);
+    }
+    match serve_file(path, request.headers().get(header::RANGE), &origin) {
+        Ok(response) => response,
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, &origin),
+    }
+}
+
+/// #123: 呼び出し側の検証エラーを、許可済み origin のヘッダ付きで返す。
+pub fn respond_error(
+    request: &Request<Vec<u8>>,
+    status: StatusCode,
+    message: &str,
+) -> Response<Vec<u8>> {
+    match origin_of(request) {
+        Some(origin) => error_response(status, message, &origin),
+        None => forbidden_response(),
+    }
+}
+
+fn origin_of(request: &Request<Vec<u8>>) -> Option<OriginCheck> {
+    Some(match request.headers().get(header::ORIGIN) {
+        None => OriginCheck::None,
+        Some(value) => match value.to_str() {
+            Ok(value) => check_origin(Some(value)),
+            Err(_) => OriginCheck::Denied,
+        },
+    })
+    .filter(|origin| *origin != OriginCheck::Denied)
+}
+
 /// 1 リクエストを処理して HTTP レスポンスを返す。
 ///
 /// DB から `files.id` → 絶対パスを引き、`Range` に応じてファイルの一部だけを読む。
@@ -202,16 +242,9 @@ fn forbidden_response() -> Response<Vec<u8>> {
 pub fn respond(db_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     // #78: `wbm` はアプリ自身と開発サーバだけに返す。`Origin` が無い要求
     // （同一オリジンの `<img>` / `<video>`）は許可する。
-    let origin = match request.headers().get(header::ORIGIN) {
-        None => OriginCheck::None,
-        Some(value) => match value.to_str() {
-            Ok(value) => check_origin(Some(value)),
-            Err(_) => OriginCheck::Denied,
-        },
-    };
-    if origin == OriginCheck::Denied {
+    let Some(origin) = origin_of(request) else {
         return forbidden_response();
-    }
+    };
 
     let Some(file_id) = file_id_from_path(request.uri().path()) else {
         return error_response(StatusCode::BAD_REQUEST, "file id が不正です", &origin);
