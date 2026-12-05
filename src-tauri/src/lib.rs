@@ -96,6 +96,8 @@ pub fn run() {
         .manage(h3::H3State::new())
         // #67: 重複・類似の解析は 1 本だけ走らせる（キャンセルは `cancel_dupes`）。
         .manage(dupes::DupesState::default())
+        // #181: アプリから起動した ComfyUI の PID を保持する（「停止」用）。
+        .manage(comfy::ComfyLaunchState::new())
         // 起動時に config.json のホットキーを登録する（他アプリと衝突したら既定で再試行）
         .setup(|app| {
             let config_path = app.state::<AppState>().config_path.clone();
@@ -210,6 +212,11 @@ pub fn run() {
             commands::favorite::remove_file_from_folders,
             // #73: ComfyUI 連携
             comfy::comfy_status,
+            // #181: 自動検出・起動・再接続
+            comfy::comfy_detect,
+            comfy::comfy_launch,
+            comfy::comfy_stop,
+            comfy::comfy_launch_pid,
             comfy::comfy_open,
             comfy::comfy_queue_prompt,
             // #123: H3 の生成ジョブ（投入・進捗・中止・結果）

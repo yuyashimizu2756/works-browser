@@ -4,9 +4,14 @@ import {
   canQueuePrompt,
   comfyActionFor,
   comfyGenerationBlockedReason,
+  comfyLaunchBlockedReason,
   comfySettingsPatch,
+  comfyShouldAutoDetect,
   comfyStatusLabel,
   comfyStatusReason,
+  COMFY_RETRY_ATTEMPTS,
+  COMFY_RETRY_DELAY_MS,
+  recheckComfy,
 } from '../src/library/comfy.ts'
 
 function meta(overrides: Partial<GenerationMeta> = {}): GenerationMeta {
@@ -102,6 +107,7 @@ test('失敗理由を区別して表示する', () => {
   expect(comfyStatusReason('empty_url')).toBe('URL未設定')
   expect(comfyStatusReason('invalid_url')).toBe('URLが不正')
   expect(comfyStatusReason('http')).toBe('HTTPエラー')
+  expect(comfyStatusReason('launch_missing')).toBe('起動コマンド未設定')
   expect(comfyStatusReason('something-else')).toBe('接続エラー')
 })
 
@@ -115,4 +121,118 @@ test('未接続なら生成ボタンを理由付きで無効化する', () => {
   // 接続できている / まだ確認していないときは無効化しない
   expect(comfyGenerationBlockedReason(status({ ok: true, kind: 'ok' }))).toBeNull()
   expect(comfyGenerationBlockedReason(null)).toBeNull()
+})
+
+// ---------------------------------------------------------------------------
+// #181: 自動検出・起動・再接続
+// ---------------------------------------------------------------------------
+
+test('起動コマンドが未設定なら理由を返す（勝手に失敗しない）', () => {
+  expect(comfyLaunchBlockedReason('')).toBe('起動コマンド未設定')
+  expect(comfyLaunchBlockedReason('   ')).toBe('起動コマンド未設定')
+  expect(comfyLaunchBlockedReason(null)).toBe('起動コマンド未設定')
+  expect(comfyLaunchBlockedReason('python main.py --port 8188')).toBeNull()
+})
+
+test('自動検出は接続失敗のときだけ試す', () => {
+  expect(comfyShouldAutoDetect(status({ kind: 'refused' }))).toBe(true)
+  expect(comfyShouldAutoDetect(status({ kind: 'timeout' }))).toBe(true)
+  expect(comfyShouldAutoDetect(status({ kind: 'dns' }))).toBe(true)
+  // URL が未設定・不正なら勝手に探さない（ユーザーの修正を待つ）
+  expect(comfyShouldAutoDetect(status({ kind: 'empty_url' }))).toBe(false)
+  expect(comfyShouldAutoDetect(status({ kind: 'invalid_url' }))).toBe(false)
+  expect(comfyShouldAutoDetect(status({ ok: true, kind: 'ok' }))).toBe(false)
+  expect(comfyShouldAutoDetect(null)).toBe(false)
+})
+
+test('再接続は 5 秒間隔・数回まで（無限ポーリングしない）', () => {
+  expect(COMFY_RETRY_DELAY_MS).toBe(5_000)
+  expect(COMFY_RETRY_ATTEMPTS).toBeGreaterThan(1)
+  expect(COMFY_RETRY_ATTEMPTS).toBeLessThanOrEqual(5)
+})
+
+test('失敗時は待ってから再確認し、繋がったら止まる', async () => {
+  let calls = 0
+  const waits: number[] = []
+  const final = await recheckComfy(
+    async () => {
+      calls += 1
+      return calls >= 3 ? status({ ok: true, kind: 'ok' }) : status({ kind: 'refused' })
+    },
+    {
+      attempts: 4,
+      wait: async (ms) => {
+        waits.push(ms)
+      },
+    },
+  )
+  expect(final.ok).toBe(true)
+  expect(calls).toBe(3)
+  expect(waits).toEqual([COMFY_RETRY_DELAY_MS, COMFY_RETRY_DELAY_MS])
+})
+
+test('繋がらないままでも上限回で止まる', async () => {
+  let calls = 0
+  const final = await recheckComfy(
+    async () => {
+      calls += 1
+      return status({ kind: 'refused' })
+    },
+    { attempts: 4, wait: async () => undefined },
+  )
+  expect(final.ok).toBe(false)
+  expect(calls).toBe(4)
+})
+
+test('最初に繋がれば待たずに 1 回だけで返す', async () => {
+  let calls = 0
+  const waits: number[] = []
+  const final = await recheckComfy(
+    async () => {
+      calls += 1
+      return status({ ok: true, kind: 'ok' })
+    },
+    {
+      attempts: 4,
+      wait: async (ms) => {
+        waits.push(ms)
+      },
+    },
+  )
+  expect(final.ok).toBe(true)
+  expect(calls).toBe(1)
+  expect(waits).toEqual([])
+})
+
+test('キャンセルされたら再確認しない', async () => {
+  let calls = 0
+  const final = await recheckComfy(
+    async () => {
+      calls += 1
+      return status({ kind: 'refused' })
+    },
+    { attempts: 4, isCancelled: () => true, wait: async () => undefined },
+  )
+  expect(final.ok).toBe(false)
+  expect(calls).toBe(1)
+})
+
+test('URL 未設定などやり直しても変わらない失敗は再確認しない', async () => {
+  let calls = 0
+  const waits: number[] = []
+  const final = await recheckComfy(
+    async () => {
+      calls += 1
+      return status({ kind: 'invalid_url' })
+    },
+    {
+      attempts: 4,
+      wait: async (ms) => {
+        waits.push(ms)
+      },
+    },
+  )
+  expect(final.kind).toBe('invalid_url')
+  expect(calls).toBe(1)
+  expect(waits).toEqual([])
 })

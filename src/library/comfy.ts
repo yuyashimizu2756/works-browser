@@ -2,6 +2,10 @@ import type { ComfyStatus, GenerationMeta } from '../api'
 
 /** #136: 接続状態を確認するときのデバウンス（URL 入力中に毎回叩かない）。 */
 export const COMFY_STATUS_DEBOUNCE_MS = 500
+/** #181: 接続できないときの自動再確認の間隔（5 秒）。 */
+export const COMFY_RETRY_DELAY_MS = 5_000
+/** #181: 自動再確認の回数（無限ポーリングしない）。 */
+export const COMFY_RETRY_ATTEMPTS = 4
 
 /**
  * #136: 直近の接続確認の結果。
@@ -32,6 +36,8 @@ export function comfyStatusReason(kind: string | undefined): string {
       return 'URL未設定'
     case 'invalid_url':
       return 'URLが不正'
+    case 'launch_missing':
+      return '起動コマンド未設定'
     case 'http':
       return 'HTTPエラー'
     case 'ok':
@@ -67,6 +73,66 @@ export function comfyGenerationBlockedReason(
   if (!status || status.ok) return null
   const reason = comfyStatusReason(status.kind)
   return reason ? `ComfyUI に接続できません（${reason}）` : 'ComfyUI に接続できません'
+}
+
+/**
+ * #181: 接続できないときに 5 秒間隔で数回だけ自動再確認する。
+ *
+ * `attempts` 回を超えたら必ず止まる（無限ポーリングしない）。`isCancelled`
+ * が true になったら待機の前後で打ち切る（URL の変更・画面を閉じたとき用）。
+ * 最初の確認でつながれば待たずに返す。
+ */
+export type ComfyRecheckOptions = {
+  attempts?: number
+  delayMs?: number
+  /** 再確認する価値がある失敗か（既定は接続拒否 / タイムアウト / 名前解決失敗）。 */
+  shouldRetry?: (status: ComfyStatus) => boolean
+  isCancelled?: () => boolean
+  /** テスト用の待機（既定は `setTimeout`）。 */
+  wait?: (ms: number) => Promise<void>
+  /** 確認のたびに呼ばれる（画面を逐次更新する用）。 */
+  onStatus?: (status: ComfyStatus, attempt: number) => void
+}
+
+export async function recheckComfy(
+  check: () => Promise<ComfyStatus>,
+  options: ComfyRecheckOptions = {},
+): Promise<ComfyStatus> {
+  const attempts = Math.max(1, Math.floor(options.attempts ?? 1))
+  const delayMs = Math.max(0, options.delayMs ?? COMFY_RETRY_DELAY_MS)
+  const shouldRetry = options.shouldRetry ?? comfyShouldAutoDetect
+  const wait =
+    options.wait ??
+    ((ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms)))
+
+  let status = await check()
+  options.onStatus?.(status, 1)
+  for (let attempt = 2; attempt <= attempts && !status.ok; attempt += 1) {
+    if (!shouldRetry(status)) break
+    if (options.isCancelled?.()) return status
+    await wait(delayMs)
+    if (options.isCancelled?.()) return status
+    status = await check()
+    options.onStatus?.(status, attempt)
+  }
+  return status
+}
+
+/**
+ * #181: 接続失敗のあと自動検出を試す価値があるか。
+ *
+ * URL が未設定・不正のときは、勝手に探さずにユーザーの修正を待つ。
+ */
+export function comfyShouldAutoDetect(
+  status: Pick<ComfyStatus, 'ok' | 'kind'> | null | undefined,
+): boolean {
+  if (!status || status.ok) return false
+  return status.kind === 'refused' || status.kind === 'timeout' || status.kind === 'dns'
+}
+
+/** #181: 起動ボタンが押せない理由（`null` なら押せる）。 */
+export function comfyLaunchBlockedReason(command: string | null | undefined): string | null {
+  return (command ?? '').trim() ? null : '起動コマンド未設定'
 }
 
 /**

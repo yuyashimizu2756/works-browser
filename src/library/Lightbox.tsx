@@ -63,7 +63,9 @@ import {
   comfyActionFor,
   comfyGenerationBlockedReason,
   comfyStatusLabel,
+  COMFY_RETRY_ATTEMPTS,
   lastComfyStatus,
+  recheckComfy,
   rememberComfyStatus,
 } from './comfy'
 import { imageSrc, mediaSrc } from './mediaSrc'
@@ -260,6 +262,8 @@ export function Lightbox({
   // #136: ComfyUI の接続状態（生成ペインを開いたとき 1 回だけ確認。ポーリングしない）
   const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(() => lastComfyStatus())
   const [comfyStatusLoading, setComfyStatusLoading] = useState(false)
+  /** #181: 接続失敗時の自動再確認の連番（古い結果で上書きしない）。 */
+  const comfyStatusSeq = useRef(0)
   // #8: 作品単位のマーク（評価）とタグ編集
   const [mark, setMark] = useState<WorkMark | null>(null)
   const [markBusy, setMarkBusy] = useState(false)
@@ -963,28 +967,36 @@ export function Lightbox({
     }
   }, [bench, metaOpen, file])
 
-  // #136: 生成ペインを開いたときに ComfyUI の接続状態を 1 回だけ確認する。
-  // （ポーリングはしない。再接続は設定画面の「再確認」で行う）
+  // #136 / #181: 生成ペインを開いたときに ComfyUI の接続状態を確認する。
+  // 失敗したときだけ 5 秒間隔で数回まで自動で再確認する（無限には叩かない）。
+  // 再接続ボタンも同じ経路を通る。
+  const reconnectComfy = useCallback(async (alive: () => boolean = () => true) => {
+    const seq = ++comfyStatusSeq.current
+    setComfyStatusLoading(true)
+    try {
+      await recheckComfy(() => api.comfyStatus(), {
+        attempts: COMFY_RETRY_ATTEMPTS,
+        isCancelled: () => !alive() || seq !== comfyStatusSeq.current,
+        onStatus: (status) => {
+          rememberComfyStatus(status)
+          if (alive() && seq === comfyStatusSeq.current) setComfyStatus(status)
+        },
+      })
+    } catch {
+      if (alive() && seq === comfyStatusSeq.current) setComfyStatus(null)
+    } finally {
+      if (alive() && seq === comfyStatusSeq.current) setComfyStatusLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     if (!metaOpen || bench) return
     let alive = true
-    setComfyStatusLoading(true)
-    void api
-      .comfyStatus()
-      .then((status) => {
-        rememberComfyStatus(status)
-        if (alive) setComfyStatus(status)
-      })
-      .catch(() => {
-        if (alive) setComfyStatus(null)
-      })
-      .finally(() => {
-        if (alive) setComfyStatusLoading(false)
-      })
+    void reconnectComfy(() => alive)
     return () => {
       alive = false
     }
-  }, [bench, metaOpen])
+  }, [bench, metaOpen, reconnectComfy])
 
   // #73: 「ComfyUI へ」。workflow は保存してブラウザで開き、API 形式はコピーする。
   const openInComfy = useCallback(async () => {
@@ -2098,6 +2110,18 @@ export function Lightbox({
                         ? '接続確認中…'
                         : comfyStatusLabel(comfyStatus)}
                     </Badge>
+                    {/* #181: 再接続（失敗時は 5 秒間隔で数回まで自動で再確認する） */}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="h-6 text-xs text-white"
+                      title="ComfyUI に再接続します（失敗時は 5 秒間隔で数回まで自動で再確認します）"
+                      onClick={() => void reconnectComfy()}
+                      disabled={comfyStatusLoading}
+                    >
+                      <RefreshCw data-icon="inline-start" />
+                      {comfyStatusLoading ? '接続確認中…' : '再接続'}
+                    </Button>
                     {comfyAction !== 'none' && (
                       <Button
                         variant="outline"

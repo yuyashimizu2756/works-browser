@@ -258,6 +258,13 @@ pub struct AppConfig {
     pub comfy_input_dir: String,
     /// #123: GPU が無い環境向けの DEMO 生成（進捗だけ動く）。既定は ON。
     pub comfy_demo: bool,
+    /// #181: ComfyUI の起動コマンド（例 `python main.py --port 8188`）。
+    ///
+    /// 公開リポジトリなので特定のローカルパスは既定値に埋めない（既定は空 =
+    /// 未設定）。空のとき「起動」は失敗理由を返すだけで、勝手に何も起動しない。
+    pub comfy_launch_command: String,
+    /// #181: 起動コマンドを実行する作業ディレクトリ。空ならカレント。
+    pub comfy_launch_dir: String,
     /// #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。
     ///
     /// `None` は未分類。存在しないフォルダが残っていても、読み込み時に
@@ -314,6 +321,8 @@ impl Default for AppConfig {
             comfy_ref_image2: String::new(),
             comfy_input_dir: String::new(),
             comfy_demo: true,
+            comfy_launch_command: String::new(),
+            comfy_launch_dir: String::new(),
             last_favorite_folder: None,
             prompt_roots: Vec::new(),
             gen_presets: GenPreset::defaults(),
@@ -439,6 +448,10 @@ impl AppConfig {
         self.comfy_ref_image2 = self.comfy_ref_image2.trim().to_string();
         // #168: input フォルダも前後の空白だけ落とす（存在確認は一覧時に行う）。
         self.comfy_input_dir = self.comfy_input_dir.trim().to_string();
+        // #181: 起動コマンド・作業ディレクトリも前後の空白だけ落とす。
+        // コマンドはユーザーのものなので、中身（パス等）は書き換えない。
+        self.comfy_launch_command = self.comfy_launch_command.trim().to_string();
+        self.comfy_launch_dir = self.comfy_launch_dir.trim().to_string();
         // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
         self.last_favorite_folder = self.last_favorite_folder.filter(|id| *id > 0);
         // #167: 生成プリセットは名前を整え、範囲外の値を丸める。名前が空の
@@ -604,6 +617,8 @@ mod tests {
         assert_eq!(config.comfy_ref_image2, "");
         assert_eq!(config.comfy_input_dir, "");
         assert!(config.comfy_demo, "DEMO は既定 ON（GPU が無くても動く）");
+        assert_eq!(config.comfy_launch_command, "");
+        assert_eq!(config.comfy_launch_dir, "");
         assert_eq!(config.last_favorite_folder, None);
         assert!(config.prompt_roots.is_empty(), "プロンプトルートは既定で空");
     }
@@ -641,6 +656,8 @@ mod tests {
             comfy_ref_image2: "ref_image_2.png".to_string(),
             comfy_input_dir: r"X:\ComfyUI\input".to_string(),
             comfy_demo: false,
+            comfy_launch_command: "python main.py --port 8188".to_string(),
+            comfy_launch_dir: r"X:\ComfyUI".to_string(),
             last_favorite_folder: Some(42),
             prompt_roots: vec![r"D:\work\prompts".to_string()],
             gen_presets: GenPreset::defaults(),
@@ -918,6 +935,28 @@ mod tests {
 
         fs::write(&path, br#"{"comfy_url":"   "}"#).unwrap();
         assert_eq!(load(&path).comfy_url, DEFAULT_COMFY_URL);
+    }
+
+    /// #181: 起動コマンド・作業ディレクトリは既定で空（ローカルパスを埋め込まない）。
+    #[test]
+    fn comfy_launch_settings_default_empty_and_trim() {
+        assert!(AppConfig::default().comfy_launch_command.is_empty());
+        assert!(AppConfig::default().comfy_launch_dir.is_empty());
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        // 項目の無い古い設定は空に丸まる（マイグレーション不要）
+        fs::write(&path, br#"{"view_mode":"files"}"#).unwrap();
+        assert!(load(&path).comfy_launch_command.is_empty());
+
+        fs::write(
+            &path,
+            br#"{"comfy_launch_command":"  python main.py --port 8188  ","comfy_launch_dir":"  X:\\ComfyUI  "}"#,
+        )
+        .unwrap();
+        let config = load(&path);
+        assert_eq!(config.comfy_launch_command, "python main.py --port 8188");
+        assert_eq!(config.comfy_launch_dir, r"X:\ComfyUI");
     }
 
     #[test]

@@ -12,8 +12,11 @@
 //! ローカルの ComfyUI（`http://127.0.0.1:8188`）を想定するので TLS は使わない。
 
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -273,12 +276,7 @@ pub fn check_url(url: &str) -> ComfyStatus {
                     ),
                 };
             }
-            let version = serde_json::from_str::<Value>(&body).ok().and_then(|value| {
-                value
-                    .pointer("/system/comfyui_version")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-            });
+            let version = comfy_version(&body);
             let message = match &version {
                 Some(version) => format!("接続できました（ComfyUI {version}）"),
                 None => "接続できました（/system_stats が応答しました）".to_string(),
@@ -710,6 +708,415 @@ pub(crate) fn http_get_bytes(endpoint: &str) -> Result<HttpBytes, HttpFailure> {
 /// #123: H3 のポーリングに使う短いタイムアウト（停止時に早く UI へ返す）。
 pub(crate) const POLL_TIMEOUT: Duration = Duration::from_secs(8);
 
+// ---------------------------------------------------------------------------
+// #181: 自動検出・起動・再接続
+// ---------------------------------------------------------------------------
+
+/// #181: 自動検出で調べるホスト（ローカル限定）。
+pub const DETECT_HOST: &str = "127.0.0.1";
+/// #181: 自動検出で調べるポート（ComfyUI の既定 8188 から 11 個）。
+pub const DETECT_PORTS: RangeInclusive<u16> = 8188..=8199;
+/// #181: 1 ポートあたりのタイムアウト（設定画面を待たせない）。
+pub const DETECT_TIMEOUT: Duration = Duration::from_millis(300);
+/// #181: 起動後に接続できるまで待つ上限（60 秒）。
+pub const LAUNCH_WAIT: Duration = Duration::from_secs(60);
+/// #181: 起動後の接続確認の間隔。
+pub const LAUNCH_POLL: Duration = Duration::from_millis(500);
+
+/// #181: 自動検出で見つかった ComfyUI。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComfyFoundPort {
+    pub port: u16,
+    /// `http://127.0.0.1:<port>`（設定にそのまま入れられる形）。
+    pub url: String,
+    /// `system.comfyui_version`（取れれば）。
+    pub version: Option<String>,
+}
+
+/// #181: 自動検出の結果。
+#[derive(Debug, Clone, Serialize)]
+pub struct ComfyDetect {
+    pub host: String,
+    pub port_start: u16,
+    pub port_end: u16,
+    /// 見つかったポート（昇順）。
+    pub ports: Vec<ComfyFoundPort>,
+    /// 日本語の結果メッセージ。
+    pub message: String,
+}
+
+/// #181: `GET /system_stats` の本文から ComfyUI のバージョンを取り出す。
+fn comfy_version(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body).ok().and_then(|value| {
+        value
+            .pointer("/system/comfyui_version")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    })
+}
+
+/// #181: 1 ポートだけ確認する。ComfyUI が応答しなければ `None`。
+fn probe_port(host: &str, port: u16) -> Option<ComfyFoundPort> {
+    let base = format!("http://{host}:{port}");
+    let response = http_get_with_timeout(&system_stats_url(&base), DETECT_TIMEOUT).ok()?;
+    // 4xx / 5xx は「ComfyUI ではない」とみなす（別のアプリが待ち受けている）。
+    if is_http_error(response.status) {
+        return None;
+    }
+    Some(ComfyFoundPort {
+        port,
+        url: base,
+        version: comfy_version(&response.body),
+    })
+}
+
+/// #181: `ports` を並列に調べ、応答したポートだけを昇順で返す。
+///
+/// 1 ポート 300ms で打ち切るので、11 ポートでも待ち時間は最大 300ms 程度。
+pub fn detect_ports(host: &str, ports: RangeInclusive<u16>) -> Vec<ComfyFoundPort> {
+    use rayon::prelude::*;
+
+    let mut found: Vec<ComfyFoundPort> = ports
+        .into_par_iter()
+        .filter_map(|port| probe_port(host, port))
+        .collect();
+    found.sort_by_key(|item| item.port);
+    found
+}
+
+/// #181: 自動検出の案内文。
+fn detect_message(host: &str, start: u16, end: u16, ports: &[ComfyFoundPort]) -> String {
+    if ports.is_empty() {
+        return format!(
+            "{host}:{start}〜{end} に ComfyUI は見つかりませんでした。ComfyUI が起動しているか、別のポートで動いていないか確認してください"
+        );
+    }
+    let list = ports
+        .iter()
+        .map(|item| item.port.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match ports.first().and_then(|item| item.version.as_deref()) {
+        Some(version) => format!(
+            "{host}:{start}〜{end} で ComfyUI を見つけました（ポート {list} / ComfyUI {version}）。クリックすると URL に反映します"
+        ),
+        None => format!(
+            "{host}:{start}〜{end} で ComfyUI を見つけました（ポート {list}）。クリックすると URL に反映します"
+        ),
+    }
+}
+
+/// #181: 既定の範囲（`127.0.0.1:8188`〜`8199`）を自動検出する。
+pub fn detect() -> ComfyDetect {
+    let ports = detect_ports(DETECT_HOST, DETECT_PORTS);
+    let message = detect_message(
+        DETECT_HOST,
+        *DETECT_PORTS.start(),
+        *DETECT_PORTS.end(),
+        &ports,
+    );
+    ComfyDetect {
+        host: DETECT_HOST.to_string(),
+        port_start: *DETECT_PORTS.start(),
+        port_end: *DETECT_PORTS.end(),
+        ports,
+        message,
+    }
+}
+
+/// #181: このアプリから起動した ComfyUI のプロセス（「停止」用）。
+///
+/// アプリ終了時に `Child` が drop されてもプロセスは終了しない
+/// （`std::process::Child` の drop は待つだけで kill しない）。PID は
+/// 起動したときにだけ保持し、再起動後は「停止」できない（OS 側で止める）。
+#[derive(Clone, Default)]
+pub struct ComfyLaunchState {
+    inner: Arc<Mutex<Option<LaunchedProcess>>>,
+}
+
+struct LaunchedProcess {
+    child: Child,
+    pid: u32,
+}
+
+impl ComfyLaunchState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<LaunchedProcess>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 起動したプロセスの PID（無ければ `None`）。
+    pub fn pid(&self) -> Option<u32> {
+        self.lock().as_ref().map(|launched| launched.pid)
+    }
+}
+
+/// #181: 「起動」の結果。
+#[derive(Debug, Clone, Serialize)]
+pub struct ComfyLaunch {
+    /// `already_running` / `missing_command` / `spawn_failed` / `started` / `timeout`。
+    pub kind: String,
+    /// この操作でプロセスを起動したか。
+    pub started: bool,
+    /// 既に ComfyUI が応答していた（二重起動しなかった）。
+    pub already_running: bool,
+    pub pid: Option<u32>,
+    pub command: String,
+    /// 起動後に確認した接続状態。
+    pub status: ComfyStatus,
+    /// 日本語の結果メッセージ。
+    pub message: String,
+}
+
+/// #181: 「停止」の結果。
+#[derive(Debug, Clone, Serialize)]
+pub struct ComfyStop {
+    pub stopped: bool,
+    pub pid: Option<u32>,
+    pub message: String,
+}
+
+/// #181: コマンド文字列をシェル経由で実行するための（プログラム, 引数）。
+#[cfg(windows)]
+fn shell_command(command: &str) -> (&'static str, Vec<String>) {
+    ("cmd", vec!["/C".to_string(), command.to_string()])
+}
+
+#[cfg(not(windows))]
+fn shell_command(command: &str) -> (&'static str, Vec<String>) {
+    ("sh", vec!["-lc".to_string(), command.to_string()])
+}
+
+/// #181: 起動コマンドの `Command` を組み立てる（起動はしない）。
+fn build_command(command: &str, dir: &str) -> Result<Command, String> {
+    let (program, args) = shell_command(command);
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let dir = dir.trim();
+    if !dir.is_empty() {
+        let path = Path::new(dir);
+        if !path.is_dir() {
+            return Err(format!(
+                "起動コマンドの作業ディレクトリが見つかりません（{dir}）"
+            ));
+        }
+        cmd.current_dir(path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // コンソール窓を出さずにバックグラウンド起動する。
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(cmd)
+}
+
+/// #181: 接続できるまで `wait` の範囲で確認する（キャンセルはできない）。
+pub fn wait_for_connection(url: &str, wait: Duration, poll: Duration) -> ComfyStatus {
+    let started = Instant::now();
+    let mut status = check_url(url);
+    while !status.ok && started.elapsed() < wait {
+        std::thread::sleep(poll.max(Duration::from_millis(10)));
+        status = check_url(url);
+    }
+    status
+}
+
+/// #181: 起動の中身（テストからも呼べるように分離）。
+fn launch_impl(
+    command: &str,
+    dir: &str,
+    url: &str,
+    state: &ComfyLaunchState,
+    wait: Duration,
+    poll: Duration,
+) -> ComfyLaunch {
+    let command = command.trim();
+    let status = check_url(url);
+
+    // 1. 既に ComfyUI が応答している → 二重起動しない（検出に任せる）。
+    if status.ok {
+        return ComfyLaunch {
+            kind: "already_running".to_string(),
+            started: false,
+            already_running: true,
+            pid: state.pid(),
+            command: command.to_string(),
+            message: format!(
+                "ComfyUI は既に起動しています（{}）。二重起動はしません",
+                status.url
+            ),
+            status,
+        };
+    }
+
+    // 2. 起動コマンドが未設定 → 何もせず理由を返す。
+    if command.is_empty() {
+        return ComfyLaunch {
+            kind: "missing_command".to_string(),
+            started: false,
+            already_running: false,
+            pid: state.pid(),
+            command: String::new(),
+            message:
+                "ComfyUI の起動コマンドが未設定です（設定 → ComfyUI の「起動コマンド」に python main.py --port 8188 などを入力してください）"
+                    .to_string(),
+            status,
+        };
+    }
+
+    // 3. このアプリが起動したプロセスがまだ動いている → 二重起動しない。
+    let earlier_pid = {
+        let mut guard = state.lock();
+        match guard.as_mut() {
+            Some(existing) => match existing.child.try_wait() {
+                Ok(Some(_)) => {
+                    *guard = None;
+                    None
+                }
+                _ => Some(existing.pid),
+            },
+            None => None,
+        }
+    };
+    if let Some(pid) = earlier_pid {
+        let status = wait_for_connection(url, wait, poll);
+        return ComfyLaunch {
+            kind: if status.ok { "started" } else { "timeout" }.to_string(),
+            started: false,
+            already_running: true,
+            pid: Some(pid),
+            command: command.to_string(),
+            message: if status.ok {
+                format!("ComfyUI は起動済みです（PID {pid}）。接続できました")
+            } else {
+                format!(
+                    "ComfyUI のプロセス（PID {pid}）は起動済みですが、{} 秒以内に接続できませんでした。起動コマンドと ComfyUI のログを確認してください",
+                    wait.as_secs()
+                )
+            },
+            status,
+        };
+    }
+
+    // 4. バックグラウンドで起動する。
+    let mut cmd = match build_command(command, dir) {
+        Ok(cmd) => cmd,
+        Err(message) => {
+            return ComfyLaunch {
+                kind: "spawn_failed".to_string(),
+                started: false,
+                already_running: false,
+                pid: None,
+                command: command.to_string(),
+                message,
+                status,
+            }
+        }
+    };
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return ComfyLaunch {
+                kind: "spawn_failed".to_string(),
+                started: false,
+                already_running: false,
+                pid: None,
+                command: command.to_string(),
+                message: format!("ComfyUI を起動できません: {error}"),
+                status,
+            }
+        }
+    };
+    let pid = child.id();
+    {
+        let mut guard = state.lock();
+        *guard = Some(LaunchedProcess { child, pid });
+    }
+
+    // 5. 接続できるまで最大 `wait` 待つ。
+    let status = wait_for_connection(url, wait, poll);
+    let message = if status.ok {
+        format!("ComfyUI を起動して接続できました（PID {pid}）")
+    } else {
+        format!(
+            "ComfyUI を起動しました（PID {pid}）が、{} 秒以内に接続できませんでした。起動コマンドと ComfyUI のログを確認してください",
+            wait.as_secs()
+        )
+    };
+    ComfyLaunch {
+        kind: if status.ok { "started" } else { "timeout" }.to_string(),
+        started: true,
+        already_running: false,
+        pid: Some(pid),
+        command: command.to_string(),
+        status,
+        message,
+    }
+}
+
+/// #181: アプリから起動した ComfyUI を停止する（起動していなければ何もしない）。
+pub fn stop_process(state: &ComfyLaunchState) -> ComfyStop {
+    let Some(mut launched) = state.lock().take() else {
+        return ComfyStop {
+            stopped: false,
+            pid: None,
+            message: "このアプリから起動した ComfyUI はありません（停止するプロセスがありません）"
+                .to_string(),
+        };
+    };
+    let pid = launched.pid;
+    if matches!(launched.child.try_wait(), Ok(Some(_))) {
+        return ComfyStop {
+            stopped: false,
+            pid: Some(pid),
+            message: format!("ComfyUI のプロセス（PID {pid}）はすでに終了しています"),
+        };
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // `cmd /C` の子プロセス（python）も含めて止める。
+        let killed = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if killed {
+            let _ = launched.child.wait();
+            return ComfyStop {
+                stopped: true,
+                pid: Some(pid),
+                message: format!("ComfyUI のプロセス（PID {pid}）を停止しました"),
+            };
+        }
+    }
+
+    let stopped = launched.child.kill().is_ok();
+    let _ = launched.child.wait();
+    ComfyStop {
+        stopped,
+        pid: Some(pid),
+        message: if stopped {
+            format!("ComfyUI のプロセス（PID {pid}）を停止しました")
+        } else {
+            format!("ComfyUI のプロセス（PID {pid}）を停止できませんでした（すでに終了している可能性があります）")
+        },
+    }
+}
+
 fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
     // ureq 3 の Agent は Config から作る。
     // - timeout_global: 応答本文の読み取りまで含めた 1 回の呼び出しの上限
@@ -749,6 +1156,53 @@ pub async fn comfy_status(
     })
     .await
     .map_err(|error| format!("接続確認が異常終了しました: {error}"))
+}
+
+/// #181: `127.0.0.1:8188`〜`8199` を 300ms で並列に調べ、見つかったポートを提示する。
+/// 設定は書き換えない（UI がクリックされたときだけ反映する）。
+#[tauri::command]
+pub async fn comfy_detect() -> Result<ComfyDetect, String> {
+    tauri::async_runtime::spawn_blocking(detect)
+        .await
+        .map_err(|error| format!("ComfyUI の自動検出が異常終了しました: {error}"))
+}
+
+/// #181: 設定の起動コマンドで ComfyUI をバックグラウンド起動し、最大 60 秒接続を確認する。
+///
+/// 既に ComfyUI が応答していれば起動しない（検出に任せる）。起動したプロセスは
+/// アプリ終了時に止めず、PID を保持して [`comfy_stop`] だけで止める。
+#[tauri::command]
+pub async fn comfy_launch(
+    state: State<'_, AppState>,
+    launch: State<'_, ComfyLaunchState>,
+) -> Result<ComfyLaunch, String> {
+    let config_path = state.config_path.clone();
+    let launch_state = launch.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = config::load(&config_path);
+        launch_impl(
+            &config.comfy_launch_command,
+            &config.comfy_launch_dir,
+            &config.comfy_url,
+            &launch_state,
+            LAUNCH_WAIT,
+            LAUNCH_POLL,
+        )
+    })
+    .await
+    .map_err(|error| format!("ComfyUI の起動が異常終了しました: {error}"))
+}
+
+/// #181: このアプリから起動した ComfyUI を停止する（起動していなければ何もしない）。
+#[tauri::command]
+pub fn comfy_stop(launch: State<'_, ComfyLaunchState>) -> ComfyStop {
+    stop_process(&launch)
+}
+
+/// #181: このアプリから起動した ComfyUI の PID（無ければ `null`）。
+#[tauri::command]
+pub fn comfy_launch_pid(launch: State<'_, ComfyLaunchState>) -> Option<u32> {
+    launch.pid()
 }
 
 /// 「ComfyUI へ」。workflow があれば保存してブラウザで開き、無ければ API 形式を返す。
@@ -1144,6 +1598,161 @@ mod tests {
             status.message
         );
         assert!(check_url("https://comfy.example.com").kind == "invalid_url");
+    }
+
+    // -----------------------------------------------------------------------
+    // #181: 自動検出・起動・再接続
+    // -----------------------------------------------------------------------
+
+    fn port_of(base: &str) -> u16 {
+        base.rsplit(':')
+            .next()
+            .and_then(|value| value.parse().ok())
+            .expect("ポート付きの URL")
+    }
+
+    #[test]
+    fn detect_finds_a_comfyui_listening_on_a_port() {
+        let base = spawn_stats_server(r#"{"system":{"comfyui_version":"0.3.40"}}"#);
+        let port = port_of(&base);
+        let found = detect_ports("127.0.0.1", port..=port);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].port, port);
+        assert_eq!(found[0].url, format!("http://127.0.0.1:{port}"));
+        assert_eq!(found[0].version.as_deref(), Some("0.3.40"));
+    }
+
+    #[test]
+    fn detect_skips_ports_without_comfyui() {
+        // 一度 bind して放したポートは、誰も待ち受けていない「空きポート」。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let found = detect_ports("127.0.0.1", port..=port);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn detect_message_guides_the_next_step() {
+        let ports = vec![ComfyFoundPort {
+            port: 8188,
+            url: "http://127.0.0.1:8188".to_string(),
+            version: Some("0.3.40".to_string()),
+        }];
+        let message = detect_message("127.0.0.1", 8188, 8199, &ports);
+        assert!(message.contains("見つけました"), "{message}");
+        assert!(message.contains("8188"), "{message}");
+        assert!(message.contains("0.3.40"), "{message}");
+        assert!(message.contains("クリック"), "{message}");
+
+        let message = detect_message("127.0.0.1", 8188, 8199, &[]);
+        assert!(message.contains("見つかりませんでした"), "{message}");
+        assert!(message.contains("8188〜8199"), "{message}");
+    }
+
+    #[test]
+    fn launch_without_command_explains_the_setting() {
+        let state = ComfyLaunchState::new();
+        // URL も未設定（誰も待ち受けていない）でも、起動コマンドの確認が先。
+        let result = launch_impl(
+            "   ",
+            "",
+            "http://127.0.0.1:0",
+            &state,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert_eq!(result.kind, "missing_command");
+        assert!(!result.started);
+        assert!(!result.already_running);
+        assert!(result.pid.is_none());
+        assert!(
+            result.message.contains("起動コマンドが未設定"),
+            "{}",
+            result.message
+        );
+        assert_eq!(result.status.kind, "refused", "{}", result.status.message);
+        assert!(state.pid().is_none());
+    }
+
+    #[test]
+    fn launch_does_not_start_a_second_instance() {
+        let base = spawn_stats_server(r#"{"system":{"comfyui_version":"0.3.40"}}"#);
+        let state = ComfyLaunchState::new();
+        let result = launch_impl("exit 0", "", &base, &state, Duration::ZERO, Duration::ZERO);
+        assert_eq!(result.kind, "already_running");
+        assert!(result.already_running);
+        assert!(!result.started, "応答があるならプロセスを起動しない");
+        assert!(result.pid.is_none());
+        assert!(result.status.ok);
+        assert!(
+            result.message.contains("二重起動はしません"),
+            "{}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn launch_reports_spawn_failure_for_a_missing_directory() {
+        let state = ComfyLaunchState::new();
+        let result = launch_impl(
+            "exit 0",
+            r"Z:\works-browser-181-no-such-dir",
+            "http://127.0.0.1:0",
+            &state,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert_eq!(result.kind, "spawn_failed");
+        assert!(!result.started);
+        assert!(
+            result.message.contains("作業ディレクトリ"),
+            "{}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn launch_times_out_but_keeps_the_process_pid() {
+        let state = ComfyLaunchState::new();
+        let result = launch_impl(
+            "exit 0",
+            "",
+            "http://127.0.0.1:0",
+            &state,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert_eq!(result.kind, "timeout", "{}", result.message);
+        assert!(result.started);
+        assert_eq!(result.pid, state.pid());
+        assert!(result.pid.is_some());
+        assert!(
+            result.message.contains("接続できませんでした"),
+            "{}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn stop_without_a_launched_process_reports_nothing_to_stop() {
+        let state = ComfyLaunchState::new();
+        let result = stop_process(&state);
+        assert!(!result.stopped);
+        assert!(result.pid.is_none());
+        assert!(
+            result.message.contains("停止するプロセスがありません"),
+            "{}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn wait_for_connection_returns_ok_once_comfyui_answers() {
+        let base = spawn_stats_server(r#"{"system":{"comfyui_version":"0.3.40"}}"#);
+        let status = wait_for_connection(&base, Duration::from_secs(2), Duration::from_millis(50));
+        assert!(status.ok, "{}", status.message);
     }
 
     #[test]
