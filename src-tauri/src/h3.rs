@@ -922,7 +922,127 @@ fn write_index(batch_dir: &Path, entries: &[Value]) -> Result<(), String> {
         .map_err(|error| format!("index.json を保存できません（{}）: {error}", path.display()))
 }
 
+/// #155: 生成結果の保存形式。設定 `output_layout` で切り替える。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputLayout {
+    /// `<出力フォルダ>/<batch>/{prompts,clips,index.json}`。
+    Batch,
+    /// 従来形式の `<出力フォルダ>/<job id>/<file>`。
+    Flat,
+}
+
+fn output_layout(config: &AppConfig) -> OutputLayout {
+    if config
+        .output_layout
+        .trim()
+        .eq_ignore_ascii_case(config::OUTPUT_LAYOUT_FLAT)
+    {
+        OutputLayout::Flat
+    } else {
+        OutputLayout::Batch
+    }
+}
+
 fn download_results(
+    config: &AppConfig,
+    params: &H3Params,
+    job_id: &str,
+    files: &[OutputFile],
+) -> Result<Vec<H3Result>, String> {
+    match output_layout(config) {
+        OutputLayout::Batch => download_batch(config, params, job_id, files),
+        OutputLayout::Flat => download_flat(config, job_id, files),
+    }
+}
+
+/// #155: 従来の保存（`<出力フォルダ>/<job id>/<file>`）。既存環境との互換用。
+fn download_flat(
+    config: &AppConfig,
+    job_id: &str,
+    files: &[OutputFile],
+) -> Result<Vec<H3Result>, String> {
+    let root = output_root(config)?;
+    let dir = root.join(job_id);
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("結果フォルダを作成できません（{}）: {error}", dir.display()))?;
+    let base = comfy::normalize_base(&config.comfy_url)?;
+    let at = now_millis();
+    let mut results = Vec::new();
+
+    for (index, file) in files.iter().enumerate() {
+        let Some(name) = safe_file_name(&file.filename) else {
+            return Err(format!(
+                "ComfyUI の出力ファイル名が不正です: {}",
+                file.filename
+            ));
+        };
+        let mut dest = dir.join(&name);
+        if dest.exists() {
+            let stem = Path::new(&name)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("take");
+            let ext = Path::new(&name)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("mp4");
+            dest = dir.join(format!("{stem}-{index}.{ext}"));
+        }
+
+        let endpoint = view_url(&base, file);
+        let response =
+            comfy::http_get_bytes(&endpoint).map_err(|error| http_failure_message(&error))?;
+        if comfy::is_http_error(response.status) {
+            return Err(comfy::status_message(
+                response.status,
+                &String::from_utf8_lossy(&response.body),
+            ));
+        }
+        if response.body.is_empty() {
+            return Err(format!(
+                "ComfyUI から空のファイルが返りました: {}",
+                file.filename
+            ));
+        }
+
+        let temp = dir.join(format!("{name}.part"));
+        fs::write(&temp, &response.body)
+            .map_err(|error| format!("結果を保存できません（{}）: {error}", temp.display()))?;
+        if dest.exists() {
+            fs::remove_file(&dest)
+                .map_err(|error| format!("古い結果を置き換えられません: {error}"))?;
+        }
+        fs::rename(&temp, &dest)
+            .map_err(|error| format!("結果を保存できません（{}）: {error}", dest.display()))?;
+
+        let file_name = dest
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(&name)
+            .to_string();
+        results.push(H3Result {
+            id: format!("{job_id}-{index}"),
+            job_id: job_id.to_string(),
+            rel_path: format!("{job_id}/{file_name}"),
+            file_name,
+            path: dest.display().to_string(),
+            bytes: response.body.len() as u64,
+            label: format!("take {}", index + 1),
+            at,
+            // フラット形式にはプロンプトファイルが無い（従来どおり）。
+            batch: None,
+            prompt_path: None,
+        });
+    }
+
+    if results.is_empty() {
+        return Err("ComfyUI の履歴に出力ファイルがありません".to_string());
+    }
+    Ok(results)
+}
+
+/// #155: バッチ形式の保存（`<batch>/prompts` + `clips` + `index.json`）。
+fn download_batch(
     config: &AppConfig,
     params: &H3Params,
     job_id: &str,
@@ -1165,6 +1285,53 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
             });
         }
     }
+
+    // #155: 出力フォルダ直下に置かれたフラットな動画も読む
+    // （他ツールが `comfy_output_dir` をファイル置き場として使っている場合）。
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(is_video_name)
+            })
+            .collect();
+        files.sort();
+        for (index, path) in files.iter().enumerate() {
+            let Some(file_name) = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let at = fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            results.push(H3Result {
+                id: format!("root-{index}"),
+                job_id: String::new(),
+                rel_path: file_name.clone(),
+                file_name,
+                path: path.display().to_string(),
+                bytes,
+                label: format!("take {}", index + 1),
+                at,
+                batch: None,
+                prompt_path: None,
+            });
+        }
+    }
+
+    // どの形式・階層でも「新しい順」にそろえる。
+    results.sort_by_key(|take| std::cmp::Reverse(take.at));
     results
 }
 
@@ -1883,6 +2050,13 @@ mod tests {
             safe_rel_path("job_1%2Fa.mp4").unwrap(),
             PathBuf::from("job_1").join("a.mp4")
         );
+        // #155: バッチ形式の入れ子（`<batch>/clips/...`）も配信できる。
+        assert_eq!(
+            safe_rel_path("20261205_a%2Fclips%2Fa_00001_.mp4").unwrap(),
+            PathBuf::from("20261205_a")
+                .join("clips")
+                .join("a_00001_.mp4")
+        );
         assert!(safe_rel_path("..%2Foutside.mp4").is_none());
         assert!(safe_rel_path("C%3A%5CWindows%5Cwin.ini").is_none());
     }
@@ -2328,5 +2502,97 @@ mod tests {
         );
         assert_eq!(clip_id_from_name("take_12_00002_.mp4"), "take_12");
         assert_eq!(clip_id_from_name("legacy.mp4"), "legacy");
+    }
+
+    #[test]
+    fn flat_layout_keeps_the_old_job_folder_and_stays_readable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (base, handle) = mock_server(vec![
+            (200, "video/mp4", b"flat-one".to_vec()),
+            (200, "video/mp4", b"flat-two".to_vec()),
+        ]);
+        let config = AppConfig {
+            comfy_url: base,
+            comfy_output_dir: dir.path().display().to_string(),
+            output_layout: config::OUTPUT_LAYOUT_FLAT.to_string(),
+            ..Default::default()
+        };
+        let files = vec![
+            OutputFile {
+                filename: "take.mp4".to_string(),
+                subfolder: "prompt-lab".to_string(),
+                kind: "output".to_string(),
+            },
+            OutputFile {
+                filename: "take.mp4".to_string(),
+                subfolder: "prompt-lab".to_string(),
+                kind: "output".to_string(),
+            },
+        ];
+        let results = download_results(&config, &params(), "job_1", &files).unwrap();
+        handle.join().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|take| take.batch.is_none()));
+        assert!(results.iter().all(|take| take.prompt_path.is_none()));
+        assert_eq!(results[0].rel_path, "job_1/take.mp4");
+        assert_eq!(results[1].rel_path, "job_1/take-1.mp4");
+        assert_eq!(
+            fs::read(dir.path().join("job_1").join("take.mp4")).unwrap(),
+            b"flat-one"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("job_1").join("take-1.mp4")).unwrap(),
+            b"flat-two"
+        );
+        // バッチ用の prompts/ は作らない（従来どおりのフォルダだけ）。
+        assert!(!dir.path().join("job_1").join("prompts").exists());
+        assert!(!dir.path().join("job_1").join("index.json").exists());
+
+        let listed = list_results(&config);
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|take| take.rel_path == "job_1/take.mp4"));
+    }
+
+    #[test]
+    fn list_results_reads_batch_flat_and_root_level_files_together() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // バッチ形式
+        fs::create_dir_all(dir.path().join("20261205_a").join("prompts")).unwrap();
+        fs::create_dir_all(dir.path().join("20261205_a").join("clips")).unwrap();
+        fs::write(
+            dir.path()
+                .join("20261205_a")
+                .join("prompts")
+                .join("cat.txt"),
+            "a cat",
+        )
+        .unwrap();
+        fs::write(
+            dir.path()
+                .join("20261205_a")
+                .join("clips")
+                .join("cat_00001_.mp4"),
+            b"batch",
+        )
+        .unwrap();
+        // 従来のジョブフォルダ形式
+        fs::create_dir_all(dir.path().join("job_old")).unwrap();
+        fs::write(dir.path().join("job_old").join("take.mp4"), b"old").unwrap();
+        // 出力フォルダ直下のフラットなファイル
+        fs::write(dir.path().join("dump.mp4"), b"dump").unwrap();
+
+        let config = AppConfig {
+            comfy_output_dir: dir.path().display().to_string(),
+            ..Default::default()
+        };
+        let listed = list_results(&config);
+        assert_eq!(listed.len(), 3);
+        assert!(listed
+            .iter()
+            .any(|take| take.batch.as_deref() == Some("20261205_a") && take.prompt_path.is_some()));
+        assert!(listed
+            .iter()
+            .any(|take| take.rel_path == "job_old/take.mp4"));
+        assert!(listed.iter().any(|take| take.rel_path == "dump.mp4"));
     }
 }

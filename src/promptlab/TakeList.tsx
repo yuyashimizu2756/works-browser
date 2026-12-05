@@ -80,7 +80,7 @@ function TakeCard({
           {takeTimestamp(take.at)} · {formatBytes(take.bytes)}
         </span>
       </div>
-      {onOpenPrompt && (
+      {onOpenPrompt && take.prompt_path && (
         <div className="flex items-center gap-2 border-t border-[var(--line)] px-2 py-1.5">
           <Button
             size="xs"

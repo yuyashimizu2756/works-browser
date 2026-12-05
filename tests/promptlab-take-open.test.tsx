@@ -35,4 +35,16 @@ describe('#155 生成結果からプロンプトを開く', () => {
       screen.queryByRole('button', { name: '「take 1」のプロンプトを工房で開く' }),
     ).toBeNull()
   })
+
+  it('フラット形式（prompt_path なし）はボタンを出さない', () => {
+    render(
+      <TakeList
+        results={[{ ...TAKE, batch: null, prompt_path: null, rel_path: 'job_1/take.mp4' }]}
+        onOpenPrompt={() => undefined}
+      />,
+    )
+    expect(
+      screen.queryByRole('button', { name: '「take 1」のプロンプトを工房で開く' }),
+    ).toBeNull()
+  })
 })

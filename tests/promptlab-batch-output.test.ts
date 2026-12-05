@@ -24,6 +24,13 @@ describe('#155 出力フォルダがプロンプトルート配下か', () => {
     expect(outputDirWarning('', ['D:/work/prompts'])).toBeNull()
     expect(outputDirWarning('D:/work/out', [])).toMatch(/プロンプトのフォルダが未設定/)
   })
+
+  it('フラット形式はルートの内外にかかわらず一覧に出ない旨を出す', () => {
+    expect(outputDirWarning('D:/work/prompts/lab', ['D:/work/prompts'], 'flat')).toMatch(
+      /保存形式が「フラット」/,
+    )
+    expect(outputDirWarning('', ['D:/work/prompts'], 'flat')).toBeNull()
+  })
 })
 
 describe('#155 生成時のプロンプトを構成へ戻す', () => {
