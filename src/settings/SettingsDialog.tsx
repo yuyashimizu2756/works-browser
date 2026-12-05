@@ -68,6 +68,7 @@ import {
   normalizeQuality,
   openSettingsFromUrl,
   parseExcludePatterns,
+  promptBatchHint,
   QUALITY_MAX,
   QUALITY_MIN,
   removePromptRoot,
@@ -939,7 +940,9 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
             <p className="m-0 text-xs text-muted-foreground">
               H3 のバッチフォルダ（<code>prompts/&lt;id&gt;.txt</code> +{' '}
               <code>clips/&lt;id&gt;_*.mp4</code> + <code>index.json</code>
-              ）を読みます。ライブラリの索引（上の走査ルート）とは別で、作品・ファイルの一覧は増えません。
+              ）を読みます。ルート自身・直下・直下の子の直下（2 階層）まで探すので、
+              <code>ai\mio</code> のようなグループフォルダを指定できます。隠しフォルダと{' '}
+              <code>target</code> / <code>node_modules</code> は除きます。ライブラリの索引（上の走査ルート）とは別で、作品・ファイルの一覧は増えません。
             </p>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -978,12 +981,37 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                         <code className="text-xs break-all text-foreground">{path}</code>
                         {result ? (
                           result.exists ? (
-                            <p className="m-0 text-xs text-muted-foreground">
-                              バッチ {formatCount(result.counts.batches)} / 項目{' '}
-                              {formatCount(result.counts.items)} / プロンプト{' '}
-                              {formatCount(result.counts.prompts)} / クリップ{' '}
-                              {formatCount(result.counts.clips)}
-                            </p>
+                            <>
+                              <p className="m-0 text-xs text-muted-foreground">
+                                バッチ {formatCount(result.counts.batches)} / 項目{' '}
+                                {formatCount(result.counts.items)} / プロンプト{' '}
+                                {formatCount(result.counts.prompts)} / クリップ{' '}
+                                {formatCount(result.counts.clips)}
+                              </p>
+                              {result.batches.length > 0 && (
+                                <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+                                  <span>
+                                    見つかったバッチ（先頭 {result.batches.length} 件
+                                    {result.counts.batches > result.batches.length
+                                      ? ` / 全 ${formatCount(result.counts.batches)} 件`
+                                      : ''}
+                                    ）
+                                  </span>
+                                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                                    {result.batches.map((batch) => (
+                                      <li key={batch}>
+                                        <code className="break-all">{batch}</code>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {result.counts.batches === 0 && (
+                                <p className="m-0 text-xs text-warning">
+                                  {promptBatchHint(result.counts)}
+                                </p>
+                              )}
+                            </>
                           ) : (
                             <p className="m-0 text-xs text-warning">
                               {result.error ?? 'フォルダが見つかりません'}

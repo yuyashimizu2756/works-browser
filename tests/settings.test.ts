@@ -10,6 +10,7 @@ import {
   normalizeQuality,
   openSettingsFromUrl,
   parseExcludePatterns,
+  promptBatchHint,
   removePromptRoot,
   requiresRescan,
 } from '../src/settings/model.ts'
@@ -113,6 +114,14 @@ test('プロンプトルートは上限までで、削除は表記ゆれを無�
   expect(removePromptRoot(['D:\\work\\prompts', 'D:\\Other'], 'd:/work/PROMPTS/')).toEqual([
     'D:\\Other',
   ])
+})
+
+test('バッチ 0 件のときだけ 2 階層探索のヒントを出す', () => {
+  expect(promptBatchHint({ batches: 0 })).toBe(
+    'このフォルダから 2 階層以内に prompts/ か clips/ を持つバッチがありません。ai\\mio のような親フォルダを指定してください',
+  )
+  expect(promptBatchHint({ batches: 1 })).toBeNull()
+  expect(promptBatchHint({ batches: 12 })).toBeNull()
 })
 
 // ---------------------------------------------------------------------------

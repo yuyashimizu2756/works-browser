@@ -108,6 +108,10 @@ pub struct PromptRootSummary {
     pub error: Option<String>,
     /// このルートの件数。
     pub counts: PromptCounts,
+    /// 見つかったバッチフォルダのパス（表示用・名前順・先頭 [`MAX_LISTED_BATCHES`] 件）。
+    ///
+    /// #146: どのフォルダが拾われたか設定画面で確認できるようにする。
+    pub batches: Vec<String>,
 }
 
 /// `scan_prompt_roots` の戻り値。
@@ -129,6 +133,15 @@ pub struct PromptScanSummary {
 
 /// `errors` に残す最大件数（壊れたフォルダで UI が巨大にならないように）。
 const MAX_ERRORS: usize = 20;
+
+/// サマリに載せるバッチパスの最大件数（#146）。件数は `counts.batches` に全件入る。
+const MAX_LISTED_BATCHES: usize = 5;
+
+/// バッチ探索の深さ（root を 0 として、直下の子と孫まで）。
+const MAX_BATCH_DEPTH: usize = 2;
+
+/// バッチ探索で降りないフォルダ名（大文字小文字は無視）。
+const SKIPPED_DIR_NAMES: &[&str] = &["target", "node_modules"];
 
 /// プロンプト 1 ファイルの上限。これを超えるファイルは読まずに欠損扱いにする。
 const MAX_PROMPT_BYTES: u64 = 2 * 1024 * 1024;
@@ -184,6 +197,7 @@ fn scan_root(
         exists: false,
         error: None,
         counts: PromptCounts::default(),
+        batches: Vec::new(),
     };
 
     match fs::metadata(path) {
@@ -204,51 +218,84 @@ fn scan_root(
         }
     }
 
-    for batch in batch_dirs(path, errors) {
+    let batches = batch_dirs(path, errors);
+    summary.batches = batches
+        .iter()
+        .take(MAX_LISTED_BATCHES)
+        .map(|batch| db::display_path(batch))
+        .collect();
+    for batch in &batches {
         summary.counts.batches += 1;
-        let counts = scan_batch(&batch, &summary.path, entries, errors);
+        let counts = scan_batch(batch, &summary.path, entries, errors);
         summary.counts.add(&counts);
     }
 
     summary
 }
 
-/// ルート直下、または 1 階層下のバッチフォルダを返す（名前順）。
+/// ルート自身・直下・直下の子の直下からバッチフォルダを返す（#146）。
 ///
-/// ルート自身がバッチ（`prompts/` か `clips/` を持つ）ならそれだけを使う。
+/// 探索は [`MAX_BATCH_DEPTH`] 階層まで。順序はルート自身 → 直下 → 孫で、
+/// 各階層は名前順。バッチと判定したフォルダの中は見ない（`prompts/` や
+/// `clips/` の中身をさらにバッチ扱いしない）。隠しフォルダと
+/// `target` / `node_modules` は降りない。
 /// `index.json` だけのフォルダ（参照画像の置き場など）はバッチにしない。
 fn batch_dirs(root: &Path, errors: &mut Vec<String>) -> Vec<PathBuf> {
     if is_batch_dir(root) {
         return vec![root.to_path_buf()];
     }
 
-    let read = match fs::read_dir(root) {
-        Ok(read) => read,
-        Err(source) => {
-            push_error(
-                errors,
-                format!("フォルダを開けません: {}: {source}", db::display_path(root)),
-            );
-            return Vec::new();
-        }
-    };
+    let mut found = Vec::new();
+    match read_child_dirs(root) {
+        Ok(children) => collect_batches(&children, 1, &mut found),
+        Err(source) => push_error(
+            errors,
+            format!("フォルダを開けません: {}: {source}", db::display_path(root)),
+        ),
+    }
+    found
+}
 
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for entry in read.flatten() {
-        let path = entry.path();
+/// 子フォルダを（`depth` が上限に達するまで）再帰的にたどってバッチを集める。
+fn collect_batches(dirs: &[PathBuf], depth: usize, found: &mut Vec<PathBuf>) {
+    for dir in dirs {
+        if is_batch_dir(dir) {
+            found.push(dir.clone());
+            continue;
+        }
+        if depth >= MAX_BATCH_DEPTH {
+            continue;
+        }
+        // 権限なしなどで読めないフォルダは黙って飛ばす（走査全体は止めない）。
+        if let Ok(children) = read_child_dirs(dir) {
+            collect_batches(&children, depth + 1, found);
+        }
+    }
+}
+
+/// フォルダ直下の子フォルダを名前順で返す（隠し・`target`・`node_modules` は除く）。
+fn read_child_dirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.')
+            || SKIPPED_DIR_NAMES
+                .iter()
+                .any(|skip| name.eq_ignore_ascii_case(skip))
+        {
+            continue;
+        }
         if !entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
             continue;
         }
-        // 隠しフォルダ（`.git` など）は走査しない。
-        if entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if is_batch_dir(&path) {
-            dirs.push(path);
-        }
+        dirs.push(entry.path());
     }
     dirs.sort();
-    dirs
+    Ok(dirs)
 }
 
 fn is_batch_dir(dir: &Path) -> bool {
@@ -647,6 +694,132 @@ mod tests {
                 .iter()
                 .all(|item| item.batch.starts_with("batch_")),
             "index.json だけの refs は含めない"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // #146: 2 階層対応（グループフォルダをルートにしたとき）
+    // -----------------------------------------------------------------------
+
+    fn normalize(path: &str) -> String {
+        path.replace('\\', "/")
+    }
+
+    #[test]
+    fn finds_batches_two_levels_below_the_root() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("mio").join("batch37_civitai");
+        write(&batch.join("prompts").join("p01.txt"), "two levels");
+        touch(&batch.join("clips").join("p01_00001_.mp4"));
+
+        let summary = scan(&roots(dir.path()));
+
+        assert_eq!(summary.totals.batches, 1);
+        assert_eq!(summary.totals.items, 1);
+        assert_eq!(summary.totals.prompts, 1);
+        assert_eq!(summary.totals.clips, 1);
+        assert_eq!(summary.entries[0].batch, "batch37_civitai");
+        assert_eq!(summary.roots[0].counts.batches, 1);
+        assert_eq!(summary.roots[0].batches.len(), 1);
+        assert!(normalize(&summary.roots[0].batches[0]).ends_with("mio/batch37_civitai"));
+    }
+
+    #[test]
+    fn scans_batches_at_one_and_two_levels_together() {
+        let dir = TempDir::new().unwrap();
+        let direct = dir.path().join("batch_direct");
+        write(&direct.join("prompts").join("d01.txt"), "direct");
+        let nested = dir.path().join("civitai").join("raw_clips");
+        write(&nested.join("prompts").join("n01.txt"), "nested");
+        // 孫がバッチでないフォルダ（子の子の子）は見ない。
+        let too_deep = dir.path().join("studies").join("misc").join("batch_deep");
+        write(&too_deep.join("prompts").join("x01.txt"), "deep");
+
+        let summary = scan(&roots(dir.path()));
+
+        assert_eq!(summary.totals.batches, 2, "直下 1 件 + 2 階層 1 件");
+        assert_eq!(summary.totals.items, 2);
+        let ids: Vec<&str> = summary
+            .entries
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert!(ids.contains(&"d01"));
+        assert!(ids.contains(&"n01"));
+        assert!(!ids.contains(&"x01"), "3 階層下は走査しない");
+    }
+
+    #[test]
+    fn group_root_still_scans_batches_directly_under_it() {
+        // 1 階層ルート（`ai\mio` 直接指定）の回帰。
+        let dir = TempDir::new().unwrap();
+        let group = dir.path().join("mio");
+        for name in ["batch_37", "batch_38"] {
+            let batch = group.join(name);
+            write(&batch.join("prompts").join("p01.txt"), name);
+            touch(&batch.join("clips").join("p01_00001_.mp4"));
+        }
+
+        let summary = scan(&roots(&group));
+
+        assert_eq!(summary.totals.batches, 2);
+        assert_eq!(summary.totals.items, 2);
+        assert_eq!(summary.roots[0].batches.len(), 2);
+        assert!(summary.roots[0]
+            .batches
+            .iter()
+            .all(|path| normalize(path).contains("/mio/batch_")));
+    }
+
+    #[test]
+    fn skips_hidden_target_and_node_modules_while_descending() {
+        let dir = TempDir::new().unwrap();
+        let ok = dir.path().join("mio").join("batch_ok");
+        write(&ok.join("prompts").join("ok.txt"), "ok");
+        for skipped in [".git", "target", "node_modules"] {
+            let batch = dir.path().join(skipped).join("batch_skipped");
+            write(&batch.join("prompts").join("skip.txt"), "skip");
+        }
+
+        let summary = scan(&roots(dir.path()));
+
+        assert_eq!(
+            summary.totals.batches, 1,
+            "隠し・target・node_modules は降りない"
+        );
+        assert_eq!(summary.entries.len(), 1);
+        assert_eq!(summary.entries[0].batch, "batch_ok");
+    }
+
+    #[test]
+    fn summary_lists_at_most_max_listed_batches() {
+        let dir = TempDir::new().unwrap();
+        for number in 1..=MAX_LISTED_BATCHES + 2 {
+            let batch = dir.path().join(format!("batch_{number:02}"));
+            write(&batch.join("prompts").join("p01.txt"), "x");
+        }
+
+        let summary = scan(&roots(dir.path()));
+
+        assert_eq!(summary.totals.batches, (MAX_LISTED_BATCHES + 2) as u64);
+        assert_eq!(summary.roots[0].counts.batches, summary.totals.batches);
+        assert_eq!(summary.roots[0].batches.len(), MAX_LISTED_BATCHES);
+        let listed: Vec<String> = summary.roots[0]
+            .batches
+            .iter()
+            .map(|path| {
+                normalize(path)
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            (1..=MAX_LISTED_BATCHES)
+                .map(|number| format!("batch_{number:02}"))
+                .collect::<Vec<_>>()
         );
     }
 
