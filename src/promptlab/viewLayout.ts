@@ -12,8 +12,13 @@
 export const CENTER_TABS = ['prompt', 'gen'] as const
 export type CenterTab = (typeof CENTER_TABS)[number]
 
-/** 右ペインの並び順（表示はこの順、既定は `results`）。 */
-export const RIGHT_TABS = ['preview', 'results', 'history'] as const
+/**
+ * 右ペインの並び順（表示はこの順、既定は `results`）。
+ *
+ * #204: `both` は「同時表示」タブ。プレビューと結果を上下に並べ、境界を
+ * ドラッグで調整できる。既存の 3 タブの挙動は変えず、4 つ目として追加する。
+ */
+export const RIGHT_TABS = ['preview', 'results', 'history', 'both'] as const
 export type RightTab = (typeof RIGHT_TABS)[number]
 
 export type PromptLabTabs = {
