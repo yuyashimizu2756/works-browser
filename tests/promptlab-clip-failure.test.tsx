@@ -86,7 +86,7 @@ describe('#178 再生できない理由を出す', () => {
       mime: 'video/mp4',
       playable: true,
     })
-    const { container } = render(<ClipPreview clip={clip()} />)
+    const { container } = render(<ClipPreview clip={clip()} previewVisible />)
     const video = container.querySelector('video') as HTMLVideoElement
 
     failVideo(video, 4)
@@ -110,7 +110,7 @@ describe('#178 再生できない理由を出す', () => {
       mime: 'application/octet-stream',
       playable: false,
     })
-    const { container } = render(<ClipPreview clip={clip()} />)
+    const { container } = render(<ClipPreview clip={clip()} previewVisible />)
     failVideo(container.querySelector('video') as HTMLVideoElement, 4)
 
     const alert = await screen.findByRole('alert')
@@ -128,7 +128,7 @@ describe('#178 再生できない理由を出す', () => {
       mime: 'application/octet-stream',
       playable: false,
     })
-    const { container } = render(<ClipPreview clip={clip()} />)
+    const { container } = render(<ClipPreview clip={clip()} previewVisible />)
     const before = container.querySelector('video')
     failVideo(before as HTMLVideoElement, 4)
     await screen.findByRole('alert')
@@ -141,7 +141,7 @@ describe('#178 再生できない理由を出す', () => {
 
   it('自動再生がブロックされたら「再生」ボタンを出す', async () => {
     playSpy.mockRejectedValueOnce(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }))
-    const { container } = render(<ClipPreview clip={clip()} />)
+    const { container } = render(<ClipPreview clip={clip()} previewVisible />)
 
     const notice = await waitFor(() => {
       const element = container.querySelector('[data-autoplay-blocked]')
@@ -163,7 +163,7 @@ describe('#178 再生できない理由を出す', () => {
       mime: 'video/mp4',
       playable: true,
     })
-    const { container } = render(<ClipPreview clip={clip()} />)
+    const { container } = render(<ClipPreview clip={clip()} previewVisible />)
 
     await act(async () => {
       vi.advanceTimersByTime(METADATA_TIMEOUT_MS + 100)

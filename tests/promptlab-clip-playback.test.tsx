@@ -1,10 +1,11 @@
 /**
- * #154: クリップを選ぶ＝プロンプトを読み込んで、その場で再生する。
+ * #154 / #187: クリップを選ぶ＝プロンプトを読み込む。動画は既定で非表示。
  *
- * - 行クリック 1 回で (a) プロンプトが採用チップに入り、(b) `<video controls>` で再生
- * - 右ペインは「プレビュー」タブへ切り替わる（中央ペイン上部と同じく常に見える場所）
- * - Space / ← / → / J / K が効く
- * - 画像（サムネイル）非表示中でも、明示的に選んだクリップは再生してよい
+ * - 行クリック 1 回で (a) プロンプトが採用チップに入り、(b) 右ペインが
+ *   「プレビュー」タブへ切り替わる
+ * - 既定は非表示なので `<video>` は無く、プレースホルダだけ
+ * - `Ctrl+Shift+H`（または目）で表示すると `<video controls>` で再生
+ * - Space / ← / → / J / K は表示中に効く
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
@@ -85,6 +86,10 @@ function row(id: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-prompt-media-id="${id}"]`)
 }
 
+function pressPreviewShortcut() {
+  fireEvent.keyDown(window, { key: 'h', ctrlKey: true, shiftKey: true, code: 'KeyH' })
+}
+
 let playSpy: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
@@ -114,8 +119,8 @@ afterEach(() => {
   delete (window.HTMLMediaElement.prototype as unknown as { pause?: unknown }).pause
 })
 
-describe('#154 クリップを選ぶ＝すぐ再生', () => {
-  it('1 回のクリックでプロンプトが読み込まれ、動画プレビューが出る', async () => {
+describe('#154 / #187 クリップを選ぶ＝プロンプトを読み込み、表示中だけ再生', () => {
+  it('1 回のクリックでプロンプトが読み込まれ、既定では <video> を作らない', async () => {
     const { container } = render(<Harness clips={[clip(), SECOND]} />)
 
     fireEvent.click(row('X:/prompts/batch-01/clips/a.mp4')!.querySelector('button')!)
@@ -125,25 +130,33 @@ describe('#154 クリップを選ぶ＝すぐ再生', () => {
     expect(screen.getByText('camera slowly pans left')).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('「batch-01 / a」のプロンプトを読み込みました')
 
-    // (b) 右ペインがプレビューへ切り替わり、<video controls> が出る
+    // (b) 右ペインはプレビューへ切り替わるが、既定は非表示で <video> も再生もない
     expect(screen.getByRole('tab', { name: /プレビュー/ })).toHaveAttribute(
       'aria-selected',
       'true',
     )
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('source')).toBeNull()
+    expect(screen.getByText('プレビューは非表示です')).toBeInTheDocument()
+    expect(playSpy).not.toHaveBeenCalled()
+
+    // 画像の非表示（既定）も維持される: <img> は作らない
+    expect(container.querySelectorAll('img')).toHaveLength(0)
+    expect(mocks.thumb).not.toHaveBeenCalled()
+
+    // 表示に切り替えると <video controls> が出て再生が始まる
+    pressPreviewShortcut()
     const video = container.querySelector('video')
     expect(video).not.toBeNull()
     expect(video).toHaveAttribute('controls')
     expect(video).toHaveAttribute('src', 'plclip://X:/prompts/batch-01/clips/a.mp4')
     await waitFor(() => expect(playSpy).toHaveBeenCalled())
-
-    // 画像の非表示（既定）は維持される: <img> は作らず、動画だけ再生する
-    expect(container.querySelectorAll('img')).toHaveLength(0)
-    expect(mocks.thumb).not.toHaveBeenCalled()
   })
 
   it('Space で再生 / 停止、← / → で 5 秒シークする', async () => {
     const { container } = render(<Harness clips={[clip()]} />)
     fireEvent.click(row('X:/prompts/batch-01/clips/a.mp4')!.querySelector('button')!)
+    pressPreviewShortcut()
 
     const video = container.querySelector('video') as HTMLVideoElement
     await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(1))
@@ -162,6 +175,7 @@ describe('#154 クリップを選ぶ＝すぐ再生', () => {
   it('J / K で次の / 前のクリップへ移る', async () => {
     const { container } = render(<Harness clips={[clip(), SECOND]} />)
     fireEvent.click(row('X:/prompts/batch-01/clips/a.mp4')!.querySelector('button')!)
+    pressPreviewShortcut()
 
     expect(row('X:/prompts/batch-01/clips/a.mp4')).toHaveAttribute('data-selected', 'true')
 
@@ -180,7 +194,6 @@ describe('#154 クリップを選ぶ＝すぐ再生', () => {
   it('入力欄にフォーカスがあるときはショートカットを奪わない', async () => {
     render(<Harness clips={[clip(), SECOND]} />)
     fireEvent.click(row('X:/prompts/batch-01/clips/a.mp4')!.querySelector('button')!)
-    await waitFor(() => expect(playSpy).toHaveBeenCalled())
 
     const input = document.createElement('input')
     document.body.appendChild(input)

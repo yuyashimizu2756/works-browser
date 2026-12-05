@@ -32,6 +32,10 @@ function keyOf(id: number | string): string {
  * - `Ctrl+Shift+H` … 全体を切り替え
  * - 行末の目 … 全体が非表示のときだけ、その 1 件を表示
  * - 全体を切り替えたら個別表示はリセット（ライブラリの #52 と同じ）
+ *
+ * #187: 動画プレビュー（ClipPreview / 生成結果）の表示も、この全体の
+ * `allVisible` をそのまま使う。`<video>` は表示中のときだけ作り、起動ごとに
+ * 非表示から始まる（保存しない）。
  */
 export function usePromptLabThumbnails(): PromptLabThumbnails {
   const visibility = useThumbnailVisibility()

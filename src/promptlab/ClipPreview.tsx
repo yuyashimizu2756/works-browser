@@ -10,9 +10,13 @@
  *
  * #178: 再生に失敗したら黒いままにせず、**動画エラーコード・HTTP ステータス・
  * パス**と理由を出す。自動再生がブロックされた環境では「再生」ボタンを出す。
+ *
+ * #187: プレビューも既定で非表示。非表示中は `<video>` を作らず（`src` も
+ * 設定しない）、目のアイコン付きプレースホルダだけを出す。表示に切り替えた
+ * ときだけ再生し、#178 のエラー表示もその後に出す。
  */
 import { useEffect, useRef, useState } from 'react'
-import { PlaySquare } from 'lucide-react'
+import { Eye, EyeOff, PlaySquare } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { api } from '../api'
 import type { ClipMediaStatus } from '../api'
@@ -42,14 +46,24 @@ export type ClipPreviewProps = {
   clip: PromptLabClip | null
   /** `J` / `K`。+1 で次、-1 で前。 */
   onStep?: (delta: number) => void
+  /** #187: プレビューの表示状態（既定は非表示）。 */
+  previewVisible?: boolean
+  /** #187: ペインの目 / プレースホルダの「表示」から呼ばれる。 */
+  onTogglePreview?: () => void
 }
 
-export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
+export function ClipPreview({
+  clip,
+  onStep,
+  previewVisible = false,
+  onTogglePreview,
+}: ClipPreviewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   /** `onError` から見た「いま表示している URL」。古い応答を捨てるために使う。 */
   const activeSrcRef = useRef<string | null>(null)
   const path = clip?.clipPath ?? clip?.path ?? null
-  const src = clipSrc(path)
+  // #187: 非表示中は URL も作らない（`convertFileSrc` を呼ばない）。
+  const src = previewVisible ? clipSrc(path) : null
   const playable = isVideoPath(path) && src !== null
 
   const [failure, setFailure] = useState<ClipFailure | null>(null)
@@ -61,30 +75,33 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
   /** 「再読み込み」で `<video>` を作り直すためのカウンタ。 */
   const [attempt, setAttempt] = useState(0)
 
-  // 別のクリップへ移ったら、前の失敗表示を引き継がない。
+  // 別のクリップへ移ったら、前の失敗表示を引き継がない。非表示にしたら
+  // 次の表示で取り直せるよう状態を畳む（#187）。
   useEffect(() => {
     activeSrcRef.current = src
     setFailure(null)
     setAutoplayBlocked(false)
     setTimedOut(false)
     setTimeoutStatus(null)
-  }, [src, attempt])
+  }, [src, attempt, previewVisible])
 
   // 選んだらその場で再生する（ブラウザが拒否したら「再生」ボタンを出す）。
+  // #187: 非表示中は `<video>` が無いので再生しない。表示に切り替わったら再生する。
   useEffect(() => {
-    if (!playable) return
+    if (!previewVisible || !playable) return
     const result = videoRef.current?.play() as Promise<void> | undefined
     result?.catch?.((error: unknown) => {
       if (isAutoplayBlocked(error)) setAutoplayBlocked(true)
     })
-  }, [playable, src, attempt])
+  }, [previewVisible, playable, src, attempt])
 
   // `error` も出ずに読み込みが止まる場合の見張り（黒いままにしない）。
+  // #187: 非表示中は計測しない（表示してから理由を出す）。
   useEffect(() => {
-    if (!playable || failure) return
+    if (!previewVisible || !playable || failure) return
     const timer = window.setTimeout(() => setTimedOut(true), METADATA_TIMEOUT_MS)
     return () => window.clearTimeout(timer)
-  }, [playable, src, attempt, failure])
+  }, [previewVisible, playable, src, attempt, failure])
 
   // タイムアウトしたら、配信側の判定（HTTP ステータス・理由）を足す。
   useEffect(() => {
@@ -132,8 +149,8 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
       const key = event.key.toLowerCase()
 
       if (event.key === ' ') {
-        event.preventDefault()
         if (!video) return
+        event.preventDefault()
         if (video.paused) {
           const result = video.play() as Promise<void> | undefined
           result?.catch?.(() => undefined)
@@ -143,8 +160,8 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
         return
       }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        event.preventDefault()
         if (!video) return
+        event.preventDefault()
         const delta = event.key === 'ArrowRight' ? SEEK_SECONDS : -SEEK_SECONDS
         const duration = Number.isFinite(video.duration) ? video.duration : null
         const next = video.currentTime + delta
@@ -187,7 +204,23 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
         )}
       </div>
 
-      {playable ? (
+      {!previewVisible ? (
+        <div
+          data-clip-preview-hidden
+          className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-md border border-[var(--line)] bg-[var(--surface)] px-4 text-center"
+        >
+          <EyeOff className="size-5 text-[var(--text-tertiary)]" aria-hidden="true" />
+          <p className="m-0 text-[11px] font-medium text-[var(--text-secondary)]">
+            プレビューは非表示です
+          </p>
+          {onTogglePreview && (
+            <Button size="xs" variant="outline" onClick={onTogglePreview}>
+              <Eye aria-hidden="true" />
+              プレビューを表示
+            </Button>
+          )}
+        </div>
+      ) : playable ? (
         failure ? (
           <div
             role="alert"
@@ -255,7 +288,7 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
         </div>
       )}
 
-      {timedOut && !failure && (
+      {previewVisible && timedOut && !failure && (
         <div
           role="alert"
           data-clip-timeout
@@ -282,7 +315,7 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
         </div>
       )}
 
-      {autoplayBlocked && !failure && (
+      {previewVisible && autoplayBlocked && !failure && (
         <div
           data-autoplay-blocked
           className="flex flex-col gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface)] p-2"
@@ -299,7 +332,9 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
       )}
 
       <p className="m-0 text-[11px] leading-relaxed text-[var(--text-tertiary)]">
-        Space 再生 / 停止 · ← / → 5 秒 · J / K 前後のクリップ
+        {previewVisible
+          ? 'Space 再生 / 停止 · ← / → 5 秒 · J / K 前後のクリップ'
+          : 'Ctrl+Shift+H または上の目でプレビューを表示できます'}
       </p>
     </div>
   )
