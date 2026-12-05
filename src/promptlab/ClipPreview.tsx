@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import { PlaySquare } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { api } from '../api'
+import type { ClipMediaStatus } from '../api'
 import { isEditableTarget } from '../lib/shortcuts'
 import { clipSrc, isVideoPath } from './clipMedia'
 import {
@@ -28,6 +29,14 @@ import type { PromptLabClip } from './clipModel'
 
 /** `←` / `→` のシーク幅（秒）。 */
 const SEEK_SECONDS = 5
+
+/**
+ * メタデータが取れないまま黒い画面が続く時間（ミリ秒）。
+ *
+ * CSP や配信の失敗は `error` を出さずに止まる場合があるため、一定時間で
+ * 「読み込みが完了しない」と理由（HTTP ステータス・パス）を出す。
+ */
+export const METADATA_TIMEOUT_MS = 12_000
 
 export type ClipPreviewProps = {
   clip: PromptLabClip | null
@@ -45,6 +54,10 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
 
   const [failure, setFailure] = useState<ClipFailure | null>(null)
   const [autoplayBlocked, setAutoplayBlocked] = useState(false)
+  /** メタデータが取れないまま一定時間たった（`error` を出さない停止）。 */
+  const [timedOut, setTimedOut] = useState(false)
+  /** タイムアウト時に調べた配信可否（HTTP ステータス・理由）。 */
+  const [timeoutStatus, setTimeoutStatus] = useState<ClipMediaStatus | null>(null)
   /** 「再読み込み」で `<video>` を作り直すためのカウンタ。 */
   const [attempt, setAttempt] = useState(0)
 
@@ -53,6 +66,8 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
     activeSrcRef.current = src
     setFailure(null)
     setAutoplayBlocked(false)
+    setTimedOut(false)
+    setTimeoutStatus(null)
   }, [src, attempt])
 
   // 選んだらその場で再生する（ブラウザが拒否したら「再生」ボタンを出す）。
@@ -64,9 +79,32 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
     })
   }, [playable, src, attempt])
 
+  // `error` も出ずに読み込みが止まる場合の見張り（黒いままにしない）。
+  useEffect(() => {
+    if (!playable || failure) return
+    const timer = window.setTimeout(() => setTimedOut(true), METADATA_TIMEOUT_MS)
+    return () => window.clearTimeout(timer)
+  }, [playable, src, attempt, failure])
+
+  // タイムアウトしたら、配信側の判定（HTTP ステータス・理由）を足す。
+  useEffect(() => {
+    if (!timedOut || !path) return
+    let cancelled = false
+    void api
+      .clipMediaStatus(path)
+      .then((status) => {
+        if (!cancelled) setTimeoutStatus(status)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [timedOut, path])
+
   /** `<video>` の読み込み失敗。サーバ側（plclip）の判定を足して理由を出す。 */
   const handleError = () => {
     const code = videoRef.current?.error?.code ?? null
+    setTimedOut(false)
     setFailure(clipFailureFromMedia(code))
     const expected = src
     if (!path || !expected) return
@@ -202,7 +240,10 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
             className="w-full rounded-md border border-[var(--line)] bg-black"
             aria-label={`「${clip.name}」のプレビュー`}
             onError={handleError}
-            onLoadedMetadata={() => setFailure(null)}
+            onLoadedMetadata={() => {
+              setFailure(null)
+              setTimedOut(false)
+            }}
             onPlay={() => setAutoplayBlocked(false)}
           />
         )
@@ -211,6 +252,33 @@ export function ClipPreview({ clip, onStep }: ClipPreviewProps) {
           <span className="px-3 text-center text-[11px] text-[var(--text-tertiary)]">
             このクリップは再生できません（動画ファイルが見つかりません）
           </span>
+        </div>
+      )}
+
+      {timedOut && !failure && (
+        <div
+          role="alert"
+          data-clip-timeout
+          className="flex flex-col gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface)] p-2"
+        >
+          <p className="m-0 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            動画の読み込みが完了しません（{Math.round(METADATA_TIMEOUT_MS / 1000)} 秒経過）。
+            配信（HTTP ステータス）とパスを確認してください。
+          </p>
+          <p className="m-0 text-[10px] text-[var(--text-tertiary)]">
+            HTTP ステータス:{' '}
+            {timeoutStatus
+              ? `${timeoutStatus.status}${timeoutStatus.playable ? '' : `（${timeoutStatus.message}）`}`
+              : '確認中…'}
+          </p>
+          <p className="m-0 break-all text-[10px] text-[var(--text-tertiary)]" data-clip-timeout-path>
+            {path}
+          </p>
+          <div>
+            <Button size="xs" variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+              再読み込み
+            </Button>
+          </div>
         </div>
       )}
 
