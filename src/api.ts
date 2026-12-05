@@ -248,6 +248,8 @@ export type H3Result = {
   batch: string | null
   /** #155: 対応する `prompts/<id>.txt` の絶対パス（旧形式は null）。 */
   prompt_path: string | null
+  /** #165: 生成時の seed（`index.json` から読む。旧形式は null）。 */
+  seed?: number | null
 }
 
 /** #123: `h3_start` の入力。 */
@@ -829,6 +831,10 @@ export type PromptItem = {
   height: number | null
   /** #166: 採用 / 却下（`index.json` の `status`）。 */
   status: TakeStatus
+  /** #165: 生成時の seed（比較タイルの表示用）。未設定は null。 */
+  seed?: number | null
+  /** #165: 生成時刻（ミリ秒）。未設定は null。 */
+  created_at?: number | null
 }
 
 /** #166: 退避で移動した 1 ファイル（バッチからの相対パス）。 */

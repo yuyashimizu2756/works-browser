@@ -39,6 +39,10 @@ export type PromptLabClip = PromptMediaItem & {
   takeId?: string
   /** #166: 採用 / 却下。未指定は neutral。 */
   status?: TakeStatus
+  /** #165: 生成時の seed（比較タイルの表示用）。 */
+  seed?: number | null
+  /** #165: 生成時刻（ミリ秒）。 */
+  createdAt?: number | null
 }
 
 /** 一覧の見出し。バッチ名があれば「バッチ / id」にする。 */
@@ -84,6 +88,8 @@ export function promptLabClipFromItem(item: PromptItem): PromptLabClip {
     height: item.height,
     takeId: item.id,
     status: item.status,
+    seed: item.seed ?? null,
+    createdAt: item.created_at ?? null,
   }
 }
 
