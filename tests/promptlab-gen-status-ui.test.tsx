@@ -6,11 +6,12 @@
  * - 直近 5 件は #169 の履歴から読む
  * - 完了したテイクは結果ペインでフォーカスできる
  */
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { H3HistoryEntry, H3Job, H3Result } from '../src/api'
 import type { PromptComposition } from '../src/promptlab/composition'
 import { H3GenerationPanel } from '../src/promptlab/H3GenerationPanel'
+import type { PromptLabThumbnails } from '../src/promptlab/usePromptLabThumbnails'
 import { TakeList } from '../src/promptlab/TakeList'
 
 function failedJob(): H3Job {
@@ -24,6 +25,13 @@ function failedJob(): H3Job {
     queue_ahead: null,
     step: null,
     step_total: null,
+    node: null,
+    node_name: null,
+    node_index: null,
+    node_total: null,
+    cached_count: 0,
+    queue_remaining: null,
+    queue_total: null,
     elapsed_secs: 3,
     eta_secs: 0,
     error:
@@ -226,5 +234,107 @@ describe('#179 生成の常設ステータス行', () => {
     const card = container.querySelector(`[data-take-id="${take.id}"]`)
     expect(card).not.toBeNull()
     expect(card?.getAttribute('data-focused')).toBe('true')
+  })
+})
+
+/** #190: 詳細進捗（工程・キュー・再利用・プレビュー）。 */
+const PREVIEW = 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+
+describe('#190 生成中の詳細進捗', () => {
+  function runningJob(): H3Job {
+    return {
+      ...failedJob(),
+      state: 'running',
+      phase: 'running',
+      progress: 50,
+      stage: 'いま: KSampler（2/4 step）',
+      error: null,
+      node: '2',
+      node_name: 'KSampler',
+      node_index: 2,
+      node_total: 4,
+      cached_count: 1,
+      queue_ahead: 2,
+      queue_total: 5,
+      step: 2,
+      step_total: 4,
+      eta_secs: 12,
+      finished_at: null,
+    }
+  }
+
+  function thumbnails(allVisible: boolean): PromptLabThumbnails {
+    return {
+      allVisible,
+      hidden: !allVisible,
+      revealed: new Set<string>(),
+      visibleFor: () => allVisible,
+      isRevealed: () => false,
+      toggleAll: () => {},
+      toggleReveal: () => {},
+    }
+  }
+
+  it('工程名・工程の位置・キュー全体・再利用をステータス行に出す', async () => {
+    state.job = runningJob()
+    const { container } = render(
+      <H3GenerationPanel composition={composition} onResults={() => {}} />,
+    )
+
+    const status = await screen.findByRole('region', { name: '生成の状態' })
+    expect(status.getAttribute('data-phase')).toBe('running')
+    expect(status.textContent).toContain('いま: KSampler（2/4 step）')
+    expect(container.querySelector('[data-h3-node]')?.textContent).toContain('工程 2/4')
+    expect(container.querySelector('[data-h3-queue]')?.textContent).toContain('全体 5 件')
+    expect(container.querySelector('[data-h3-cached]')?.textContent).toContain('再利用 1')
+    expect(status.textContent).toContain('残り 0:12（目安）')
+  })
+
+  it('プレビューは既定で非表示（画像表示が OFF のままでは出さない）', async () => {
+    state.job = runningJob()
+    const { container } = render(
+      <H3GenerationPanel composition={composition} onResults={() => {}} />,
+    )
+    await screen.findByRole('region', { name: '生成の状態' })
+    await waitFor(() => expect(listeners.has('h3://preview')).toBe(true))
+
+    act(() => {
+      listeners.get('h3://preview')?.({ payload: { job_id: 'job_fail', data_url: PREVIEW } })
+    })
+    expect(container.querySelector('[data-h3-preview]')).toBeNull()
+  })
+
+  it('画像表示が ON なら b_preview を小さく出す', async () => {
+    state.job = runningJob()
+    const { container } = render(
+      <H3GenerationPanel
+        composition={composition}
+        onResults={() => {}}
+        thumbnails={thumbnails(true)}
+      />,
+    )
+    await screen.findByRole('region', { name: '生成の状態' })
+    await waitFor(() => expect(listeners.has('h3://preview')).toBe(true))
+
+    act(() => {
+      listeners.get('h3://preview')?.({ payload: { job_id: 'job_fail', data_url: PREVIEW } })
+    })
+    const img = container.querySelector('[data-h3-preview] img')
+    expect(img?.getAttribute('src')).toBe(PREVIEW)
+    expect(img?.getAttribute('alt')).toBe('生成中のプレビュー')
+  })
+
+  it('b_preview が来ないサーバーでも壊れない', async () => {
+    state.job = runningJob()
+    const { container } = render(
+      <H3GenerationPanel
+        composition={composition}
+        onResults={() => {}}
+        thumbnails={thumbnails(true)}
+      />,
+    )
+    const status = await screen.findByRole('region', { name: '生成の状態' })
+    expect(status.getAttribute('data-phase')).toBe('running')
+    expect(container.querySelector('[data-h3-preview]')).toBeNull()
   })
 })

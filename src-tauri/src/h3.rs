@@ -6,6 +6,9 @@
 //!
 //! - #179: ステップ進捗（`ステップ x/y`）は `/ws` の `progress` を別スレッドで
 //!   購読して補う。`/ws` が使えない環境でもポーリングだけで状態は出す。
+//! - #190: `/ws` の `executing` / `execution_cached` / `execution_error` /
+//!   `status` とバイナリのプレビューも読み、工程名・再利用・失敗ノード・
+//!   残件数を出す。ノード ID は送信したワークフローの `class_type` に直す。
 //!
 //! - 出力は `config.json` の `comfy_output_dir/<job id>/` に保存し、
 //!   `plmedia://`（[`crate::h3::respond_media`]）で Range 配信する。
@@ -35,6 +38,8 @@ use crate::promptlab::history::{self, HistoryEntry, HistoryParams, NewHistoryEnt
 pub const PROGRESS_EVENT: &str = "h3://progress";
 /// ジョブが終わった（done / cancelled / error）ことを伝えるイベント。
 pub const DONE_EVENT: &str = "h3://done";
+/// #190: 生成中のプレビュー（`b_preview`）を小さく出すイベント。
+pub const PREVIEW_EVENT: &str = "h3://preview";
 /// 結果の動画を配信するカスタム URI スキーム。
 pub const MEDIA_SCHEME: &str = "plmedia";
 
@@ -88,6 +93,20 @@ pub struct H3Job {
     pub step: Option<u32>,
     /// #179: 総ステップ数（`/ws` から。分からなければ `None`）。
     pub step_total: Option<u32>,
+    /// #190: 実行中のノード ID（`/ws` の executing。分からなければ `None`）。
+    pub node: Option<String>,
+    /// #190: 実行中のノード名（送信したワークフローの `class_type`）。
+    pub node_name: Option<String>,
+    /// #190: 工程の位置（1 始まり。再利用ノードも済みに数える）。
+    pub node_index: Option<u32>,
+    /// #190: ワークフローのノード数（工程の分母）。
+    pub node_total: Option<u32>,
+    /// #190: 再利用（`execution_cached`）されたノード数。
+    pub cached_count: u32,
+    /// #190: `/ws` の status が持つキュー残件数。
+    pub queue_remaining: Option<u32>,
+    /// #190: `/queue` の合計件数（実行中 + 待機）。
+    pub queue_total: Option<u32>,
     pub elapsed_secs: u64,
     pub eta_secs: Option<u64>,
     pub error: Option<String>,
@@ -102,6 +121,15 @@ pub struct H3Job {
     pub results: Vec<H3Result>,
     pub created_at: u64,
     pub finished_at: Option<u64>,
+}
+
+/// #190: 生成中のプレビュー（`h3://preview` のペイロード）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct H3Preview {
+    /// どのジョブのフレームか（古いフレームを混ぜない）。
+    pub job_id: String,
+    /// `data:image/jpeg;base64,…`（ComfyUI の `b_preview` そのまま）。
+    pub data_url: String,
 }
 
 /// `h3_start` の入力。値の範囲は Rust 側で丸める。
@@ -625,6 +653,20 @@ pub(crate) struct QueuePlace {
     pub status: QueueStatus,
     /// 待機中なら前に並んでいる件数。
     pub ahead: usize,
+    /// #190: キュー全体の件数（実行中 + 待機）。
+    pub total: usize,
+}
+
+/// #190: `/queue` の `queue_running` + `queue_pending` の件数。
+fn queue_total(value: &Value) -> usize {
+    let count = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    count("queue_running") + count("queue_pending")
 }
 
 fn queue_contains(list: Option<&Value>, prompt_id: &str) -> Option<usize> {
@@ -635,21 +677,25 @@ fn queue_contains(list: Option<&Value>, prompt_id: &str) -> Option<usize> {
 
 /// `GET /queue` の JSON から、このプロンプトの位置を求める。
 pub(crate) fn parse_queue(prompt_id: &str, value: &Value) -> QueuePlace {
+    let total = queue_total(value);
     if queue_contains(value.get("queue_running"), prompt_id).is_some() {
         return QueuePlace {
             status: QueueStatus::Running,
             ahead: 0,
+            total,
         };
     }
     if let Some(ahead) = queue_contains(value.get("queue_pending"), prompt_id) {
         return QueuePlace {
             status: QueueStatus::Pending,
             ahead,
+            total,
         };
     }
     QueuePlace {
         status: QueueStatus::Missing,
         ahead: 0,
+        total,
     }
 }
 
@@ -712,9 +758,13 @@ fn checked_json(endpoint: &str, response: comfy::HttpResponse) -> Result<Value, 
 
 #[derive(Debug)]
 enum Poll {
-    Running,
+    /// #190: `total` はキュー全体の件数（実行中 + 待機）。
+    Running {
+        total: usize,
+    },
     Pending {
         ahead: usize,
+        total: usize,
     },
     /// 履歴にもキューにも無い（ComfyUI の再起動など）。すぐにはエラーにせず、
     /// 30 秒続いたら止める（履歴の書き込み待ちのことがある）。
@@ -741,8 +791,11 @@ fn poll_once(config: &AppConfig, prompt_id: &str) -> Result<Poll, String> {
     let value = checked_json(&queue_endpoint, response)?;
     let place = parse_queue(prompt_id, &value);
     Ok(match place.status {
-        QueueStatus::Running => Poll::Running,
-        QueueStatus::Pending => Poll::Pending { ahead: place.ahead },
+        QueueStatus::Running => Poll::Running { total: place.total },
+        QueueStatus::Pending => Poll::Pending {
+            ahead: place.ahead,
+            total: place.total,
+        },
         QueueStatus::Missing => Poll::Missing,
     })
 }
@@ -1531,6 +1584,13 @@ fn new_job(params: &H3Params, id: String) -> H3Job {
         queue_ahead: None,
         step: None,
         step_total: None,
+        node: None,
+        node_name: None,
+        node_index: None,
+        node_total: None,
+        cached_count: 0,
+        queue_remaining: None,
+        queue_total: None,
         elapsed_secs: 0,
         eta_secs: params.demo.then_some(DEMO_SECONDS as u64),
         error: None,
@@ -1629,6 +1689,11 @@ fn record_history(app: &AppHandle, job: &H3Job) {
 }
 
 fn fail(app: &AppHandle, job_id: &str, message: String) {
+    // #190: `/ws` の失敗とポーリングの失敗が同時に来ても、終わったジョブを
+    // 上書きしない（先に done / cancelled になっていたら何もしない）。
+    if !job_is_active(app, job_id) {
+        return;
+    }
     finish_with(
         app,
         job_id,
@@ -1743,12 +1808,16 @@ fn run_real(
         return;
     }
 
-    // #179: ステップ進捗は `/ws` から。繋がらなくてもポーリングは続く。
+    // #179 / #190: 工程・ステップ・プレビューは `/ws` から。繋がらなくても
+    // ポーリングはそのまま続く（工程は不明表示になる）。
     if let Ok(base) = comfy::normalize_base(&config.comfy_url) {
         let watcher = app.clone();
         let watcher_job = job_id.to_string();
         let watcher_prompt = prompt_id.clone();
-        std::thread::spawn(move || ws_watch(watcher, base, watcher_job, watcher_prompt));
+        // ノード ID → class_type は送信したワークフローから作る（サーバーへ
+        // 問い合わせない）。テンプレートはこの後使わないのでここで移す。
+        let nodes = crate::h3_ws::workflow_nodes(template);
+        std::thread::spawn(move || ws_watch(watcher, base, watcher_job, watcher_prompt, nodes));
     }
 
     let mut missing_since: Option<Instant> = None;
@@ -1767,6 +1836,11 @@ fn run_real(
                 },
                 true,
             );
+            return;
+        }
+        // #190: `/ws` が失敗・中断を先に検知したら、こちらのポーリングで
+        // メッセージを上書きしない。
+        if !job_is_active(app, job_id) {
             return;
         }
 
@@ -1813,7 +1887,7 @@ fn run_real(
                 }
                 return;
             }
-            Ok(Poll::Running) => {
+            Ok(Poll::Running { total }) => {
                 missing_since = None;
                 let progress = (8.0 + elapsed.as_secs_f64() * 0.6).min(94.0) as u8;
                 if let Some(job) = with_job(app, job_id, |job| {
@@ -1821,13 +1895,18 @@ fn run_real(
                     job.phase = "running".to_string();
                     job.progress = progress;
                     job.queue_ahead = None;
-                    job.stage = "サンプリング".to_string();
+                    job.queue_total = Some(total as u32);
+                    job.stage = job
+                        .node_name
+                        .clone()
+                        .map(|name| format!("いま: {name}"))
+                        .unwrap_or_else(|| "サンプリング".to_string());
                     job.elapsed_secs = elapsed.as_secs();
                 }) {
                     emit_job(app, PROGRESS_EVENT, &job);
                 }
             }
-            Ok(Poll::Pending { ahead }) => {
+            Ok(Poll::Pending { ahead, total }) => {
                 missing_since = None;
                 let stage = if ahead == 0 {
                     "キュー待ち（先頭）".to_string()
@@ -1839,6 +1918,7 @@ fn run_real(
                     job.phase = "queued".to_string();
                     job.progress = 4;
                     job.queue_ahead = Some(ahead as u32);
+                    job.queue_total = Some(total as u32);
                     job.stage = stage;
                     job.elapsed_secs = elapsed.as_secs();
                 }) {
@@ -1886,26 +1966,103 @@ fn job_is_active(app: &AppHandle, job_id: &str) -> bool {
         .is_some_and(|job| job.id == job_id && matches!(job.state.as_str(), "queued" | "running"))
 }
 
-/// #179: `/ws` の `progress` をジョブへ反映する。失敗しても黙って終わる。
-fn ws_watch(app: AppHandle, base: String, job_id: String, prompt_id: String) {
+/// #179 / #190: `/ws` の進捗をジョブへ反映する。失敗しても黙って終わる。
+fn ws_watch(
+    app: AppHandle,
+    base: String,
+    job_id: String,
+    prompt_id: String,
+    nodes: crate::h3_ws::WorkflowNodes,
+) {
     let Ok(mut socket) = crate::h3_ws::connect(&base) else {
         return;
     };
+    let mut state = crate::h3_ws::WsState::new(nodes);
+    let mut eta = crate::h3_ws::StepEta::new();
+    // 1 ステップ目の実測は「最初のノードが動き始めてから」数える
+    // （キューの待ち時間を含めない）。
+    let mut first_node_at: Option<Instant> = None;
     loop {
         if !job_is_active(&app, &job_id) {
             break;
         }
-        match crate::h3_ws::read_step(&mut socket, &prompt_id) {
-            Ok(Some(progress)) => {
-                let updated = with_job(&app, &job_id, |job| {
-                    if job.step == Some(progress.step) && job.step_total == Some(progress.total) {
-                        return;
+        match crate::h3_ws::read_event(&mut socket, &prompt_id) {
+            Ok(Some(event)) => {
+                // プレビューはジョブ本体とは別のイベントで流す（画像は大きい）。
+                if let crate::h3_ws::WsEvent::Preview { data_url } = &event {
+                    let _ = app.emit(
+                        PREVIEW_EVENT,
+                        H3Preview {
+                            job_id: job_id.clone(),
+                            data_url: data_url.clone(),
+                        },
+                    );
+                    continue;
+                }
+                if matches!(event, crate::h3_ws::WsEvent::Executing { node: Some(_) })
+                    && first_node_at.is_none()
+                {
+                    first_node_at = Some(Instant::now());
+                }
+                let changed = state.apply(&event);
+
+                if let Some(failure) = state.failure().cloned() {
+                    fail(&app, &job_id, crate::h3_ws::failure_message(&failure));
+                    break;
+                }
+                if matches!(event, crate::h3_ws::WsEvent::Interrupted) {
+                    finish_with(
+                        &app,
+                        &job_id,
+                        |job| {
+                            job.state = "cancelled".to_string();
+                            job.phase = "cancelled".to_string();
+                            job.stage = "ComfyUI で中断されました".to_string();
+                            job.eta_secs = Some(0);
+                        },
+                        true,
+                    );
+                    break;
+                }
+
+                // #190: 実測の 1 ステップ秒数から残りを出す（移動平均）。
+                let eta_secs = if let crate::h3_ws::WsEvent::Progress { step, total, .. } = &event {
+                    let elapsed = first_node_at
+                        .map(|started| started.elapsed().as_secs_f64())
+                        .unwrap_or(0.0);
+                    eta.observe(*step, *total, elapsed)
+                } else {
+                    None
+                };
+
+                if changed || eta_secs.is_some() {
+                    let updated = with_job(&app, &job_id, |job| {
+                        job.node = state.node_id().map(str::to_string);
+                        job.node_name = state.node_name();
+                        job.node_index = state.node_index();
+                        job.node_total = state.node_total();
+                        job.cached_count = state.cached_count();
+                        job.queue_remaining = state.queue_remaining();
+                        if let Some(step) = state.step() {
+                            job.step = Some(step);
+                        }
+                        if let Some(total) = state.step_total() {
+                            job.step_total = Some(total);
+                        }
+                        if let Some(secs) = eta_secs {
+                            job.eta_secs = Some(secs);
+                        }
+                        job.stage = match (&job.node_name, job.step, job.step_total) {
+                            (Some(name), Some(step), Some(total)) => {
+                                format!("いま: {name}（{step}/{total} step）")
+                            }
+                            (Some(name), _, _) => format!("いま: {name}"),
+                            _ => job.stage.clone(),
+                        };
+                    });
+                    if let Some(job) = updated {
+                        emit_job(&app, PROGRESS_EVENT, &job);
                     }
-                    job.step = Some(progress.step);
-                    job.step_total = Some(progress.total);
-                });
-                if let Some(job) = updated {
-                    emit_job(&app, PROGRESS_EVENT, &job);
                 }
             }
             Ok(None) => {}
@@ -2480,11 +2637,13 @@ mod tests {
             "queue_pending": [[1, "p1", {}, {}, []], [2, "p2", {}, {}, []]]
         });
         assert_eq!(parse_queue("run", &value).status, QueueStatus::Running);
+        assert_eq!(parse_queue("run", &value).total, 3);
         assert_eq!(
             parse_queue("p2", &value),
             QueuePlace {
                 status: QueueStatus::Pending,
-                ahead: 1
+                ahead: 1,
+                total: 3,
             }
         );
         assert_eq!(parse_queue("missing", &value).status, QueueStatus::Missing);

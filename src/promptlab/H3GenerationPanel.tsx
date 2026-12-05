@@ -20,6 +20,7 @@ import type {
   GenPreset,
   H3HistoryEntry,
   H3Job,
+  H3Preview,
   H3Result,
   RefImage,
   TemplateEntry,
@@ -168,6 +169,8 @@ export function H3GenerationPanel({
   const [recent, setRecent] = useState<H3HistoryEntry[]>([])
   // #180: 設定アコーディオン（プリセット / 参照・LoRA）。初回は閉じ、開閉は保存する。
   const [sections, setSections] = useState<GenSections>(readGenSections)
+  // #190: 生成中のプレビュー（既定は非表示。画像表示トグルに従う）。
+  const [preview, setPreview] = useState<H3Preview | null>(null)
 
   const positive = useMemo(() => composePromptText(composition.adopted, ' '), [composition])
   const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
@@ -326,14 +329,22 @@ export function H3GenerationPanel({
 
     let unlisten: (() => void) | undefined
     let unlistenDone: (() => void) | undefined
+    let unlistenPreview: (() => void) | undefined
     void listen<H3Job>('h3://progress', (event) => {
       if (!disposed) setJob(event.payload)
     }).then((stop) => {
       unlisten = stop
     })
+    // #190: `b_preview`（生成中のフレーム）。無効なサーバーでは何も来ない。
+    void listen<H3Preview>('h3://preview', (event) => {
+      if (!disposed) setPreview(event.payload)
+    }).then((stop) => {
+      unlistenPreview = stop
+    })
     void listen<H3Job>('h3://done', (event) => {
       if (disposed) return
       setJob(event.payload)
+      setPreview(null)
       if (event.payload.state === 'done') {
         void reloadResults()
         // #179: 結果ペインの新しいテイクへフォーカスする。
@@ -352,6 +363,7 @@ export function H3GenerationPanel({
       disposed = true
       unlisten?.()
       unlistenDone?.()
+      unlistenPreview?.()
     }
   }, [applyPresetToForm, onFinished, onResults, refreshRecent, reloadResults])
 
@@ -374,6 +386,7 @@ export function H3GenerationPanel({
         demo,
       })
       setJob(next)
+      setPreview(null)
       if (next.demo) onResults([])
     } catch (cause) {
       // 設定不備（出力フォルダ・テンプレート・URL）はここに来る
@@ -588,6 +601,24 @@ export function H3GenerationPanel({
       status.phase === 'queued' ||
       status.phase === 'running' ||
       status.phase === 'saving')
+  // #190: プレビューは画像表示トグル（Ctrl+Shift+H）が ON のときだけ出す。
+  const showPreview =
+    Boolean(thumbnails?.allVisible) &&
+    preview !== null &&
+    job !== null &&
+    preview.job_id === job.id &&
+    status.phase === 'running'
+  // #190: 「前 N 件 / 全体 M 件」（分かる方だけ）。
+  const queueText = [
+    status.queueAhead === null
+      ? null
+      : status.queueAhead > 0
+        ? `前 ${status.queueAhead} 件`
+        : '先頭',
+    status.queueTotal === null ? null : `全体 ${status.queueTotal} 件`,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(' / ')
 
   // #189: #179 のステータスと #180 の生成 / 中止ボタンを 1 本のバーへ統合する。
   // `barHost` があれば中央 + 右ペインの下（全幅）へ、無ければパネル内へ置く。
@@ -648,11 +679,13 @@ export function H3GenerationPanel({
                 ? '—'
                 : `${formatElapsed(status.etaSecs)}${status.etaEstimated ? '（目安）' : ''}`}
             </span>
-            {status.queueAhead !== null && (
-              <span data-h3-queue-ahead>
-                キュー {status.queueAhead > 0 ? `前 ${status.queueAhead} 件` : '先頭'}
+            {queueText && <span data-h3-queue>キュー {queueText}</span>}
+            {status.nodeIndex !== null && status.nodeTotal !== null && (
+              <span data-h3-node>
+                工程 {status.nodeIndex}/{status.nodeTotal}
               </span>
             )}
+            {status.cachedCount > 0 && <span data-h3-cached>再利用 {status.cachedCount}</span>}
             {status.step !== null && status.stepTotal !== null && (
               <span data-h3-step>
                 ステップ {status.step}/{status.stepTotal}
@@ -667,6 +700,22 @@ export function H3GenerationPanel({
               <span className="truncate">id {job.prompt_id.slice(0, 8)}</span>
             )}
           </div>
+          {showPreview && preview && (
+            <figure
+              data-h3-preview
+              className="m-0 flex items-center gap-2 rounded-md border border-[var(--line)] bg-black/30 p-1.5"
+            >
+              <img
+                src={preview.data_url}
+                alt="生成中のプレビュー"
+                className="h-24 w-auto max-w-full rounded object-contain"
+              />
+              <figcaption className="min-w-0 flex-1 text-[10px] leading-relaxed text-[var(--text-tertiary)]">
+                生成中のプレビュー（ComfyUI の b_preview）。画像表示（Ctrl+Shift+H）が ON
+                のときだけ出ます。
+              </figcaption>
+            </figure>
+          )}
           {job?.state === 'done' && job.demo && (
             <p className="m-0 text-[11px] text-[var(--text-tertiary)]">
               DEMO のため結果ファイルはありません（進捗の確認用）。

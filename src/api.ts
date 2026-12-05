@@ -280,6 +280,20 @@ export type H3Job = {
   step: number | null
   /** #179: 総ステップ数（`/ws` から。分からなければ null）。 */
   step_total: number | null
+  /** #190: 実行中のノード ID（`/ws` の executing。分からなければ null）。 */
+  node: string | null
+  /** #190: 実行中のノード名（送信したワークフローの class_type）。 */
+  node_name: string | null
+  /** #190: 工程の位置（1 始まり）。 */
+  node_index: number | null
+  /** #190: ワークフローのノード数（工程の分母）。 */
+  node_total: number | null
+  /** #190: 再利用（execution_cached）されたノード数。 */
+  cached_count: number
+  /** #190: `/ws` の status が持つキュー残件数。 */
+  queue_remaining: number | null
+  /** #190: `/queue` の合計件数（実行中 + 待機）。 */
+  queue_total: number | null
   elapsed_secs: number
   eta_secs: number | null
   error: string | null
@@ -294,6 +308,14 @@ export type H3Job = {
   results: H3Result[]
   created_at: number
   finished_at: number | null
+}
+
+/** #190: 生成中のプレビュー（`h3://preview` のペイロード）。 */
+export type H3Preview = {
+  /** どのジョブのフレームか（古いフレームを混ぜない）。 */
+  job_id: string
+  /** `data:image/jpeg;base64,…`（ComfyUI の `b_preview`）。 */
+  data_url: string
 }
 
 /** #123: 生成結果（テイク）。`rel_path` を `plmedia://` に渡す。 */

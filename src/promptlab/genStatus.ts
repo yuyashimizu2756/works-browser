@@ -19,7 +19,7 @@ export type GenStatus = {
   phase: GenPhase
   /** バッジに出す短い状態名（待機 / 投入中 / キュー待ち …）。 */
   label: string
-  /** 補足（キューの位置・ステップ・書き出しなど）。 */
+  /** 補足（キューの位置・工程・ステップ・書き出しなど）。 */
   detail: string | null
   /** 経過秒。分からなければ null。 */
   elapsedSecs: number | null
@@ -32,6 +32,16 @@ export type GenStatus = {
   step: number | null
   stepTotal: number | null
   queueAhead: number | null
+  /** #190: キュー全体の件数（実行中 + 待機）。 */
+  queueTotal: number | null
+  /** #190: いま実行中のノード名（`class_type`）。 */
+  nodeName: string | null
+  /** #190: 工程の位置（1 始まり）。 */
+  nodeIndex: number | null
+  /** #190: ワークフローのノード数（工程の分母）。 */
+  nodeTotal: number | null
+  /** #190: 再利用（`execution_cached`）されたノード数。 */
+  cachedCount: number
   /** 失敗の理由（HTTP ステータス・node_errors の要約を含む）。 */
   error: string | null
 }
@@ -121,9 +131,32 @@ function estimateRemainingSecs(job: H3Job, elapsedSecs: number): number {
   return Math.max(0, totalSecs - elapsedSecs)
 }
 
-function queuedDetail(queueAhead: number | null): string {
-  if (queueAhead === null) return 'ComfyUI のキューを確認しています'
-  return queueAhead > 0 ? `前に ${queueAhead} 件` : '先頭（次に実行）'
+function queuedDetail(queueAhead: number | null, queueTotal: number | null): string {
+  if (queueAhead === null) {
+    return queueTotal !== null
+      ? `全体 ${queueTotal} 件（位置を確認しています）`
+      : 'ComfyUI のキューを確認しています'
+  }
+  const total = queueTotal !== null ? ` / 全体 ${queueTotal} 件` : ''
+  return queueAhead > 0 ? `前に ${queueAhead} 件${total}` : `先頭（次に実行）${total}`
+}
+
+/**
+ * #190: 実行中の 1 行。ノード名とステップを 1 つにまとめる。
+ * 例: `いま: KSampler（3/4 step）`。どちらかしか分からなければ分かる方だけ。
+ */
+export function runningDetail(
+  nodeName: string | null,
+  step: number | null,
+  stepTotal: number | null,
+): string | null {
+  const name = nodeName?.trim() ? nodeName.trim() : null
+  const stepText =
+    step !== null && stepTotal !== null && stepTotal > 0 ? `${step}/${stepTotal} step` : null
+  if (name && stepText) return `いま: ${name}（${stepText}）`
+  if (name) return `いま: ${name}`
+  if (step !== null && stepTotal !== null && stepTotal > 0) return `ステップ ${step}/${stepTotal}`
+  return null
 }
 
 /** ジョブと現在時刻から、常設ステータス行の内容を作る。 */
@@ -132,6 +165,13 @@ export function deriveGenStatus(
   options: { starting?: boolean; nowMs?: number; error?: string | null } = {},
 ): GenStatus {
   const nowMs = options.nowMs ?? Date.now()
+  const idleMeta = {
+    queueTotal: null,
+    nodeName: null,
+    nodeIndex: null,
+    nodeTotal: null,
+    cachedCount: 0,
+  }
   if (!job) {
     // 投入前の検証エラーなど（ジョブが作られなかった失敗）も「失敗」で出す。
     if (!options.starting && options.error) {
@@ -146,6 +186,7 @@ export function deriveGenStatus(
         step: null,
         stepTotal: null,
         queueAhead: null,
+        ...idleMeta,
         error: options.error,
       }
     }
@@ -161,6 +202,7 @@ export function deriveGenStatus(
         step: null,
         stepTotal: null,
         queueAhead: null,
+        ...idleMeta,
         error: null,
       }
     }
@@ -175,6 +217,7 @@ export function deriveGenStatus(
       step: null,
       stepTotal: null,
       queueAhead: null,
+      ...idleMeta,
       error: null,
     }
   }
@@ -184,6 +227,12 @@ export function deriveGenStatus(
   const step = job.step ?? null
   const stepTotal = job.step_total ?? null
   const queueAhead = job.queue_ahead ?? null
+  // #190: 全体件数は `/queue` を優先し、無ければ `/ws` の queue_remaining を使う。
+  const queueTotal = job.queue_total ?? job.queue_remaining ?? null
+  const nodeName = job.node_name?.trim() || null
+  const nodeIndex = job.node_index ?? null
+  const nodeTotal = job.node_total ?? null
+  const cachedCount = Math.max(0, job.cached_count ?? 0)
 
   const base = {
     phase,
@@ -192,6 +241,11 @@ export function deriveGenStatus(
     step,
     stepTotal,
     queueAhead,
+    queueTotal,
+    nodeName,
+    nodeIndex,
+    nodeTotal,
+    cachedCount,
     error: null as string | null,
     etaSecs: null as number | null,
     etaEstimated: false,
@@ -203,24 +257,24 @@ export function deriveGenStatus(
     case 'submitting':
       return { ...base, detail: 'ComfyUI にプロンプトを送っています' }
     case 'queued':
-      return { ...base, detail: queuedDetail(queueAhead), progress: null }
+      return { ...base, detail: queuedDetail(queueAhead, queueTotal), progress: null }
     case 'running': {
       const hasSteps = step !== null && stepTotal !== null && stepTotal > 0
       // DEMO は Rust が模擬時間と割合を持っているので、そのまま使う。
       const demoEta = job.demo ? (job.eta_secs ?? null) : null
+      // #190: `/ws` の実測（1 ステップ目 + 移動平均）があればそちらを優先する。
+      const measuredEta = !job.demo && job.eta_secs !== null ? job.eta_secs : null
       return {
         ...base,
-        detail: hasSteps
-          ? `ステップ ${step}/${stepTotal}`
-          : job.demo
-            ? job.stage
-            : 'ステップは不明（不確定バー）',
+        detail:
+          runningDetail(nodeName, step, stepTotal) ??
+          (job.demo ? job.stage : 'ステップは不明（不確定バー）'),
         progress: hasSteps
           ? clampPercent((step / stepTotal) * 100)
           : job.demo
             ? clampPercent(job.progress)
             : null,
-        etaSecs: demoEta ?? estimateRemainingSecs(job, elapsedSecs),
+        etaSecs: demoEta ?? measuredEta ?? estimateRemainingSecs(job, elapsedSecs),
         etaEstimated: true,
       }
     }
