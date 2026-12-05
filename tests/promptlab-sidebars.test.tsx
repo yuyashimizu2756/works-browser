@@ -274,10 +274,17 @@ describe('#223 工房の折りたたみ', () => {
     expect(thumb.className).toContain('size-8')
     expect(thumb.className).toContain('@[14rem]:size-12')
 
-    // 候補のカテゴリチップは折り返さず横スクロールする。
+    // 候補のカテゴリチップは折り返さず・潰さず横スクロールする（バーは出さない）。
     const chips = document.querySelector('[aria-label="候補の絞り込み"]') as HTMLElement
     expect(chips.className).toContain('flex-nowrap')
     expect(chips.className).toContain('overflow-x-auto')
+    expect(chips.className).toContain('[scrollbar-width:none]')
+    expect(chips.className).toContain('[&::-webkit-scrollbar]:hidden')
+    const chip = chips.querySelector('button') as HTMLElement
+    expect(chip.className).toContain('shrink-0')
+    expect(chip.className).toContain('whitespace-nowrap')
+    const chipTools = chips.lastElementChild as HTMLElement
+    expect(chipTools.className).toContain('flex-none')
 
     // 生成バーはコンテナ幅でラベルをアイコンだけにする。
     const bar = (await screen.findByRole('button', { name: '生成' })).closest(

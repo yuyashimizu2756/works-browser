@@ -857,7 +857,7 @@ export function CandidatePane({
       ) : null}
 
       <div
-        className="flex flex-none flex-nowrap items-center gap-1 overflow-x-auto px-3 py-2 [scrollbar-width:thin]"
+        className="flex flex-none flex-nowrap items-center gap-1 overflow-x-auto px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         role="group"
         aria-label="候補の絞り込み"
       >
@@ -1214,7 +1214,7 @@ function FilterChip({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        'inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors',
+        'inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] whitespace-nowrap transition-colors',
         active
           ? 'border-[var(--brand)] bg-[var(--raised)] text-[var(--text-primary)]'
           : 'border-[var(--line)] text-[var(--text-tertiary)] hover:border-[var(--line-strong)] hover:text-[var(--text-secondary)]',
