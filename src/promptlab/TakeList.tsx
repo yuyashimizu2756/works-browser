@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { FlaskConical } from 'lucide-react'
 import type { H3Result } from '../api'
 import { Button } from '@/components/ui/button'
@@ -16,12 +17,18 @@ import { compareKeyForResult } from './takeCompare'
  */
 export function TakeList({
   results,
+  focusPath = null,
   onOpenPrompt,
   compareSelected = [],
   onToggleCompare,
   compareLimitReached = false,
 }: {
   results: H3Result[]
+  /**
+   * #179: 生成直後にフォーカスするテイク（`rel_path` で照合する）。
+   * `id` は保存直後と再読み込みで形が変わるため、パスをキーにする。
+   */
+  focusPath?: string | null
   /** #155: このテイクのプロンプトを工房で開く（未指定ならボタンを出さない）。 */
   onOpenPrompt?: (take: H3Result) => void
   /** #165: 比較に選ばれているキー。 */
@@ -49,6 +56,7 @@ export function TakeList({
           <li key={take.id}>
             <TakeCard
               take={take}
+              focused={focusPath !== null && focusPath === take.rel_path}
               onOpenPrompt={onOpenPrompt}
               compareSelected={compareSelected.includes(compareKeyForResult(take))}
               onToggleCompare={
@@ -65,20 +73,43 @@ export function TakeList({
 
 function TakeCard({
   take,
+  focused = false,
   onOpenPrompt,
   compareSelected = false,
   onToggleCompare,
   compareLimitReached = false,
 }: {
   take: H3Result
+  focused?: boolean
   onOpenPrompt?: (take: H3Result) => void
   compareSelected?: boolean
   onToggleCompare?: () => void
   compareLimitReached?: boolean
 }) {
   const src = takeSrc(take.rel_path)
+  const cardRef = useRef<HTMLElement | null>(null)
+  // #179: 生成直後は新しいテイクを画面内へ。再生は自動で始めない。
+  useEffect(() => {
+    if (!focused) return
+    const node = cardRef.current
+    if (!node) return
+    if (typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+    node.focus?.({ preventScroll: true })
+  }, [focused])
   return (
-    <article className="overflow-hidden rounded-lg border border-[var(--line)] bg-black/25">
+    <article
+      ref={cardRef}
+      data-take-id={take.id}
+      data-focused={focused || undefined}
+      tabIndex={focused ? -1 : undefined}
+      className={
+        focused
+          ? 'overflow-hidden rounded-lg border-2 border-[var(--brand)] bg-black/25 outline-none'
+          : 'overflow-hidden rounded-lg border border-[var(--line)] bg-black/25'
+      }
+    >
       <div className="aspect-video w-full bg-black">
         {src ? (
           <video

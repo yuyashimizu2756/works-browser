@@ -5,6 +5,7 @@ pub mod delete;
 pub mod dupes;
 pub mod exclude;
 pub mod h3;
+mod h3_ws;
 pub mod index;
 pub mod media;
 pub mod media_probe;

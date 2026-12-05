@@ -280,6 +280,13 @@ export function PromptLabView({
     [candidates.board.candidates],
   )
   const [jobResults, setJobResults] = useState<H3Result[]>([])
+  // #179: 生成が終わったら、結果ペインの新しいテイクへフォーカスする。
+  // 保存直後と再読み込みで `id` が変わるため、`rel_path` で照合する。
+  const [focusedTakePath, setFocusedTakePath] = useState<string | null>(null)
+  const handleGenerationFinished = useCallback((results: H3Result[]) => {
+    setRightTab('results')
+    setFocusedTakePath(results[0]?.rel_path ?? null)
+  }, [])
   // #165: 比較に選べるテイク。生成結果（`H3Result`）と一覧のクリップを、
   // 同じファイルなら重複させず 1 本として扱う。
   const compareCandidates = useMemo(() => {
@@ -999,6 +1006,7 @@ export function PromptLabView({
           <H3GenerationPanel
             composition={composition}
             onResults={setJobResults}
+            onFinished={handleGenerationFinished}
             templatePath={templatePath}
             templateEntries={templateEntries}
             onTemplateSelected={handleTemplateSelected}
@@ -1153,6 +1161,7 @@ export function PromptLabView({
                     {jobResults.length > 0 && (
                       <TakeList
                         results={jobResults}
+                        focusPath={focusedTakePath}
                         onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
                         compareSelected={compareKeys}
                         onToggleCompare={(take) =>

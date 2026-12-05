@@ -208,14 +208,32 @@ export type ComfyStatus = {
   message: string
 }
 
+/** #179: 生成の段階（常設ステータス行）。 */
+export type H3Phase =
+  | 'submitting'
+  | 'queued'
+  | 'running'
+  | 'saving'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+
 /** #123: 生成ジョブの状態（`h3://progress` / `h3://done` のペイロード）。 */
 export type H3Job = {
   id: string
   prompt_id: string | null
   state: 'queued' | 'running' | 'done' | 'cancelled' | 'error'
+  /** #179: 常設ステータス行の段階。 */
+  phase: H3Phase
   /** 0–100。 */
   progress: number
   stage: string
+  /** #179: キュー待ちのときに前へ並んでいる件数。 */
+  queue_ahead: number | null
+  /** #179: 生成中のステップ（`/ws` から。分からなければ null）。 */
+  step: number | null
+  /** #179: 総ステップ数（`/ws` から。分からなければ null）。 */
+  step_total: number | null
   elapsed_secs: number
   eta_secs: number | null
   error: string | null

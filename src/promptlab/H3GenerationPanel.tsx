@@ -7,6 +7,7 @@ import { AlertTriangle, Copy, Dices, Loader2, Play, Save, Square, Trash2 } from 
 import type {
   AppConfig,
   GenPreset,
+  H3HistoryEntry,
   H3Job,
   H3Result,
   RefImage,
@@ -33,11 +34,13 @@ import {
   H3_DEFAULT_STEPS,
   H3_DEFAULT_WIDTH,
   clampInt,
+  formatDurationMs,
   formatElapsed,
-  h3Percent,
   isH3Busy,
   randomSeed,
+  takeTimestamp,
 } from '../lib/h3'
+import { useGenStatus } from './useGenStatus'
 import { formatPromptWeight, type PromptChip, type PromptComposition } from './composition'
 import { hasLintErrors, type LintFinding } from './lint'
 import {
@@ -75,6 +78,7 @@ export function composePromptText(chips: readonly PromptChip[], separator = ' ')
 export function H3GenerationPanel({
   composition,
   onResults,
+  onFinished,
   templateButton,
   templatePath,
   templateEntries = [],
@@ -86,6 +90,8 @@ export function H3GenerationPanel({
 }: {
   composition: PromptComposition
   onResults: (results: H3Result[]) => void
+  /** #179: 完了したとき（結果ペインの新しいテイクへフォーカスする）。 */
+  onFinished?: (results: H3Result[]) => void
   /** #139: 生成ペイン上部に出すテンプレート選択ボタン。 */
   templateButton?: ReactNode
   /** #139: 選択中テンプレート（親のモーダルで更新される）。 */
@@ -130,11 +136,13 @@ export function H3GenerationPanel({
   const [refListNote, setRefListNote] = useState<string | null>(null)
   const [templateRefs, setTemplateRefs] = useState<TemplateRefInfo | null>(null)
   const [refError, setRefError] = useState<string | null>(null)
+  // #179: 直近 5 件のジョブ状態（#169 の履歴を同じ DB から読む）。
+  const [recent, setRecent] = useState<H3HistoryEntry[]>([])
 
   const positive = useMemo(() => composePromptText(composition.adopted, ' '), [composition])
   const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
   const busy = starting || isH3Busy(job)
-  const percent = h3Percent(job)
+  const status = useGenStatus(job, starting, error)
   const selectedTemplatePath = (templatePath ?? config?.comfy_template_path ?? '').trim()
   const missingRealSettings = useMemo(
     () => !demo && (!config?.comfy_output_dir.trim() || !selectedTemplatePath),
@@ -162,6 +170,19 @@ export function H3GenerationPanel({
       setError(describeError(cause))
     }
   }, [onResults])
+
+  /**
+   * #179: 直近 5 件のジョブ状態を読み直す。DB が読めなくても生成は止めない
+   * （失敗したら前回の一覧をそのまま残す）。
+   */
+  const refreshRecent = useCallback(async () => {
+    if (!isTauri() || typeof api.h3History !== 'function') return
+    try {
+      setRecent(await api.h3History(null, null, 5))
+    } catch {
+      // 履歴が読めないだけなので、ステータス行は出し続ける。
+    }
+  }, [])
 
   /** #168: `ComfyUI/input` の一覧を読み直す（メタデータだけ）。 */
   const refreshRefImages = useCallback(async () => {
@@ -213,6 +234,7 @@ export function H3GenerationPanel({
   useEffect(() => {
     if (!isTauri()) return
     let disposed = false
+    void refreshRecent()
     void Promise.all([api.loadConfig(), api.h3Status(), api.h3Results()])
       .then(([nextConfig, lastJob, takes]) => {
         if (disposed) return
@@ -244,8 +266,13 @@ export function H3GenerationPanel({
       setJob(event.payload)
       if (event.payload.state === 'done') {
         void reloadResults()
+        // #179: 結果ペインの新しいテイクへフォーカスする。
+        if (event.payload.results.length > 0) onFinished?.(event.payload.results)
         // #155: 保存したバッチを工房のクリップ一覧へすぐ反映する。
         if (event.payload.results.length > 0) void refreshPromptScan()
+        void refreshRecent()
+      } else if (event.payload.state === 'error' || event.payload.state === 'cancelled') {
+        void refreshRecent()
       }
     }).then((stop) => {
       unlistenDone = stop
@@ -256,7 +283,7 @@ export function H3GenerationPanel({
       unlisten?.()
       unlistenDone?.()
     }
-  }, [applyPresetToForm, onResults, reloadResults])
+  }, [applyPresetToForm, onFinished, onResults, refreshRecent, reloadResults])
 
   const start = useCallback(async () => {
     setError(null)
@@ -459,7 +486,14 @@ export function H3GenerationPanel({
 
   const lintErrors = lintFindings.filter((finding) => finding.level === 'error')
 
-  const problem = error ?? job?.error ?? null
+  const problem = error ?? job?.error ?? status.error ?? null
+  // #179: ステップ不明の実行中は不確定バー（待機・完了では空のバー）。
+  const indeterminate =
+    status.progress === null &&
+    (status.phase === 'submitting' ||
+      status.phase === 'queued' ||
+      status.phase === 'running' ||
+      status.phase === 'saving')
 
   return (
     <section
@@ -632,53 +666,131 @@ export function H3GenerationPanel({
         </span>
       </div>
 
-      {job && (
-        <section
-          aria-label="生成の進捗"
-          className="mt-2 flex flex-col gap-1.5 rounded-md border border-[var(--line)] bg-black/20 p-2"
-        >
-          <div className="flex items-center gap-2">
-            <Badge variant={job.state === 'error' ? 'destructive' : 'secondary'}>
-              {stateLabel(job.state)}
-            </Badge>
-            <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">
-              {job.stage}
+      {/* #179: 常設ステータス行。生成していないときも「待機」を出す。 */}
+      <section
+        aria-label="生成の状態"
+        data-h3-status
+        data-phase={status.phase}
+        className="mt-2 flex flex-col gap-1.5 rounded-md border border-[var(--line)] bg-black/20 p-2"
+      >
+        <div className="flex items-center gap-2">
+          <Badge
+            variant={
+              status.phase === 'error'
+                ? 'destructive'
+                : status.phase === 'running' || status.phase === 'done'
+                  ? 'default'
+                  : 'secondary'
+            }
+          >
+            {status.label}
+          </Badge>
+          <span
+            aria-live="polite"
+            data-h3-status-detail
+            className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]"
+          >
+            {status.detail}
+          </span>
+          {status.progress !== null && (
+            <span className="text-xs tabular-nums text-[var(--text-tertiary)]">
+              {status.progress}%
             </span>
-            <span className="text-xs tabular-nums text-[var(--text-tertiary)]">{percent}%</span>
-          </div>
-          <Progress value={percent} />
-          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-tertiary)] tabular-nums">
-            <span>経過 {formatElapsed(job.elapsed_secs)}</span>
-            <span>
-              残り {job.demo && job.state === 'running' ? formatElapsed(job.eta_secs) : '—'}
+          )}
+        </div>
+        {indeterminate ? (
+          <Progress
+            value={undefined}
+            aria-label="生成の進捗（ステップ不明）"
+            className="[&_[data-slot=progress-indicator]]:animate-[scan-bar_1.2s_linear_infinite] [&_[data-slot=progress-indicator]]:bg-[linear-gradient(90deg,transparent,var(--primary),var(--accent-2),transparent)]"
+          />
+        ) : (
+          <Progress value={status.progress ?? 0} aria-label="生成の進捗" />
+        )}
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-tertiary)] tabular-nums">
+          <span>経過 {formatElapsed(status.elapsedSecs)}</span>
+          <span data-h3-eta>
+            残り{' '}
+            {status.etaSecs === null
+              ? '—'
+              : `${formatElapsed(status.etaSecs)}${status.etaEstimated ? '（目安）' : ''}`}
+          </span>
+          {status.queueAhead !== null && (
+            <span data-h3-queue-ahead>
+              キュー {status.queueAhead > 0 ? `前 ${status.queueAhead} 件` : '先頭'}
             </span>
+          )}
+          {status.step !== null && status.stepTotal !== null && (
+            <span data-h3-step>
+              ステップ {status.step}/{status.stepTotal}
+            </span>
+          )}
+          {job && (
             <span>
               {job.width}×{job.height} / {job.frames}f / {job.steps} steps
             </span>
-            {job.prompt_id && <span className="truncate">id {job.prompt_id.slice(0, 8)}</span>}
-          </div>
-          {job.state === 'done' && job.demo && (
-            <p className="m-0 text-[11px] text-[var(--text-tertiary)]">
-              DEMO のため結果ファイルはありません（進捗の確認用）。
-            </p>
           )}
-          {job.state === 'done' && job.results.length > 0 && (
-            <p className="m-0 text-[11px] text-[var(--text-secondary)]">
-              {job.results.length} テイクを保存しました。
-            </p>
+          {job?.prompt_id && (
+            <span className="truncate">id {job.prompt_id.slice(0, 8)}</span>
           )}
-        </section>
-      )}
-
-      {problem && (
-        <div
-          role="alert"
-          className="mt-2 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-[11px] leading-relaxed text-destructive"
-        >
-          <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
-          <p className="m-0 break-words whitespace-pre-wrap">{problem}</p>
         </div>
-      )}
+        {job?.state === 'done' && job.demo && (
+          <p className="m-0 text-[11px] text-[var(--text-tertiary)]">
+            DEMO のため結果ファイルはありません（進捗の確認用）。
+          </p>
+        )}
+        {problem && (
+          <div
+            role="alert"
+            data-h3-error
+            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-[11px] leading-relaxed text-destructive"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+            <p className="m-0 break-words whitespace-pre-wrap">{problem}</p>
+          </div>
+        )}
+        {/* #179: #169 の履歴から直近 5 件を小さく並べる。 */}
+        <div
+          data-h3-recent
+          className="mt-0.5 flex flex-col gap-1 border-t border-[var(--line)] pt-1.5"
+        >
+          <span className="text-[10px] text-[var(--text-tertiary)]">直近のジョブ</span>
+          {recent.length === 0 ? (
+            <span className="text-[10px] text-[var(--text-tertiary)]">
+              まだ履歴はありません（完了・失敗・中止で 1 行残ります）
+            </span>
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+              {recent.map((entry) => (
+                <li
+                  key={entry.id}
+                  data-recent-status={entry.status}
+                  className="flex min-w-0 items-center gap-1.5 text-[10px]"
+                >
+                  <Badge
+                    variant={entry.status === 'error' ? 'destructive' : 'outline'}
+                    className="h-4 px-1 text-[10px]"
+                  >
+                    {recentStatusLabel(entry.status)}
+                  </Badge>
+                  <span className="tabular-nums text-[var(--text-tertiary)]">
+                    {takeTimestamp(entry.started_at)}
+                  </span>
+                  <span className="tabular-nums text-[var(--text-tertiary)]">
+                    {formatDurationMs(entry.duration_ms)}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 truncate text-[var(--text-secondary)]"
+                    title={entry.error ?? entry.prompt}
+                  >
+                    {entry.status === 'error' && entry.error ? entry.error : entry.prompt}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
 
       {/* #164: error があるときだけ、生成前に確認する。 */}
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -820,17 +932,14 @@ function NumberField({
   )
 }
 
-function stateLabel(state: H3Job['state']): string {
-  switch (state) {
-    case 'queued':
-      return '待機中'
-    case 'running':
-      return '生成中'
-    case 'done':
-      return '完了'
-    case 'cancelled':
-      return '中止'
+/** #179: 直近ジョブの状態バッジ（#169 の履歴の status）。 */
+function recentStatusLabel(status: H3HistoryEntry['status']): string {
+  switch (status) {
+    case 'success':
+      return '成功'
     case 'error':
-      return 'エラー'
+      return '失敗'
+    case 'canceled':
+      return '中止'
   }
 }
