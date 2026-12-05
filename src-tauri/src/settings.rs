@@ -87,6 +87,8 @@ pub struct SettingsPatch {
     pub comfy_ref_image: Option<String>,
     /// #123: H3 の 2 枚目の参照画像。
     pub comfy_ref_image2: Option<String>,
+    /// #168: ComfyUI の input フォルダ（空 = workflows から推定）。
+    pub comfy_input_dir: Option<String>,
     /// #123: DEMO 生成（進捗だけ動く）を使うか。
     pub comfy_demo: Option<bool>,
     /// #46: 中間ファイル（`segments/`）も一覧に出すか（既定 OFF）。
@@ -191,6 +193,9 @@ pub fn update(
     }
     if let Some(value) = &patch.comfy_ref_image2 {
         app.comfy_ref_image2 = value.clone();
+    }
+    if let Some(value) = &patch.comfy_input_dir {
+        app.comfy_input_dir = value.clone();
     }
     if let Some(value) = patch.comfy_demo {
         app.comfy_demo = value;

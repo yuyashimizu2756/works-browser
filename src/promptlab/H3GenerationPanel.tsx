@@ -4,7 +4,15 @@ import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { AlertTriangle, Copy, Dices, Loader2, Play, Save, Square, Trash2 } from 'lucide-react'
 
-import type { AppConfig, GenPreset, H3Job, H3Result, TemplateEntry } from '../api'
+import type {
+  AppConfig,
+  GenPreset,
+  H3Job,
+  H3Result,
+  RefImage,
+  TemplateEntry,
+  TemplateRefInfo,
+} from '../api'
 import { api } from '../api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -45,7 +53,9 @@ import {
   upsertPreset,
 } from './presets'
 import { refreshPromptScan } from './promptScan'
-import { templatePathEquals } from './templates'
+import { RefSlotsCard } from './RefSlotsCard'
+import { templateLabelForPath, templatePathEquals } from './templates'
+import type { PromptLabThumbnails } from './usePromptLabThumbnails'
 
 /** チップを H3 に渡す 1 本の文章にする。weight はプロトタイプと同じ括弧記法。 */
 export function composePromptText(chips: readonly PromptChip[], separator = ' '): string {
@@ -70,6 +80,9 @@ export function H3GenerationPanel({
   templateEntries = [],
   onTemplateSelected,
   lintFindings = [],
+  thumbnails,
+  takeLabel,
+  takeRefs = [],
 }: {
   composition: PromptComposition
   onResults: (results: H3Result[]) => void
@@ -83,6 +96,12 @@ export function H3GenerationPanel({
   onTemplateSelected?: (entry: TemplateEntry) => void
   /** #164: 生成前の lint。error があるときだけ確認ダイアログを出す。 */
   lintFindings?: readonly LintFinding[]
+  /** #168: サムネイルの表示状態（参照スロットも同じ既定＝非表示に従う）。 */
+  thumbnails?: PromptLabThumbnails
+  /** #168: 選択中テイクの見出し（`index.json` の参照を表示する）。 */
+  takeLabel?: string
+  /** #168: 選択中テイクが使った参照（`index.json` の記録）。 */
+  takeRefs?: readonly string[]
 }) {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [width, setWidth] = useState(String(H3_DEFAULT_WIDTH))
@@ -106,6 +125,11 @@ export function H3GenerationPanel({
   const [saveName, setSaveName] = useState('')
   const [saveLora, setSaveLora] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
+  // #168: 参照スロット（ComfyUI/input の一覧・テンプレートの LoadImage・差し替え）。
+  const [refImages, setRefImages] = useState<RefImage[]>([])
+  const [refListNote, setRefListNote] = useState<string | null>(null)
+  const [templateRefs, setTemplateRefs] = useState<TemplateRefInfo | null>(null)
+  const [refError, setRefError] = useState<string | null>(null)
 
   const positive = useMemo(() => composePromptText(composition.adopted, ' '), [composition])
   const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
@@ -138,6 +162,53 @@ export function H3GenerationPanel({
       setError(describeError(cause))
     }
   }, [onResults])
+
+  /** #168: `ComfyUI/input` の一覧を読み直す（メタデータだけ）。 */
+  const refreshRefImages = useCallback(async () => {
+    if (!isTauri() || typeof api.comfyRefList !== 'function') return
+    try {
+      const list = await api.comfyRefList()
+      setRefImages(list.images)
+      setRefListNote(list.warnings[0] ?? null)
+    } catch (cause) {
+      setRefImages([])
+      setRefListNote(describeError(cause))
+    }
+  }, [])
+
+  /** #168: 選択中テンプレートの `LoadImage`（参照スロット）を読み直す。 */
+  const refreshTemplateRefs = useCallback(async () => {
+    if (!isTauri() || typeof api.comfyTemplateRefs !== 'function') return
+    try {
+      setTemplateRefs(await api.comfyTemplateRefs())
+    } catch {
+      setTemplateRefs(null)
+    }
+  }, [])
+
+  /** #168: スロットを差し替える（設定へ保存し、次の生成から反映）。 */
+  const selectRefImage = useCallback(async (index: number, name: string) => {
+    setRefError(null)
+    const trimmed = name.trim()
+    try {
+      const next = await api.updateSettings(
+        index === 0 ? { comfy_ref_image: trimmed } : { comfy_ref_image2: trimmed },
+      )
+      setConfig(next.config)
+      setPresetNote(`参照 ${index + 1} を「${trimmed || '未設定'}」にしました`)
+    } catch (cause) {
+      setRefError(describeError(cause))
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshRefImages()
+  }, [refreshRefImages])
+
+  // テンプレートが変わったら LoadImage の枚数・値を読み直す。
+  useEffect(() => {
+    void refreshTemplateRefs()
+  }, [refreshTemplateRefs, selectedTemplatePath])
 
   useEffect(() => {
     if (!isTauri()) return
@@ -508,6 +579,28 @@ export function H3GenerationPanel({
           DEMO（進捗だけ）
         </label>
       </div>
+
+      {/* #168: 参照スロット（差し替え・LoRA / テンプレ・このテイクの参照）。 */}
+      <RefSlotsCard
+        config={config}
+        template={templateRefs}
+        templateLabel={templateLabelForPath(selectedTemplatePath, templateEntries)}
+        lora={currentPreset?.lora ?? ''}
+        presetName={selectedPreset}
+        images={refImages}
+        listNote={refListNote}
+        thumbnails={thumbnails}
+        takeLabel={takeLabel}
+        takeRefs={takeRefs}
+        busy={offline || presetBusy}
+        onRefreshImages={() => void refreshRefImages()}
+        onSelect={(index, name) => void selectRefImage(index, name)}
+      />
+      {refError && (
+        <p role="alert" className="mt-1 mb-0 text-[11px] text-destructive">
+          {refError}
+        </p>
+      )}
 
       {missingRealSettings && (
         <p className="mt-2 mb-0 flex items-start gap-1.5 rounded-md border border-[var(--line)] bg-black/20 px-2 py-1.5 text-[11px] leading-relaxed text-[var(--text-tertiary)]">

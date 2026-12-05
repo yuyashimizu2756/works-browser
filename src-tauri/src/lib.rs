@@ -12,6 +12,7 @@ pub mod meta;
 mod move_work;
 pub mod playback_log;
 pub mod promptlab;
+pub mod refs;
 pub mod roots;
 pub mod settings;
 pub mod shield;
@@ -221,6 +222,11 @@ pub fn run() {
             // #139: テンプレート一覧とサンプル（テンプレ置き場配下のみ）
             templates::comfy_template_list,
             templates::comfy_template_sample,
+            // #168: テンプレートの参照スロット（LoadImage の枚数と現在値）
+            h3::comfy_template_refs,
+            // #168: 参照スロット（ComfyUI/input の一覧とサムネイル）
+            refs::comfy_ref_list,
+            refs::comfy_ref_thumb,
             commands::thumb_queue_size,
             commands::thumb_status,
             // #154: 工房のクリップ用（索引外も可）のサムネイルと尺・解像度

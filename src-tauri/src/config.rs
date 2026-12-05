@@ -251,6 +251,11 @@ pub struct AppConfig {
     pub comfy_ref_image: String,
     /// #123: H3 に渡す 2 枚目の参照画像。空なら 1 枚参照のまま。
     pub comfy_ref_image2: String,
+    /// #168: ComfyUI の `input` フォルダ（参照画像の一覧に使う）。
+    ///
+    /// 空なら `comfy_workflows_dir`（`ComfyUI/user/default/workflows`）の
+    /// 先祖から `input` を探す。見つからなければ一覧は空になる。
+    pub comfy_input_dir: String,
     /// #123: GPU が無い環境向けの DEMO 生成（進捗だけ動く）。既定は ON。
     pub comfy_demo: bool,
     /// #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。
@@ -307,6 +312,7 @@ impl Default for AppConfig {
             comfy_template_dir: String::new(),
             comfy_ref_image: String::new(),
             comfy_ref_image2: String::new(),
+            comfy_input_dir: String::new(),
             comfy_demo: true,
             last_favorite_folder: None,
             prompt_roots: Vec::new(),
@@ -431,6 +437,8 @@ impl AppConfig {
         self.comfy_template_dir = self.comfy_template_dir.trim().to_string();
         self.comfy_ref_image = self.comfy_ref_image.trim().to_string();
         self.comfy_ref_image2 = self.comfy_ref_image2.trim().to_string();
+        // #168: input フォルダも前後の空白だけ落とす（存在確認は一覧時に行う）。
+        self.comfy_input_dir = self.comfy_input_dir.trim().to_string();
         // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
         self.last_favorite_folder = self.last_favorite_folder.filter(|id| *id > 0);
         // #167: 生成プリセットは名前を整え、範囲外の値を丸める。名前が空の
@@ -594,6 +602,7 @@ mod tests {
         assert_eq!(config.comfy_template_dir, "");
         assert_eq!(config.comfy_ref_image, "");
         assert_eq!(config.comfy_ref_image2, "");
+        assert_eq!(config.comfy_input_dir, "");
         assert!(config.comfy_demo, "DEMO は既定 ON（GPU が無くても動く）");
         assert_eq!(config.last_favorite_folder, None);
         assert!(config.prompt_roots.is_empty(), "プロンプトルートは既定で空");
@@ -630,6 +639,7 @@ mod tests {
             comfy_template_dir: r"X:\work\templates".to_string(),
             comfy_ref_image: "ref_image_1.png".to_string(),
             comfy_ref_image2: "ref_image_2.png".to_string(),
+            comfy_input_dir: r"X:\ComfyUI\input".to_string(),
             comfy_demo: false,
             last_favorite_folder: Some(42),
             prompt_roots: vec![r"D:\work\prompts".to_string()],
@@ -879,6 +889,8 @@ mod tests {
         assert!(AppConfig::default().comfy_workflows_dir.is_empty());
         // #137: 置き場は既定で未設定（従来どおりパス直指定も使える）
         assert!(AppConfig::default().comfy_template_dir.is_empty());
+        // #168: ComfyUI/input も既定で未設定（workflows から推定する）
+        assert!(AppConfig::default().comfy_input_dir.is_empty());
 
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.json");
@@ -888,7 +900,7 @@ mod tests {
 
         fs::write(
             &path,
-            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  ComfyUI\\workflows  ","comfy_output_dir":"  X:\\out\\lab  ","comfy_template_path":"  X:\\work\\h3.json  ","comfy_template_dir":"  X:\\work\\templates  ","comfy_ref_image":"  ref1.png  ","comfy_ref_image2":"  ref2.png  ","comfy_demo":false}"#,
+            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  ComfyUI\\workflows  ","comfy_output_dir":"  X:\\out\\lab  ","comfy_template_path":"  X:\\work\\h3.json  ","comfy_template_dir":"  X:\\work\\templates  ","comfy_ref_image":"  ref1.png  ","comfy_ref_image2":"  ref2.png  ","comfy_input_dir":"  X:\\ComfyUI\\input  ","comfy_demo":false}"#,
         )
         .unwrap();
         let config = load(&path);
@@ -901,6 +913,7 @@ mod tests {
         assert_eq!(config.comfy_template_dir, r"X:\work\templates");
         assert_eq!(config.comfy_ref_image, "ref1.png");
         assert_eq!(config.comfy_ref_image2, "ref2.png");
+        assert_eq!(config.comfy_input_dir, r"X:\ComfyUI\input");
         assert!(!config.comfy_demo);
 
         fs::write(&path, br#"{"comfy_url":"   "}"#).unwrap();

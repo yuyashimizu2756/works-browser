@@ -337,6 +337,97 @@ pub fn apply_refs(template: &mut Value, ref_image: &str, ref_image2: &str) -> Re
     Ok(())
 }
 
+/// #168: テンプレートの参照スロット 1 件（`LoadImage` ノード 1 つ）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefSlotInfo {
+    /// テンプレート上のノード id。
+    pub node_id: String,
+    /// テンプレートが持っている画像名（未設定は `None`）。
+    pub image: Option<String>,
+    /// アプリから差し替えられるか（先頭 2 枚だけ）。
+    pub editable: bool,
+}
+
+/// #168: 選択中テンプレートの参照スロット。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateRefInfo {
+    /// テンプレートのパス（未設定なら空文字）。
+    pub template: String,
+    /// 拡張子なしの名前（表示用）。
+    pub template_name: String,
+    /// `LoadImage` の順（ノード id 昇順）。
+    pub slots: Vec<RefSlotInfo>,
+    /// 読めない・`LoadImage` が無いなどの注意。
+    pub warning: Option<String>,
+}
+
+/// #168: テンプレートの `LoadImage` を数え、参照スロットとして返す。
+///
+/// アプリが差し替えられるのは先頭 2 枚（`comfy_ref_image` /
+/// `comfy_ref_image2`）。3 枚目以降はテンプレート側の値のまま使われるので
+/// `editable = false` にする。
+pub fn template_ref_info(path: &str) -> TemplateRefInfo {
+    let trimmed = path.trim();
+    let template_name = Path::new(trimmed)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let mut info = TemplateRefInfo {
+        template: trimmed.to_string(),
+        template_name,
+        slots: Vec::new(),
+        warning: None,
+    };
+    if trimmed.is_empty() {
+        info.warning =
+            Some("H3 テンプレートが未設定です（設定 → ComfyUI の H3 テンプレート）".to_string());
+        return info;
+    }
+    let text = match fs::read_to_string(trimmed) {
+        Ok(text) => text,
+        Err(error) => {
+            info.warning = Some(format!("テンプレートを読めません: {error}"));
+            return info;
+        }
+    };
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(error) => {
+            info.warning = Some(format!("テンプレートが JSON ではありません: {error}"));
+            return info;
+        }
+    };
+    let Some(object) = value.as_object() else {
+        info.warning = Some("テンプレートが API 形式の JSON ではありません".to_string());
+        return info;
+    };
+    let ids = node_ids(object, "LoadImage");
+    info.slots = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let image = object
+                .get(id)
+                .and_then(|node| node.get("inputs"))
+                .and_then(|inputs| inputs.get("image"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            RefSlotInfo {
+                node_id: id.clone(),
+                image,
+                editable: index < 2,
+            }
+        })
+        .collect();
+    if info.slots.is_empty() {
+        info.warning = Some("テンプレートに参照画像（LoadImage）のノードがありません".to_string());
+    }
+    info
+}
+
 /// 設定とテンプレートを読み、REAL 生成の準備をする。
 fn prepare_template(config: &AppConfig, params: &H3Params, job_id: &str) -> Result<Value, String> {
     let path = config.comfy_template_path.trim();
@@ -1879,6 +1970,13 @@ pub fn h3_results(state: State<'_, AppState>) -> Vec<H3Result> {
     list_results(&config)
 }
 
+/// #168: 選択中テンプレートの参照スロット（`LoadImage` の順）。
+#[tauri::command]
+pub fn comfy_template_refs(state: State<'_, AppState>) -> TemplateRefInfo {
+    let config = config::load(&state.config_path);
+    template_ref_info(&config.comfy_template_path)
+}
+
 // ---------------------------------------------------------------------------
 // plmedia:// （結果の Range 配信）
 // ---------------------------------------------------------------------------
@@ -2061,6 +2159,59 @@ mod tests {
         let mut value = template();
         apply_refs(&mut value, "", "").unwrap();
         assert_eq!(value["20"]["inputs"]["image"], json!("a.png"));
+    }
+
+    #[test]
+    fn template_ref_info_lists_load_image_nodes_and_marks_fixed_slots() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("two_refs.json");
+        fs::write(&path, template().to_string()).unwrap();
+
+        let info = template_ref_info(path.to_str().unwrap());
+        assert_eq!(info.template_name, "two_refs");
+        assert!(info.warning.is_none());
+        assert_eq!(
+            info.slots
+                .iter()
+                .map(|slot| (slot.node_id.as_str(), slot.image.as_deref(), slot.editable))
+                .collect::<Vec<_>>(),
+            vec![("20", Some("a.png"), true), ("21", Some("b.png"), true)]
+        );
+
+        // 3 枚目はテンプレート側の固定（アプリからは差し替えない）。
+        let mut three = template();
+        three.as_object_mut().unwrap().insert(
+            "22".to_string(),
+            json!({ "class_type": "LoadImage", "inputs": { "image": "c.png" } }),
+        );
+        fs::write(&path, three.to_string()).unwrap();
+        let info = template_ref_info(path.to_str().unwrap());
+        assert_eq!(info.slots.len(), 3);
+        assert!(info.slots[0].editable);
+        assert!(info.slots[1].editable);
+        assert!(!info.slots[2].editable);
+        assert_eq!(info.slots[2].image.as_deref(), Some("c.png"));
+    }
+
+    #[test]
+    fn template_ref_info_does_not_fail_on_missing_or_broken_templates() {
+        let missing = template_ref_info("");
+        assert!(missing.slots.is_empty());
+        assert!(missing.warning.is_some());
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let broken = dir.path().join("broken.json");
+        fs::write(&broken, "{ not json").unwrap();
+        let info = template_ref_info(broken.to_str().unwrap());
+        assert!(info.slots.is_empty());
+        assert!(info.warning.is_some());
+
+        // LoadImage が無いテンプレートも一覧は返す（警告だけ）。
+        let no_refs = dir.path().join("no_refs.json");
+        fs::write(&no_refs, r#"{"5":{"class_type":"SaveVideo","inputs":{}}}"#).unwrap();
+        let info = template_ref_info(no_refs.to_str().unwrap());
+        assert!(info.slots.is_empty());
+        assert!(info.warning.is_some());
     }
 
     #[test]

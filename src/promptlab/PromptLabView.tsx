@@ -204,11 +204,20 @@ export function PromptLabView({
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
-  // #164: 選んだクリップの参照画像（`index.json` の `ref`）を lint に渡す。
+  // #164: 選んだクリップの参照画像（`index.json` の `ref` / `refs`）を lint に渡す。
   const lintRefs = useMemo(
-    () => (selectedClip?.reference ? [selectedClip.reference] : []),
+    () =>
+      selectedClip
+        ? selectedClip.refs?.length
+          ? [...selectedClip.refs]
+          : selectedClip.reference
+            ? [selectedClip.reference]
+            : []
+        : [],
     [selectedClip],
   )
+  // #168: 選択中テイクが使った参照（`index.json` の記録）。差し替えとは別物。
+  const takeRefs = lintRefs
   const lintFindings = useMemo(
     () => lintComposition(composition, lintRefs),
     [composition, lintRefs],
@@ -889,6 +898,9 @@ export function PromptLabView({
             templateEntries={templateEntries}
             onTemplateSelected={handleTemplateSelected}
             lintFindings={lintFindings}
+            thumbnails={thumbnails}
+            takeLabel={selectedClip?.title ?? selectedClip?.name}
+            takeRefs={takeRefs}
             templateButton={
               <Button
                 variant="outline"

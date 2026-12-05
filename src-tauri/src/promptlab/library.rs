@@ -33,6 +33,10 @@ struct IndexEntry {
     /// 参照画像（`ref`）のファイル名。`ref` は Rust の予約語なので別名にする。
     #[serde(default, rename = "ref")]
     reference: Option<String>,
+    /// #168: 生成に使った参照画像の一覧（`refs`）。古い `index.json` は
+    /// `ref` だけを持つので、読み込み時に補う。
+    #[serde(default)]
+    refs: Option<Vec<String>>,
     #[serde(default)]
     face_sim: Option<f64>,
     /// #166: テイクの採用 / 却下。未設定は `neutral`。
@@ -62,6 +66,8 @@ pub struct PromptItem {
     pub clips: Vec<String>,
     /// `index.json` の `ref`（参照画像）。未設定は `None`。
     pub reference: Option<String>,
+    /// #168: 生成に使った参照画像（`index.json` の `refs`。古い形式は `ref` から補う）。
+    pub refs: Vec<String>,
     /// `index.json` の `face_sim`。未設定は `None`。
     pub face_sim: Option<f64>,
     /// #170: クリップ / プロンプトの最終更新（UNIX エポックからのミリ秒）。
@@ -169,6 +175,7 @@ struct ItemBuilder {
     prompt: Option<String>,
     clips: Vec<PathBuf>,
     reference: Option<String>,
+    refs: Vec<String>,
     face_sim: Option<f64>,
     status: TakeStatus,
 }
@@ -425,6 +432,7 @@ fn build_item(
         clip_path: clips.first().cloned(),
         clips,
         reference: builder.reference,
+        refs: builder.refs,
         face_sim: builder.face_sim,
         modified_ms,
         duration_ms: meta.duration_ms,
@@ -541,13 +549,28 @@ fn read_index(
             continue;
         };
         let builder = builders.entry(id.to_string()).or_default();
-        if let Some(reference) = entry
-            .reference
-            .as_deref()
-            .map(str::trim)
+        // #168: 新しい `refs` を優先し、古い `ref` だけの index も読めるようにする。
+        let mut refs: Vec<String> = entry
+            .refs
+            .unwrap_or_default()
+            .into_iter()
+            .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-        {
-            builder.reference = Some(reference.to_string());
+            .take(3)
+            .collect();
+        if refs.is_empty() {
+            if let Some(reference) = entry
+                .reference
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                refs.push(reference.to_string());
+            }
+        }
+        if let Some(first) = refs.first() {
+            builder.reference = Some(first.clone());
+            builder.refs = refs;
         }
         if let Some(face_sim) = entry.face_sim.filter(|value| value.is_finite()) {
             builder.face_sim = Some(face_sim);
@@ -697,7 +720,7 @@ mod tests {
             &batch.join("index.json"),
             r#"[
               {"id":"p01","ref":"ref_a.jpg","face_sim":0.51},
-              {"id":"p02","face_sim":0.62},
+              {"id":"p02","refs":["ref_b.png","ref_c.png"],"face_sim":0.62},
               {"id":"p03","ref":"ref_c.jpg"}
             ]"#,
         );
@@ -712,7 +735,10 @@ mod tests {
         assert_eq!(summary.totals.missing_prompts, 1, "p03 は index のみ");
         assert_eq!(summary.totals.clips, 3, "__norm と孤立クリップは数えない");
         assert_eq!(summary.totals.missing_clips, 2, "p03 と p09");
-        assert_eq!(summary.totals.with_ref, 2);
+        assert_eq!(
+            summary.totals.with_ref, 3,
+            "#168: refs だけの項目も参照あり"
+        );
         assert_eq!(summary.totals.with_face_sim, 2);
 
         let items: BTreeMap<&str, &PromptItem> = summary
@@ -723,6 +749,10 @@ mod tests {
         assert_eq!(items["p01"].prompt.as_deref(), Some("line one"));
         assert_eq!(items["p01"].clips.len(), 2);
         assert_eq!(items["p01"].reference.as_deref(), Some("ref_a.jpg"));
+        assert_eq!(items["p01"].refs, vec!["ref_a.jpg"]);
+        // #168: `refs` 配列があれば順番どおりに読む（`reference` は先頭）。
+        assert_eq!(items["p02"].refs, vec!["ref_b.png", "ref_c.png"]);
+        assert_eq!(items["p02"].reference.as_deref(), Some("ref_b.png"));
         assert_eq!(items["p02"].prompt.as_deref(), Some(""));
         assert_eq!(items["p02"].face_sim, Some(0.62));
         assert!(items["p03"].prompt.is_none());
