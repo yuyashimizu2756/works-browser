@@ -14,6 +14,7 @@ import {
   Loader2,
   PlaySquare,
   RotateCw,
+  SearchX,
   Undo2,
 } from 'lucide-react'
 import { cn } from 'cn'
@@ -36,6 +37,16 @@ import {
   type PromptComposition,
 } from './composition'
 import { ClipPreview } from './ClipPreview'
+import { ClipFilterBar } from './ClipFilterBar'
+import {
+  clipBatchOptions,
+  defaultClipFilters,
+  filterAndSortClips,
+  hasActiveClipFilters,
+  readClipFilters,
+  saveClipFilters,
+  type ClipFilters,
+} from './clipFilters'
 import { H3GenerationPanel } from './H3GenerationPanel'
 import { H3HistoryPanel, type HistoryFilter } from './H3HistoryPanel'
 import { lintComposition, lintHighlights } from './lint'
@@ -151,6 +162,15 @@ export function PromptLabView({
   // #154: 一覧の見た目（リスト / グリッド）と、右ペインのタブ。
   const [listView, setListView] = useState<PromptMediaVariant>(readListViewMode)
   const [rightTab, setRightTab] = useState<'results' | 'preview' | 'history'>('results')
+  // #170: クリップ一覧の検索・絞り込み・並び順（再起動後も復元）。
+  const [clipFilters, setClipFilters] = useState<ClipFilters>(readClipFilters)
+  const updateClipFilters = useCallback((patch: Partial<ClipFilters>) => {
+    setClipFilters((current) => ({ ...current, ...patch }))
+  }, [])
+  const resetClipFilters = useCallback(() => setClipFilters(defaultClipFilters()), [])
+  useEffect(() => {
+    saveClipFilters(clipFilters)
+  }, [clipFilters])
   // #169: 生成履歴（追記のみ）の一覧・フィルタ・検索。
   const [historyEntries, setHistoryEntries] = useState<H3HistoryEntry[]>([])
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all')
@@ -169,8 +189,18 @@ export function PromptLabView({
     moved: number
   } | null>(null)
 
+  // #170: 絞り込み + 並べ替えの結果。1,000 件でも入力のたびに作り直さないよう、
+  // クリップ配列か条件が変わったときだけ計算する。
+  const visibleClips = useMemo(
+    () => filterAndSortClips(clips, clipFilters),
+    [clips, clipFilters],
+  )
+  const clipBatches = useMemo(() => clipBatchOptions(clips), [clips])
+  const clipFiltersActive = hasActiveClipFilters(clipFilters)
+
   // #166: バッチ単位の採用 / 却下件数と「まとめて退避」のまとまり。
-  const batchGroups = useMemo(() => groupClipsByBatch(clips), [clips])
+  // #170: 絞り込んだ一覧に対して数える（表示中の行だけを見せる）。
+  const batchGroups = useMemo(() => groupClipsByBatch(visibleClips), [visibleClips])
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
@@ -319,12 +349,12 @@ export function PromptLabView({
     setStatus(`「${clip.name}」のプロンプトを読み込みました`)
   }
 
-  /** #154: `J` / `K`。一覧の順で次の / 前のクリップへ移る（端は循環）。 */
+  /** #154 / #170: `J` / `K`。絞り込み後の一覧の順で次の / 前のクリップへ移る。 */
   const handleStepClip = (delta: number) => {
-    if (clips.length === 0) return
-    const index = clips.findIndex((clip) => String(clip.id) === selectedClipId)
+    if (visibleClips.length === 0) return
+    const index = visibleClips.findIndex((clip) => String(clip.id) === selectedClipId)
     const from = index < 0 ? (delta > 0 ? -1 : 0) : index
-    const next = clips[(from + delta + clips.length) % clips.length]
+    const next = visibleClips[(from + delta + visibleClips.length) % visibleClips.length]
     if (next) handleSelectClip(next)
   }
 
@@ -652,7 +682,8 @@ export function PromptLabView({
         <section className="flex min-h-0 flex-col" aria-label="クリップ">
           <PaneHeader
             title="クリップ"
-            count={clips.length}
+            count={visibleClips.length}
+            total={clipFiltersActive ? clips.length : undefined}
             action={
               <div className="flex items-center gap-0.5">
                 {lastRetreat && (
@@ -708,6 +739,14 @@ export function PromptLabView({
               </div>
             }
           />
+          {clips.length > 0 ? (
+            <ClipFilterBar
+              filters={clipFilters}
+              batches={clipBatches}
+              onChange={updateClipFilters}
+              onReset={resetClipFilters}
+            />
+          ) : null}
           {scanStatus === 'error' && clips.length === 0 ? (
             <PaneEmpty
               icon={<CircleAlert className="size-6" aria-hidden="true" />}
@@ -721,6 +760,12 @@ export function PromptLabView({
               icon={<Boxes className="size-6" aria-hidden="true" />}
               title="クリップがまだありません"
               detail="プロンプトのフォルダを追加すると、ここに一覧が出ます。"
+            />
+          ) : visibleClips.length === 0 ? (
+            <PaneEmpty
+              icon={<SearchX className="size-6" aria-hidden="true" />}
+              title="条件に一致するクリップがありません"
+              detail="検索語や絞り込みを変えるか、「解除」で元に戻してください。"
             />
           ) : (
             <div className="m-0 flex min-h-0 flex-col gap-1 overflow-y-auto p-1.5">
@@ -750,6 +795,15 @@ export function PromptLabView({
                         kind="クリップ"
                         variant={listView}
                         thumbnails={thumbnails}
+                        fact={
+                          clip.durationMs == null && clip.width == null && clip.height == null
+                            ? null
+                            : {
+                                durationMs: clip.durationMs ?? null,
+                                width: clip.width ?? null,
+                                height: clip.height ?? null,
+                              }
+                        }
                         selected={selectedClipId === String(clip.id)}
                         status={clip.status ?? 'neutral'}
                         onSelect={handleSelectClip}
@@ -1005,16 +1059,21 @@ export function PromptLabView({
 function PaneHeader({
   title,
   count,
+  total,
   action,
 }: {
   title: string
   count: number
+  /** #170: 絞り込み中の総件数。指定すると `12 / 395` の形で出す。 */
+  total?: number
   action?: ReactNode
 }) {
   return (
     <div className="flex h-9 flex-none items-center gap-2 border-b border-[var(--line)] px-3">
       <h2 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">{title}</h2>
-      <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{count}</span>
+      <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
+        {total === undefined ? count : `${count} / ${total}`}
+      </span>
       {action && <div className="ml-auto flex flex-none items-center">{action}</div>}
     </div>
   )

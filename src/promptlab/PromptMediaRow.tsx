@@ -63,7 +63,8 @@ export function PromptMediaRow({
   // 表示 ON の行だけサムネイルを要求する（非表示中はリクエストを出さない）。
   const fetched = useClipThumb(item.path, visible && inView)
   // 尺・解像度は画像の表示状態と無関係に、見えている行だけ遅延で取る。
-  const requestedFact = useClipFact(item.path, inView && Boolean(item.path))
+  // #170: 走査結果が値を持っている行は ffmpeg を呼ばない。
+  const requestedFact = useClipFact(item.path, !fact && inView && Boolean(item.path))
   // `thumbSrc` は変換済みかパスのどちらか。渡された値はそのまま使う（既存の作法）。
   const src = visible ? (item.thumbSrc ?? thumbSrc(fetched)) : null
   const factLabel = clipFactLabel(fact ?? requestedFact)

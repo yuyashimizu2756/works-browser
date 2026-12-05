@@ -16,11 +16,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, UNIX_EPOCH};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::index::db;
+use crate::promptlab::clipmeta;
 use crate::promptlab::takes::TakeStatus;
 
 /// `index.json` 1 件のうち、ライブラリに必要な項目だけを読む。
@@ -62,6 +64,15 @@ pub struct PromptItem {
     pub reference: Option<String>,
     /// `index.json` の `face_sim`。未設定は `None`。
     pub face_sim: Option<f64>,
+    /// #170: クリップ / プロンプトの最終更新（UNIX エポックからのミリ秒）。
+    /// 日付範囲の絞り込みと「新しい順」に使う。読めなければ `None`。
+    pub modified_ms: Option<u64>,
+    /// #170: 先頭クリップの尺（ミリ秒）。取れなければ `None`。
+    pub duration_ms: Option<u64>,
+    /// #170: 先頭クリップの幅（px）。取れなければ `None`。
+    pub width: Option<u32>,
+    /// #170: 先頭クリップの高さ（px）。取れなければ `None`。
+    pub height: Option<u32>,
     /// #166: 採用 / 却下（`index.json` の `status`）。未設定は `neutral`。
     pub status: TakeStatus,
 }
@@ -327,35 +338,19 @@ fn scan_batch(
         .unwrap_or_else(|| db::display_path(batch));
     let batch_path = db::display_path(batch);
 
+    // #170: 尺・解像度はファイルを開くため、件数が多いバッチでは時間がかかる。
+    // 項目ごとに独立なので rayon で並列に読む（完了順に依存しないよう最後に id で並べ直す）。
+    let mut items: Vec<PromptItem> = builders
+        .into_iter()
+        .collect::<Vec<(String, ItemBuilder)>>()
+        .into_par_iter()
+        .filter_map(|(id, builder)| build_item(id, builder, root_label, &batch_name, &batch_path))
+        .collect();
+    // 並列化しても従来どおり id 順で返す。
+    items.sort_by(|left, right| left.id.cmp(&right.id));
+
     let mut counts = PromptCounts::default();
-    for (id, builder) in builders {
-        let mut clips: Vec<String> = builder
-            .clips
-            .iter()
-            .map(|path| db::display_path(path))
-            .collect();
-        clips.sort();
-
-        // #166: 退避済み（却下 + クリップ無し）は一覧に出さない。
-        // 却下してもクリップが残っている間は、取り消せるよう表示する。
-        if builder.status == TakeStatus::Rejected && clips.is_empty() {
-            continue;
-        }
-
-        let item = PromptItem {
-            id,
-            root: root_label.to_string(),
-            batch: batch_name.clone(),
-            batch_path: batch_path.clone(),
-            prompt: builder.prompt,
-            prompt_path: builder.prompt_path.map(|path| db::display_path(&path)),
-            clip_path: clips.first().cloned(),
-            clips,
-            reference: builder.reference,
-            face_sim: builder.face_sim,
-            status: builder.status,
-        };
-
+    for item in items {
         counts.items += 1;
         match item.prompt.as_deref() {
             Some(text) => {
@@ -383,6 +378,60 @@ fn scan_batch(
     }
 
     counts
+}
+
+/// 1 件分の走査結果を組み立てる。`None` は一覧に出さない項目（#166）。
+fn build_item(
+    id: String,
+    builder: ItemBuilder,
+    root_label: &str,
+    batch_name: &str,
+    batch_path: &str,
+) -> Option<PromptItem> {
+    let mut clips: Vec<String> = builder
+        .clips
+        .iter()
+        .map(|path| db::display_path(path))
+        .collect();
+    clips.sort();
+
+    // #166: 退避済み（却下 + クリップ無し）は一覧に出さない。
+    // 却下してもクリップが残っている間は、取り消せるよう表示する。
+    if builder.status == TakeStatus::Rejected && clips.is_empty() {
+        return None;
+    }
+
+    // #170: 日付はプロンプト / クリップの最終更新のうち新しい方。
+    // 尺・解像度は先頭クリップのヘッダーから読む（ffmpeg は使わない）。
+    let modified_ms = builder
+        .clips
+        .iter()
+        .filter_map(|path| modified_ms(path))
+        .chain(builder.prompt_path.as_deref().and_then(modified_ms))
+        .max();
+    let meta = builder
+        .clips
+        .first()
+        .map(|path| clipmeta::read(path))
+        .unwrap_or_default();
+
+    Some(PromptItem {
+        id,
+        root: root_label.to_string(),
+        batch: batch_name.to_string(),
+        batch_path: batch_path.to_string(),
+        prompt: builder.prompt,
+        prompt_path: builder.prompt_path.map(|path| db::display_path(&path)),
+        clip_path: clips.first().cloned(),
+        clips,
+        reference: builder.reference,
+        face_sim: builder.face_sim,
+        modified_ms,
+        duration_ms: meta.duration_ms,
+        width: meta.width,
+        height: meta.height,
+        status: builder.status,
+    })
 }
 
 /// `prompts/<id>.txt` を読み、id → ビルダーにプロンプトを入れる。
@@ -563,6 +612,15 @@ fn push_error(errors: &mut Vec<String>, message: String) {
     }
 }
 
+/// ファイルの最終更新を UNIX エポックからのミリ秒で返す（読めなければ `None`）。
+fn modified_ms(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_millis() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,6 +729,12 @@ mod tests {
         assert!(items["p03"].clips.is_empty());
         assert_eq!(items["p09"].clip_path, None);
         assert!(items["p01"].batch_path.ends_with("batch_a"));
+        // #170: 更新日時はプロンプト / クリップのファイルから取る。
+        assert!(items["p01"].modified_ms.is_some());
+        // 中身が空の mp4 は尺・解像度を取れない（走査は止めない）。
+        assert_eq!(items["p01"].duration_ms, None);
+        assert_eq!(items["p01"].width, None);
+        assert_eq!(items["p01"].height, None);
     }
 
     #[test]

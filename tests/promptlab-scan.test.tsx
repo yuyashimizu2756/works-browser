@@ -45,6 +45,10 @@ function item(overrides: Partial<PromptItem> = {}): PromptItem {
     ],
     reference: 'ref.jpg',
     face_sim: 0.62,
+    modified_ms: 1_764_000_000_000,
+    duration_ms: 3041,
+    width: 576,
+    height: 1024,
     status: 'neutral',
     ...overrides,
   }
@@ -167,6 +171,10 @@ describe('#152 PromptItem → PromptLabClip の変換', () => {
     expect(clip.path).toBe('X:/prompts/batch-01/clips/p01_a.mp4')
     expect(clip.reference).toBe('ref.jpg')
     expect(clip.faceSim).toBe(0.62)
+    expect(clip.modifiedMs).toBe(1_764_000_000_000)
+    expect(clip.durationMs).toBe(3041)
+    expect(clip.width).toBe(576)
+    expect(clip.height).toBe(1024)
     expect(clip.takeId).toBe('p01')
     expect(clip.status).toBe('neutral')
     expect(clip.thumbSrc).toBeNull()
