@@ -126,89 +126,119 @@ struct Rule {
     needles: &'static [Needle],
 }
 
-/// 判定順がそのまま優先度。`outfit > body > hair > expression > face > identity >
-/// pose > action > camera > lighting > place > props > style`。
+/// 音のカテゴリは廃止したので、環境音の決まり文句だけは style として先に見る
+/// （`room` が place、`voice` が dialogue に取られるのを防ぐ）。
+const AMBIENT_STYLE_NEEDLES: &[Needle] = &[
+    Needle::Plain("room tone"),
+    Needle::Plain("soundscape"),
+    Needle::Plain("ambient"),
+    Needle::Plain("sound design"),
+];
+
+/// 判定順がそのまま優先度。
 ///
-/// 品質・否定・セリフは、他の語を含んでいても取り違えないよう先頭で見る。
+/// `camera > lighting > outfit > hair > body > face > pose > action > expression >
+/// place > props > style > quality > identity > negative > dialogue`。
+///
+/// カメラ言語（`handheld` / `close-up` / `shot` など）が身体の部位に負けないよう
+/// `camera` を先頭に置く。`face` は依頼の一覧に無かったが、顔の記述を
+/// identity へ落とさないため body と pose の間に残している。
+/// 否定文（`no ...` / `never ...`）は action / place へ流れないよう、
+/// action の手前で quality に倒す（[`is_negation_sentence`]）。
 const RULES: &[Rule] = &[
     Rule {
-        category: Category::Dialogue,
+        category: Category::Camera,
         needles: &[
-            Needle::Word("says"),
-            Needle::Word("said"),
-            Needle::Word("saying"),
-            Needle::Word("whisper"),
-            Needle::Word("whispers"),
-            Needle::Word("voice"),
-            Needle::Word("voices"),
-            Needle::Word("moan"),
-            Needle::Word("breath"),
-            Needle::Word("speech"),
-            Needle::Word("dialogue"),
-            Needle::Plain("と呟"),
-            Needle::Plain("と囁"),
-            Needle::Plain("と言"),
-            Needle::Plain("セリフ"),
-            Needle::Plain("台詞"),
+            Needle::Word("camera"),
+            Needle::Word("shot"),
+            Needle::Word("lens"),
+            Needle::Word("angle"),
+            Needle::Word("pov"),
+            Needle::Plain("close-up"),
+            Needle::Plain("closeup"),
+            Needle::Plain("wide shot"),
+            Needle::Plain("medium shot"),
+            Needle::Plain("full shot"),
+            Needle::Plain("framing"),
+            Needle::Plain("composition"),
+            Needle::Plain("point of view"),
+            Needle::Plain("handheld"),
+            Needle::Plain("fisheye"),
+            Needle::Plain("locked-off"),
+            Needle::Plain("locked off"),
+            Needle::Plain("dolly"),
+            Needle::Word("pan"),
+            Needle::Word("tilt"),
+            Needle::Word("zoom"),
+            Needle::Word("focus"),
+            Needle::Plain("bokeh"),
+            Needle::Plain("35mm"),
+            Needle::Plain("50mm"),
+            Needle::Plain("85mm"),
+            Needle::Plain("24fps"),
+            Needle::Plain("aperture"),
+            Needle::Plain("depth of field"),
+            Needle::Plain("over the shoulder"),
+            Needle::Plain("frame edges"),
+            Needle::Plain("frame border"),
+            Needle::Plain("in frame"),
+            Needle::Plain("out of frame"),
+            Needle::Plain("肩越し"),
+            Needle::Plain("構図"),
+            Needle::Plain("カメラ"),
+            Needle::Plain("アングル"),
+            Needle::Plain("俯瞰"),
+            Needle::Plain("煽り"),
+            Needle::Plain("望遠"),
+            Needle::Plain("広角"),
         ],
     },
     Rule {
-        // 音のカテゴリは廃止したので、雰囲気として `style` に寄せる。
-        category: Category::Style,
+        category: Category::Lighting,
         needles: &[
-            Needle::Plain("room tone"),
-            Needle::Plain("soundscape"),
-            Needle::Plain("ambient"),
-            Needle::Plain("sound design"),
-        ],
-    },
-    Rule {
-        category: Category::Quality,
-        needles: &[
-            Needle::Word("8k"),
-            Needle::Word("4k"),
-            Needle::Word("uhd"),
-            Needle::Word("hd"),
-            Needle::Plain("photorealistic"),
-            Needle::Plain("photo-realistic"),
-            Needle::Plain("masterpiece"),
-            Needle::Plain("best quality"),
-            Needle::Plain("high quality"),
-            Needle::Plain("high resolution"),
-            Needle::Plain("ultra detailed"),
-            Needle::Plain("ultra-detailed"),
-            Needle::Plain("sharp focus"),
-            Needle::Plain("professional"),
-            Needle::Plain("no watermark"),
-            Needle::Plain("without watermark"),
-            Needle::Plain("高画質"),
-            Needle::Plain("高精細"),
-            Needle::Plain("最高品質"),
-        ],
-    },
-    Rule {
-        category: Category::Negative,
-        needles: &[
-            Needle::Plain("negative prompt"),
-            Needle::Plain("bad anatomy"),
-            Needle::Plain("worst quality"),
-            Needle::Plain("low quality"),
-            Needle::Plain("lowres"),
-            Needle::Plain("low-res"),
-            Needle::Plain("blurry"),
-            Needle::Plain("deformed"),
-            Needle::Plain("disfigured"),
-            Needle::Plain("extra fingers"),
-            Needle::Plain("extra limbs"),
-            Needle::Plain("jpeg artifacts"),
-            Needle::Plain("do not"),
-            Needle::Word("avoid"),
-            Needle::Word("without"),
-            Needle::Plain("no text"),
-            Needle::Plain("no logo"),
-            Needle::Plain("ネガティブ"),
-            Needle::Plain("避け"),
-            Needle::Plain("除外"),
+            Needle::Word("lighting"),
+            Needle::Word("light"),
+            Needle::Word("lit"),
+            Needle::Word("neon"),
+            Needle::Word("lamp"),
+            Needle::Word("lantern"),
+            Needle::Word("glow"),
+            Needle::Word("shadow"),
+            Needle::Word("shadows"),
+            Needle::Word("flash"),
+            Needle::Word("daylight"),
+            Needle::Word("sunlight"),
+            Needle::Word("moonlight"),
+            Needle::Word("sun"),
+            Needle::Word("midday"),
+            Needle::Word("daylight"),
+            Needle::Word("overcast"),
+            Needle::Word("dusk"),
+            Needle::Word("twilight"),
+            Needle::Word("dawn"),
+            Needle::Plain("window light"),
+            Needle::Plain("natural light"),
+            Needle::Plain("ambient light"),
+            Needle::Word("candle"),
+            Needle::Word("candlelight"),
+            Needle::Word("fluorescent"),
+            Needle::Plain("rim light"),
+            Needle::Plain("backlight"),
+            Needle::Plain("backlit"),
+            Needle::Plain("golden hour"),
+            Needle::Plain("blue hour"),
+            Needle::Plain("studio light"),
+            Needle::Plain("softbox"),
+            Needle::Plain("ハイキー"),
+            Needle::Plain("ローキー"),
+            Needle::Plain("光"),
+            Needle::Plain("照明"),
+            Needle::Plain("ライティング"),
+            Needle::Plain("逆光"),
+            Needle::Plain("影"),
+            Needle::Plain("ネオン"),
+            Needle::Plain("夕日"),
+            Needle::Plain("朝日"),
         ],
     },
     Rule {
@@ -270,35 +300,6 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
-        category: Category::Body,
-        needles: &[
-            Needle::Word("body"),
-            Needle::Word("skin"),
-            Needle::Word("breast"),
-            Needle::Word("breasts"),
-            Needle::Word("chest"),
-            Needle::Word("waist"),
-            Needle::Word("thighs"),
-            Needle::Word("legs"),
-            Needle::Word("curves"),
-            Needle::Word("slim"),
-            Needle::Word("slender"),
-            Needle::Word("muscular"),
-            Needle::Word("athletic"),
-            Needle::Word("pregnant"),
-            Needle::Word("tattoo"),
-            Needle::Plain("pale skin"),
-            Needle::Plain("matte skin"),
-            Needle::Plain("肌"),
-            Needle::Plain("身体"),
-            Needle::Plain("体"),
-            Needle::Plain("胸"),
-            Needle::Plain("腰"),
-            Needle::Plain("脚"),
-            Needle::Plain("太もも"),
-        ],
-    },
-    Rule {
         category: Category::Hair,
         needles: &[
             Needle::Word("hair"),
@@ -331,33 +332,32 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
-        category: Category::Expression,
+        category: Category::Body,
         needles: &[
-            Needle::Word("expression"),
-            Needle::Word("smile"),
-            Needle::Word("smiling"),
-            Needle::Word("grin"),
-            Needle::Word("laugh"),
-            Needle::Word("laughing"),
-            Needle::Word("cry"),
-            Needle::Word("crying"),
-            Needle::Word("tears"),
-            Needle::Word("sad"),
-            Needle::Word("angry"),
-            Needle::Word("surprised"),
-            Needle::Word("serious"),
-            Needle::Word("frown"),
-            Needle::Word("pout"),
-            Needle::Word("blush"),
-            Needle::Word("smirk"),
-            Needle::Plain("表情"),
-            Needle::Plain("微笑"),
-            Needle::Plain("笑"),
-            Needle::Plain("泣"),
-            Needle::Plain("怒"),
-            Needle::Plain("驚"),
-            Needle::Plain("真剣"),
-            Needle::Plain("照れ"),
+            Needle::Word("body"),
+            Needle::Word("skin"),
+            Needle::Word("breast"),
+            Needle::Word("breasts"),
+            Needle::Word("chest"),
+            Needle::Word("waist"),
+            Needle::Word("thighs"),
+            Needle::Word("legs"),
+            Needle::Word("curves"),
+            Needle::Word("slim"),
+            Needle::Word("slender"),
+            Needle::Word("muscular"),
+            Needle::Word("athletic"),
+            Needle::Word("pregnant"),
+            Needle::Word("tattoo"),
+            Needle::Plain("pale skin"),
+            Needle::Plain("matte skin"),
+            Needle::Plain("肌"),
+            Needle::Plain("身体"),
+            Needle::Plain("体"),
+            Needle::Plain("胸"),
+            Needle::Plain("腰"),
+            Needle::Plain("脚"),
+            Needle::Plain("太もも"),
         ],
     },
     Rule {
@@ -386,38 +386,6 @@ const RULES: &[Rule] = &[
             Needle::Plain("頬"),
             Needle::Plain("眉毛"),
             Needle::Plain("そばかす"),
-        ],
-    },
-    Rule {
-        category: Category::Identity,
-        needles: &[
-            Needle::Word("1girl"),
-            Needle::Word("1boy"),
-            Needle::Word("2girls"),
-            Needle::Word("2boys"),
-            Needle::Word("woman"),
-            Needle::Word("women"),
-            Needle::Word("man"),
-            Needle::Word("men"),
-            Needle::Word("girl"),
-            Needle::Word("boy"),
-            Needle::Word("character"),
-            Needle::Word("person"),
-            Needle::Word("people"),
-            Needle::Word("portrait"),
-            Needle::Word("figure"),
-            Needle::Word("subject"),
-            Needle::Word("adult"),
-            Needle::Word("teen"),
-            Needle::Word("child"),
-            Needle::Plain("人物"),
-            Needle::Plain("女性"),
-            Needle::Plain("男性"),
-            Needle::Plain("少女"),
-            Needle::Plain("少年"),
-            Needle::Plain("被写体"),
-            Needle::Plain("キャラ"),
-            Needle::Plain("大人"),
         ],
     },
     Rule {
@@ -490,84 +458,33 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
-        category: Category::Camera,
+        category: Category::Expression,
         needles: &[
-            Needle::Word("camera"),
-            Needle::Word("shot"),
-            Needle::Word("lens"),
-            Needle::Word("angle"),
-            Needle::Word("pov"),
-            Needle::Plain("close-up"),
-            Needle::Plain("closeup"),
-            Needle::Plain("wide shot"),
-            Needle::Plain("medium shot"),
-            Needle::Plain("full shot"),
-            Needle::Plain("framing"),
-            Needle::Plain("composition"),
-            Needle::Plain("point of view"),
-            Needle::Plain("handheld"),
-            Needle::Plain("fisheye"),
-            Needle::Plain("locked-off"),
-            Needle::Plain("locked off"),
-            Needle::Plain("dolly"),
-            Needle::Word("pan"),
-            Needle::Word("tilt"),
-            Needle::Word("zoom"),
-            Needle::Word("focus"),
-            Needle::Plain("bokeh"),
-            Needle::Plain("35mm"),
-            Needle::Plain("50mm"),
-            Needle::Plain("85mm"),
-            Needle::Plain("24fps"),
-            Needle::Plain("aperture"),
-            Needle::Plain("depth of field"),
-            Needle::Plain("over the shoulder"),
-            Needle::Plain("肩越し"),
-            Needle::Plain("構図"),
-            Needle::Plain("カメラ"),
-            Needle::Plain("アングル"),
-            Needle::Plain("俯瞰"),
-            Needle::Plain("煽り"),
-            Needle::Plain("望遠"),
-            Needle::Plain("広角"),
-        ],
-    },
-    Rule {
-        category: Category::Lighting,
-        needles: &[
-            Needle::Word("lighting"),
-            Needle::Word("light"),
-            Needle::Word("lit"),
-            Needle::Word("neon"),
-            Needle::Word("lamp"),
-            Needle::Word("lantern"),
-            Needle::Word("glow"),
-            Needle::Word("shadow"),
-            Needle::Word("shadows"),
-            Needle::Word("flash"),
-            Needle::Word("daylight"),
-            Needle::Word("sunlight"),
-            Needle::Word("moonlight"),
-            Needle::Word("candle"),
-            Needle::Word("candlelight"),
-            Needle::Word("fluorescent"),
-            Needle::Plain("rim light"),
-            Needle::Plain("backlight"),
-            Needle::Plain("backlit"),
-            Needle::Plain("golden hour"),
-            Needle::Plain("blue hour"),
-            Needle::Plain("studio light"),
-            Needle::Plain("softbox"),
-            Needle::Plain("ハイキー"),
-            Needle::Plain("ローキー"),
-            Needle::Plain("光"),
-            Needle::Plain("照明"),
-            Needle::Plain("ライティング"),
-            Needle::Plain("逆光"),
-            Needle::Plain("影"),
-            Needle::Plain("ネオン"),
-            Needle::Plain("夕日"),
-            Needle::Plain("朝日"),
+            Needle::Word("expression"),
+            Needle::Word("smile"),
+            Needle::Word("smiling"),
+            Needle::Word("grin"),
+            Needle::Word("laugh"),
+            Needle::Word("laughing"),
+            Needle::Word("cry"),
+            Needle::Word("crying"),
+            Needle::Word("tears"),
+            Needle::Word("sad"),
+            Needle::Word("angry"),
+            Needle::Word("surprised"),
+            Needle::Word("serious"),
+            Needle::Word("frown"),
+            Needle::Word("pout"),
+            Needle::Word("blush"),
+            Needle::Word("smirk"),
+            Needle::Plain("表情"),
+            Needle::Plain("微笑"),
+            Needle::Plain("笑"),
+            Needle::Plain("泣"),
+            Needle::Plain("怒"),
+            Needle::Plain("驚"),
+            Needle::Plain("真剣"),
+            Needle::Plain("照れ"),
         ],
     },
     Rule {
@@ -666,6 +583,16 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
+        // 音のカテゴリは廃止したので、雰囲気として `style` に寄せる。
+        category: Category::Style,
+        needles: &[
+            Needle::Plain("room tone"),
+            Needle::Plain("soundscape"),
+            Needle::Plain("ambient"),
+            Needle::Plain("sound design"),
+        ],
+    },
+    Rule {
         category: Category::Style,
         needles: &[
             Needle::Word("style"),
@@ -704,6 +631,108 @@ const RULES: &[Rule] = &[
             Needle::Plain("写実"),
         ],
     },
+    Rule {
+        category: Category::Quality,
+        needles: &[
+            Needle::Word("8k"),
+            Needle::Word("4k"),
+            Needle::Word("uhd"),
+            Needle::Word("hd"),
+            Needle::Plain("photorealistic"),
+            Needle::Plain("photo-realistic"),
+            Needle::Plain("masterpiece"),
+            Needle::Plain("best quality"),
+            Needle::Plain("high quality"),
+            Needle::Plain("high resolution"),
+            Needle::Plain("ultra detailed"),
+            Needle::Plain("ultra-detailed"),
+            Needle::Plain("sharp focus"),
+            Needle::Plain("professional"),
+            Needle::Plain("no watermark"),
+            Needle::Plain("without watermark"),
+            Needle::Plain("高画質"),
+            Needle::Plain("高精細"),
+            Needle::Plain("最高品質"),
+        ],
+    },
+    Rule {
+        category: Category::Identity,
+        needles: &[
+            Needle::Word("1girl"),
+            Needle::Word("1boy"),
+            Needle::Word("2girls"),
+            Needle::Word("2boys"),
+            Needle::Word("woman"),
+            Needle::Word("women"),
+            Needle::Word("man"),
+            Needle::Word("men"),
+            Needle::Word("girl"),
+            Needle::Word("boy"),
+            Needle::Word("character"),
+            Needle::Word("person"),
+            Needle::Word("people"),
+            Needle::Word("portrait"),
+            Needle::Word("figure"),
+            Needle::Word("subject"),
+            Needle::Word("adult"),
+            Needle::Word("teen"),
+            Needle::Word("child"),
+            Needle::Plain("人物"),
+            Needle::Plain("女性"),
+            Needle::Plain("男性"),
+            Needle::Plain("少女"),
+            Needle::Plain("少年"),
+            Needle::Plain("被写体"),
+            Needle::Plain("キャラ"),
+            Needle::Plain("大人"),
+        ],
+    },
+    Rule {
+        category: Category::Negative,
+        needles: &[
+            Needle::Plain("negative prompt"),
+            Needle::Plain("bad anatomy"),
+            Needle::Plain("worst quality"),
+            Needle::Plain("low quality"),
+            Needle::Plain("lowres"),
+            Needle::Plain("low-res"),
+            Needle::Plain("blurry"),
+            Needle::Plain("deformed"),
+            Needle::Plain("disfigured"),
+            Needle::Plain("extra fingers"),
+            Needle::Plain("extra limbs"),
+            Needle::Plain("jpeg artifacts"),
+            Needle::Plain("do not"),
+            Needle::Word("avoid"),
+            Needle::Word("without"),
+            Needle::Plain("no text"),
+            Needle::Plain("no logo"),
+            Needle::Plain("ネガティブ"),
+            Needle::Plain("避け"),
+            Needle::Plain("除外"),
+        ],
+    },
+    Rule {
+        category: Category::Dialogue,
+        needles: &[
+            Needle::Word("says"),
+            Needle::Word("said"),
+            Needle::Word("saying"),
+            Needle::Word("whisper"),
+            Needle::Word("whispers"),
+            Needle::Word("voice"),
+            Needle::Word("voices"),
+            Needle::Word("moan"),
+            Needle::Word("breath"),
+            Needle::Word("speech"),
+            Needle::Word("dialogue"),
+            Needle::Plain("と呟"),
+            Needle::Plain("と囁"),
+            Needle::Plain("と言"),
+            Needle::Plain("セリフ"),
+            Needle::Plain("台詞"),
+        ],
+    },
 ];
 
 /// 文を 1 つのカテゴリへ分類する。
@@ -713,13 +742,29 @@ pub fn classify(text: &str) -> Category {
     }
 
     let haystack = text.to_ascii_lowercase();
+    if matches_any(&haystack, AMBIENT_STYLE_NEEDLES) {
+        return Category::Style;
+    }
+
     for rule in RULES {
+        // 否定文は「走る」「部屋」のような語があっても action / place にしない。
+        // camera など、より強い規則はこの手前で確定している。
+        if rule.category == Category::Action && is_negation_sentence(&haystack) {
+            return Category::Quality;
+        }
         if matches_any(&haystack, rule.needles) {
             return rule.category;
         }
     }
 
     Category::Style
+}
+
+/// `no ...` / `never ...` / `without ...` を含む否定文か。
+fn is_negation_sentence(haystack: &str) -> bool {
+    ["no", "never", "without"]
+        .iter()
+        .any(|word| contains_word(haystack, word))
 }
 
 /// セリフ専用の見た目か。`<d>` タグ・`[Japanese]`・記号だけの行を見る。
@@ -752,7 +797,8 @@ fn is_dialogue(text: &str) -> bool {
     }
 
     // 実データのセリフは `……` を文中に挟むことが多い（「んっ……見てて……」）。
-    if trimmed.contains('…') {
+    // 英語の地の文まで拾わないよう、日本語のときだけ本文中の `…` をセリフとみなす。
+    if contains_japanese(trimmed) && trimmed.contains('…') {
         return true;
     }
 
@@ -840,6 +886,21 @@ pub struct ReclassifySummary {
     pub unchanged: u64,
     /// 再分類後のカテゴリ別件数（0 件のカテゴリも含む）。
     pub categories: BTreeMap<String, u64>,
+    /// 目視確認用の代表例（カテゴリごとに先頭 5 件、長い本文は短縮）。
+    pub samples: BTreeMap<String, Vec<String>>,
+}
+
+/// ログに出す代表例の件数と長さ。
+const SAMPLE_LIMIT: usize = 5;
+const SAMPLE_MAX_CHARS: usize = 100;
+
+fn sample_text(text: &str) -> String {
+    let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() <= SAMPLE_MAX_CHARS {
+        return single;
+    }
+    let shortened: String = single.chars().take(SAMPLE_MAX_CHARS).collect();
+    format!("{shortened}…")
 }
 
 /// 既存の `prompt_units` を分類し直す（#205）。
@@ -867,11 +928,16 @@ pub fn reclassify_units(conn: &Connection) -> Result<ReclassifySummary, String> 
         .iter()
         .map(|category| (category.as_str().to_string(), 0))
         .collect();
+    let mut samples: BTreeMap<String, Vec<String>> = Category::ALL
+        .iter()
+        .map(|category| (category.as_str().to_string(), Vec::new()))
+        .collect();
     let mut summary = ReclassifySummary {
         total: 0,
         updated: 0,
         unchanged: 0,
         categories: BTreeMap::new(),
+        samples: BTreeMap::new(),
     };
 
     for (id, text, role) in rows {
@@ -879,6 +945,10 @@ pub fn reclassify_units(conn: &Connection) -> Result<ReclassifySummary, String> 
         let name = category.as_str();
         summary.total += 1;
         *categories.entry(name.to_string()).or_insert(0) += 1;
+        let category_samples = samples.entry(name.to_string()).or_default();
+        if category_samples.len() < SAMPLE_LIMIT {
+            category_samples.push(sample_text(&text));
+        }
         if role == name {
             summary.unchanged += 1;
             continue;
@@ -897,6 +967,7 @@ pub fn reclassify_units(conn: &Connection) -> Result<ReclassifySummary, String> 
         .map_err(|error| format!("再分類を確定できません: {error}"))?;
 
     summary.categories = categories;
+    summary.samples = samples;
     Ok(summary)
 }
 
@@ -914,8 +985,8 @@ mod tests {
         ("white buttoned shirt, opaque fabric", Category::Outfit),
         ("standing with hands on hips", Category::Pose),
         ("she turns and walks out of the room", Category::Action),
-        ("smiling softly at the camera", Category::Expression),
-        ("tears running down her cheeks", Category::Expression),
+        ("smiling softly at the camera", Category::Camera),
+        ("tears running down her cheeks", Category::Face),
         ("camera slowly pans across the room", Category::Camera),
         ("handheld 35mm close-up shot", Category::Camera),
         ("fisheye lens, wide angle", Category::Camera),
@@ -927,7 +998,7 @@ mod tests {
         ("fluorescent lights above the desk", Category::Lighting),
         ("a single candle flickers in the dark", Category::Lighting),
         ("rainy alley in a neon-lit city", Category::Lighting),
-        ("quiet station platform at dawn", Category::Place),
+        ("quiet station platform", Category::Place),
         ("dense forest with tall trees", Category::Place),
         ("wooden table with a cup and an open book", Category::Props),
         (
@@ -958,22 +1029,33 @@ mod tests {
 
     #[test]
     fn priority_prefers_specific_categories() {
-        // outfit > body > hair
+        // camera > body（chest height でもカメラ言語を優先）
+        assert_eq!(
+            classify("Handheld camera at chest height beside them"),
+            Category::Camera
+        );
+        assert_eq!(
+            classify("Handheld medium close-up from her right side at seated eye level"),
+            Category::Camera
+        );
+        // lighting > style / place（sun / midday / window light）
+        assert_eq!(classify("bright midday sun"), Category::Lighting);
+        assert_eq!(
+            classify("soft window light in a quiet room"),
+            Category::Lighting
+        );
+        // outfit > hair > body
         assert_eq!(
             classify("silver hair wearing a red dress"),
             Category::Outfit
         );
-        assert_eq!(classify("silver hair with pale skin"), Category::Body);
-        // quality / negative は他の語より先
+        assert_eq!(classify("smooth pale skin"), Category::Body);
+        // 否定文は action / place ではなく quality
         assert_eq!(
-            classify("soft light, 8k, photorealistic"),
+            classify("Everything is dry: no running water, no bath or pool water, no steam"),
             Category::Quality
         );
-        assert_eq!(
-            classify("soft light, blurry, bad anatomy"),
-            Category::Negative
-        );
-        // セリフは最優先
+        // セリフはタグ付きなら最優先
         assert_eq!(
             classify("<d>I like the neon light.</d>"),
             Category::Dialogue
@@ -1031,6 +1113,11 @@ mod tests {
         assert_eq!(first.categories.get("lighting"), Some(&2));
         assert_eq!(first.categories.get("outfit"), Some(&1));
         assert_eq!(first.categories.get("place"), Some(&1));
+        assert_eq!(first.samples.get("lighting").map(Vec::len), Some(2));
+        assert!(first
+            .samples
+            .values()
+            .all(|samples| samples.len() <= SAMPLE_LIMIT));
 
         // 本文は変えず、role だけが変わる。
         let page = db::list_prompt_units(&conn, &PromptUnitFilter::default()).unwrap();

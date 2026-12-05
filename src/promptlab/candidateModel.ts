@@ -286,76 +286,59 @@ export function filterCandidates(
 
 /* ------------------------------------------------------------- classifier */
 
+const CATEGORY_PATTERNS: Readonly<Record<CandidateCategory, RegExp>> = {
+  camera:
+    /\b(?:camera|shot|lens|angle|pov|pan|tilt|zoom|focus)\b|close-up|closeup|wide shot|medium shot|full shot|framing|composition|point of view|handheld|fisheye|locked-off|locked off|dolly|bokeh|35mm|50mm|85mm|24fps|aperture|depth of field|over the shoulder|frame edges|frame border|in frame|out of frame|肩越し|構図|カメラ|アングル|俯瞰|煽り|望遠|広角/i,
+  lighting:
+    /\b(?:lighting|light|lit|neon|lamp|lantern|glow|shadow|shadows|flash|daylight|sunlight|moonlight|sun|midday|overcast|dusk|twilight|dawn|candle|candlelight|fluorescent)\b|window light|natural light|ambient light|rim light|backlight|backlit|golden hour|blue hour|studio light|softbox|ハイキー|ローキー|光|照明|ライティング|逆光|影|ネオン|夕日|朝日/i,
+  outfit:
+    /\b(?:wearing|dressed|outfit|clothes|clothing|shirt|t-shirt|coat|jacket|skirt|dress|pants|jeans|trousers|shorts|sweater|hoodie|uniform|suit|tie|necktie|hat|cap|glasses|sunglasses|scarf|gloves|boots|shoes|sneakers|heels|lingerie|swimsuit|bikini|armor|costume|jewelry|necklace|earrings)\b|buttoned|opaque|服|衣装|着て|着た|コート|シャツ|スカート|ドレス|制服|帽子|眼鏡|靴/i,
+  hair: /\b(?:hair|hairstyle|bob|bangs|ponytail|braid|braids|bun|curls|curly|wavy|blonde|brunette|redhead)\b|long hair|short hair|silver hair|white hair|black hair|髪|前髪|ポニーテール|三つ編み|お団子|金髪|銀髪|黒髪/i,
+  body: /\b(?:body|skin|breast|breasts|chest|waist|thighs|legs|curves|slim|slender|muscular|athletic|pregnant|tattoo)\b|pale skin|matte skin|肌|身体|体|胸|腰|脚|太もも/i,
+  face: /\b(?:face|facial|eyes|eye|lips|mouth|nose|cheeks|eyebrows|eyelashes|freckles|dimples|jawline|gaze)\b|exact face|顔|瞳|目|唇|鼻|頬|眉毛|そばかす/i,
+  pose: /\b(?:pose|posing|standing|sitting|kneeling|lying|leaning|crouching)\b|crossed arms|hands on hips|looking back|looking away|contrapposto|ポーズ|立ち|座り|膝|横たわ|振り返|腕組み|手を腰/i,
+  action:
+    /\b(?:walking|walk|running|run|jumping|jump|dancing|dance|turning|turns|opens|opening|holds|holding|reaches|reaching|pouring|reading|writing|fighting|driving|flying|swimming|eating|drinking|throws)\b|picks up|動作|歩|走|跳|踊|振|開け|持|読|書|戦/i,
+  expression:
+    /\b(?:expression|smile|smiling|grin|laugh|laughing|cry|crying|tears|sad|angry|surprised|serious|frown|pout|blush|smirk)\b|表情|微笑|笑|泣|怒|驚|真剣|照れ/i,
+  place:
+    /\b(?:place|room|street|city|town|village|forest|woods|beach|ocean|sea|mountain|desert|station|platform|interior|exterior|background|setting|landscape|alley|rooftop|cafe|office|school|hospital|house|home|garden)\b|路地|部屋|街|森|海|山|砂漠|駅|背景|屋内|屋外|屋上|教室|病院/i,
+  props:
+    /\b(?:props|prop|table|chair|desk|cup|mug|book|umbrella|sword|knife|gun|phone|car|bicycle|window|door|mirror|vase|flowers|bottle|glass|bag|clock|rope|chain)\b|小物|机|椅子|テーブル|コップ|本|傘|提灯|剣|銃|電話|車|窓|ドア|鏡|花/i,
+  style:
+    /\b(?:style|anime|manga|illustration|painting|watercolor|sketch|comic|cinematic|monochrome|sepia|vhs|analog|candid|amateur|documentary|photograph|realistic|surreal)\b|line art|cel-shaded|cel shaded|3d render|film grain|画風|水彩|油絵|イラスト|アニメ|漫画|質感|フィルム|モノクロ|写実/i,
+  quality:
+    /\b(?:8k|4k|uhd|hd)\b|photorealistic|photo-realistic|masterpiece|best quality|high quality|high resolution|ultra[ -]detailed|sharp focus|professional|no watermark|without watermark|高画質|高精細|最高品質/i,
+  identity:
+    /\b(?:1girl|1boy|2girls|2boys|woman|women|man|men|girl|boy|character|person|people|portrait|figure|subject|adult|teen|child)\b|人物|女性|男性|少女|少年|被写体|キャラ|大人/i,
+  negative:
+    /negative prompt|bad anatomy|worst quality|low quality|lowres|low-res|blurry|deformed|disfigured|extra fingers|extra limbs|jpeg artifacts|do not|\bavoid\b|\bwithout\b|no text|no logo|ネガティブ|避け|除外/i,
+  dialogue:
+    /<d>|<\/d>|\[japanese\]|\b(?:says?|said|whisper(?:s|ed)?|voice|moan|breath|speech|dialogue)\b|と[呟囁言]|セリフ|台詞/i,
+}
+
 /**
  * Rust `promptlab::category::RULES` と同じ判定順。
- * 上ほど優先（outfit > body > hair > …）。最後は style。
+ * `camera > lighting > outfit > hair > body > face > pose > action > expression >
+ * place > props > style > quality > identity > negative > dialogue`。
  */
-const ROLE_KEYWORDS: ReadonlyArray<[CandidateCategory, RegExp]> = [
-  [
-    'dialogue',
-    /<d>|<\/d>|\[japanese\]|\b(?:says?|said|whisper(?:s|ed)?|voice|moan|breath|speech|dialogue)\b|と[呟囁言]|セリフ|台詞/i,
-  ],
-  ['style', /room tone|soundscape|ambient|sound design/i],
-  [
-    'quality',
-    /\b(?:8k|4k|uhd|hd)\b|photorealistic|photo-realistic|masterpiece|best quality|high quality|high resolution|ultra[ -]detailed|sharp focus|professional|no watermark|without watermark|高画質|高精細|最高品質/i,
-  ],
-  [
-    'negative',
-    /negative prompt|bad anatomy|worst quality|low quality|lowres|low-res|blurry|deformed|disfigured|extra fingers|extra limbs|jpeg artifacts|do not|\bavoid\b|\bwithout\b|no text|no logo|ネガティブ|避け|除外/i,
-  ],
-  [
-    'outfit',
-    /\b(?:wearing|dressed|outfit|clothes|clothing|shirt|t-shirt|coat|jacket|skirt|dress|pants|jeans|trousers|shorts|sweater|hoodie|uniform|suit|tie|necktie|hat|cap|glasses|sunglasses|scarf|gloves|boots|shoes|sneakers|heels|lingerie|swimsuit|bikini|armor|costume|jewelry|necklace|earrings)\b|buttoned|opaque|服|衣装|着て|着た|コート|シャツ|スカート|ドレス|制服|帽子|眼鏡|靴/i,
-  ],
-  [
-    'body',
-    /\b(?:body|skin|breast|breasts|chest|waist|thighs|legs|curves|slim|slender|muscular|athletic|pregnant|tattoo)\b|pale skin|matte skin|肌|身体|体|胸|腰|脚|太もも/i,
-  ],
-  [
-    'hair',
-    /\b(?:hair|hairstyle|bob|bangs|ponytail|braid|braids|bun|curls|curly|wavy|blonde|brunette|redhead)\b|long hair|short hair|silver hair|white hair|black hair|髪|前髪|ポニーテール|三つ編み|お団子|金髪|銀髪|黒髪/i,
-  ],
-  [
-    'expression',
-    /\b(?:expression|smile|smiling|grin|laugh|laughing|cry|crying|tears|sad|angry|surprised|serious|frown|pout|blush|smirk)\b|表情|微笑|笑|泣|怒|驚|真剣|照れ/i,
-  ],
-  [
-    'face',
-    /\b(?:face|facial|eyes|eye|lips|mouth|nose|cheeks|eyebrows|eyelashes|freckles|dimples|jawline|gaze)\b|exact face|顔|瞳|目|唇|鼻|頬|眉毛|そばかす/i,
-  ],
-  [
-    'identity',
-    /\b(?:1girl|1boy|2girls|2boys|woman|women|man|men|girl|boy|character|person|people|portrait|figure|subject|adult|teen|child)\b|人物|女性|男性|少女|少年|被写体|キャラ|大人/i,
-  ],
-  [
-    'pose',
-    /\b(?:pose|posing|standing|sitting|kneeling|lying|leaning|crouching)\b|crossed arms|hands on hips|looking back|looking away|contrapposto|ポーズ|立ち|座り|膝|横たわ|振り返|腕組み|手を腰/i,
-  ],
-  [
-    'action',
-    /\b(?:walking|walk|running|run|jumping|jump|dancing|dance|turning|turns|opens|opening|holds|holding|reaches|reaching|pouring|reading|writing|fighting|driving|flying|swimming|eating|drinking|throws)\b|picks up|動作|歩|走|跳|踊|振|開け|持|読|書|戦/i,
-  ],
-  [
-    'camera',
-    /\b(?:camera|shot|lens|angle|pov|pan|tilt|zoom|focus)\b|close-up|closeup|wide shot|medium shot|full shot|framing|composition|point of view|handheld|fisheye|locked-off|locked off|dolly|bokeh|35mm|50mm|85mm|24fps|aperture|depth of field|over the shoulder|肩越し|構図|カメラ|アングル|俯瞰|煽り|望遠|広角/i,
-  ],
-  [
-    'lighting',
-    /\b(?:lighting|light|lit|neon|lamp|lantern|glow|shadow|shadows|flash|daylight|sunlight|moonlight|candle|candlelight|fluorescent)\b|rim light|backlight|backlit|golden hour|blue hour|studio light|softbox|ハイキー|ローキー|光|照明|ライティング|逆光|影|ネオン|夕日|朝日/i,
-  ],
-  [
-    'place',
-    /\b(?:place|room|street|city|town|village|forest|woods|beach|ocean|sea|mountain|desert|station|platform|interior|exterior|background|setting|landscape|alley|rooftop|cafe|office|school|hospital|house|home|garden)\b|路地|部屋|街|森|海|山|砂漠|駅|背景|屋内|屋外|屋上|教室|病院/i,
-  ],
-  [
-    'props',
-    /\b(?:props|prop|table|chair|desk|cup|mug|book|umbrella|sword|knife|gun|phone|car|bicycle|window|door|mirror|vase|flowers|bottle|glass|bag|clock|rope|chain)\b|小物|机|椅子|テーブル|コップ|本|傘|提灯|剣|銃|電話|車|窓|ドア|鏡|花/i,
-  ],
-  [
-    'style',
-    /\b(?:style|anime|manga|illustration|painting|watercolor|sketch|comic|cinematic|monochrome|sepia|vhs|analog|candid|amateur|documentary|photograph|realistic|surreal)\b|line art|cel-shaded|cel shaded|3d render|film grain|画風|水彩|油絵|イラスト|アニメ|漫画|質感|フィルム|モノクロ|写実/i,
-  ],
+const CATEGORY_PRIORITY: readonly CandidateCategory[] = [
+  'camera',
+  'lighting',
+  'outfit',
+  'hair',
+  'body',
+  'face',
+  'pose',
+  'action',
+  'expression',
+  'place',
+  'props',
+  'style',
+  'quality',
+  'identity',
+  'negative',
+  'dialogue',
 ]
 
 /** 本文からカテゴリを推定する。判定できなければ STYLE。 */
@@ -363,8 +346,8 @@ export function inferRole(text: string): CandidateCategory {
   const normalized = normalizeForSearch(text)
   const compact = normalized.replace(/\s+/g, '')
   const japanese = /[\u3040-\u30ff\u3400-\u9fff]/.test(text)
-  // `……` や `...` だけの行、`……` を挟む話し言葉はセリフ。
-  if (/^[.…。]{2,}$/.test(compact) || text.includes('…')) return 'dialogue'
+  // `……` や `...` だけの行、日本語の `……` を挟む話し言葉はセリフ。
+  if (/^[.…。]{2,}$/.test(compact) || (japanese && text.includes('…'))) return 'dialogue'
   if (
     japanese &&
     /(?:[?？]|よ。|ね。|の。|わ。|かな。|だよ|でよ|ください|ます。|ました。|ません。|だめ|やだ|よ|ね)$/.test(
@@ -373,8 +356,16 @@ export function inferRole(text: string): CandidateCategory {
   ) {
     return 'dialogue'
   }
-  for (const [category, pattern] of ROLE_KEYWORDS) {
-    if (pattern.test(normalized)) return category
+
+  // 音のカテゴリは廃止。環境音の決まり文句だけ style として先に見る。
+  if (/room tone|soundscape|ambient|sound design/i.test(normalized)) return 'style'
+
+  for (const category of CATEGORY_PRIORITY) {
+    // 否定文は action / place ではなく quality に倒す。
+    if (category === 'action' && /\b(?:no|never|without)\b/i.test(normalized)) {
+      return 'quality'
+    }
+    if (CATEGORY_PATTERNS[category].test(normalized)) return category
   }
   return 'style'
 }
@@ -414,6 +405,45 @@ let idSequence = 0
 export function createCandidateId(now = Date.now()): string {
   idSequence += 1
   return `cand-${now.toString(36)}-${idSequence.toString(36)}`
+}
+
+/**
+ * 候補にしない断片か（Rust `importer::is_noise_text` と同じ考え方）。
+ * 括弧だけのメタ情報、5 語未満で動詞句の途中から始まる断片を弾く。
+ */
+export function isNoiseCandidate(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return true
+  const lower = trimmed.toLowerCase()
+  const wrapped =
+    (trimmed.startsWith('(') && trimmed.endsWith(')')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  if (wrapped && /\d/.test(lower)) return true
+
+  const words = lower.split(/\s+/).filter(Boolean)
+  if (words.length < 5) {
+    const first = words[0] ?? ''
+    if (
+      [
+        'and',
+        'define',
+        'defines',
+        'give',
+        'gives',
+        'keep',
+        'keeps',
+        'show',
+        'shows',
+        'make',
+        'makes',
+        'take',
+        'takes',
+      ].includes(first)
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 /** 本文を整える。改行は残すが、前後の空白と 3 連以上の改行は詰める。 */

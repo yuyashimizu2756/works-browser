@@ -100,6 +100,11 @@ describe('#133 候補の分類・フィルタ', () => {
     expect(inferRole('35mm close-up shot')).toBe('camera')
     expect(inferRole('1girl, silver hair')).toBe('hair')
     expect(inferRole('水彩のようなタッチ')).toBe('style')
+    // #205 の見直し: camera / lighting が body / style に負けない。
+    expect(inferRole('Handheld camera at chest height beside them')).toBe('camera')
+    expect(inferRole('Handheld medium close-up from her right side')).toBe('camera')
+    expect(inferRole('bright midday sun')).toBe('lighting')
+    expect(inferRole('Everything is dry: no running water, no steam')).toBe('quality')
   })
 
   it('役割・種類・言語・お気に入り・未使用を組み合わせて絞る', () => {

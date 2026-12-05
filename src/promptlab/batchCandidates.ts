@@ -13,6 +13,7 @@
 import type { PromptChunk } from '../api'
 import {
   cleanCandidateText,
+  isNoiseCandidate,
   normalizeForSearch,
   type NewCandidateInput,
 } from './candidateModel'
@@ -95,7 +96,7 @@ export function collectUnusedChunks(
     for (const chunk of source.chunks) {
       const text = cleanCandidateText(chunk.text)
       const key = normalizeForSearch(text)
-      if (!key || seen.has(key)) continue
+      if (!key || isNoiseCandidate(text) || seen.has(key)) continue
       if (adoptedTexts.has(key) || existingTexts.has(key)) continue
 
       seen.add(key)

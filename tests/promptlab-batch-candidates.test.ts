@@ -112,6 +112,24 @@ describe('#121 未使用チャンクの収集', () => {
     expect(collected.map((input) => input.text)).toEqual(['paper lantern glow'])
   })
 
+  it('メタ情報や不完全な断片は候補にしない', () => {
+    const chunked: ChunkedClip[] = [
+      {
+        clipId: 'b',
+        chunks: [
+          chunk('(still 149858861 left)'),
+          chunk('defines her face'),
+          chunk('and define her face'),
+          chunk('cinematic lighting'),
+        ],
+      },
+    ]
+
+    expect(
+      collectUnusedChunks(chunked, { adoptedTexts: new Set() }).map((input) => input.text),
+    ).toEqual(['cinematic lighting'])
+  })
+
   it('複数のクリップに同じ本文があっても 1 件にまとめる', () => {
     const chunked: ChunkedClip[] = [
       { clipId: 'b', chunks: [chunk('soft rim light'), chunk('neon sign')] },
