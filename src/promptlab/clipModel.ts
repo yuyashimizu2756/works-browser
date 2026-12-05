@@ -23,6 +23,8 @@ export type PromptLabClip = PromptMediaItem & {
   clips?: readonly string[]
   /** `index.json` の `ref`（参照画像）。 */
   reference?: string | null
+  /** #168: 生成に使った参照画像の一覧（`index.json` の `refs`）。 */
+  refs?: readonly string[]
   /** `index.json` の `face_sim`。 */
   faceSim?: number | null
   /** #170: クリップ / プロンプトの最終更新（UNIX エポックからのミリ秒）。 */
@@ -74,6 +76,7 @@ export function promptLabClipFromItem(item: PromptItem): PromptLabClip {
     clipPath: item.clip_path,
     clips: item.clips,
     reference: item.reference,
+    refs: item.refs ?? (item.reference ? [item.reference] : []),
     faceSim: item.face_sim,
     modifiedMs: item.modified_ms,
     durationMs: item.duration_ms,

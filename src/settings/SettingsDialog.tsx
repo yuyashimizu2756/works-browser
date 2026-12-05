@@ -106,6 +106,7 @@ const FALLBACK_SETTINGS: AppSettings = {
     comfy_template_dir: '',
     comfy_ref_image: '',
     comfy_ref_image2: '',
+    comfy_input_dir: '',
     comfy_demo: true,
     last_favorite_folder: null,
     prompt_roots: [],
@@ -212,6 +213,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
   const [comfyRefImage, setComfyRefImage] = useState('')
   const [comfyRefImage2, setComfyRefImage2] = useState('')
+  // #168: ComfyUI の input フォルダ（参照スロットの差し替え先）。
+  const [comfyInputDir, setComfyInputDir] = useState('')
   const [comfyDemo, setComfyDemo] = useState(true)
   // #60: 生成情報の索引と付与率
   const [metaReport, setMetaReport] = useState<MetaReport | null>(null)
@@ -253,6 +256,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setComfyTemplateDir(next.config.comfy_template_dir)
     setComfyRefImage(next.config.comfy_ref_image)
     setComfyRefImage2(next.config.comfy_ref_image2)
+    setComfyInputDir(next.config.comfy_input_dir ?? '')
     setComfyDemo(next.config.comfy_demo)
     // 保存済みの音量設定を次回の再生に効かせる
     persistRememberVolume(next.config.remember_volume)
@@ -340,6 +344,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       comfyTemplateDir.trim() !== config.comfy_template_dir ||
       comfyRefImage.trim() !== config.comfy_ref_image ||
       comfyRefImage2.trim() !== config.comfy_ref_image2 ||
+      comfyInputDir.trim() !== (config.comfy_input_dir ?? '') ||
       comfyDemo !== config.comfy_demo
     )
   }, [
@@ -350,6 +355,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     outputLayout,
     comfyRefImage,
     comfyRefImage2,
+    comfyInputDir,
     comfyTemplateDir,
     comfyUrl,
     comfyWorkflowsDir,
@@ -390,6 +396,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         comfy_template_dir: comfyTemplateDir.trim(),
         comfy_ref_image: comfyRefImage.trim(),
         comfy_ref_image2: comfyRefImage2.trim(),
+        comfy_input_dir: comfyInputDir.trim(),
         comfy_demo: comfyDemo,
       }
       const next = await api.updateSettings(patch)
@@ -425,6 +432,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     outputLayout,
     comfyRefImage,
     comfyRefImage2,
+    comfyInputDir,
     comfyTemplateDir,
     comfyUrl,
     comfyWorkflowsDir,
@@ -1571,6 +1579,17 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   />
                 </label>
               </div>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">input フォルダ</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyInputDir}
+                  placeholder="例: ComfyUI\input（空なら workflows から推定）"
+                  aria-label="ComfyUI の input フォルダ"
+                  spellCheck={false}
+                  onChange={(event) => setComfyInputDir(event.target.value)}
+                />
+              </label>
               <label className="flex items-start gap-2 text-xs">
                 <Checkbox
                   checked={comfyDemo}
@@ -1592,7 +1611,9 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 テンプレートは H3（ref2v）の API 形式 JSON です。プロンプト・サイズ・フレーム数・
                 steps・seed を差し替え、出力は「出力フォルダ/&lt;job id&gt;/」へ保存します。参照画像は
                 ComfyUI の <code className="rounded bg-muted px-1">input</code> 内の名前を指定します
-                （空ならテンプレートの値のまま）。
+                （空ならテンプレートの値のまま）。工房の生成パネルでは、この input
+                フォルダの画像から参照スロットを差し替えられます。3 枚目以降はテンプレート側の
+                固定です。
               </p>
               {/* #167: 生成プリセットの一覧と、論理削除したものの復元。 */}
               <div

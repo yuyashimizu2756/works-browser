@@ -334,6 +334,48 @@ export type TemplateSampleData = {
   data_url: string
 }
 
+/** #168: テンプレートの参照スロット 1 件（`LoadImage` ノード 1 つ） */
+export type RefSlotInfo = {
+  node_id: string
+  /** テンプレートが持っている画像名（未設定は null）。 */
+  image: string | null
+  /** アプリから差し替えられるか（先頭 2 枚だけ true）。 */
+  editable: boolean
+}
+
+/** #168: `comfy_template_refs` の戻り値。 */
+export type TemplateRefInfo = {
+  template: string
+  template_name: string
+  /** `LoadImage` の順（ノード id 昇順）。 */
+  slots: RefSlotInfo[]
+  /** 未設定・読めない・LoadImage が無いなどの注意。 */
+  warning: string | null
+}
+
+/** #168: `comfy_ref_list` の 1 件（ComfyUI/input 直下の画像）。 */
+export type RefImage = {
+  /** input フォルダのファイル名。 */
+  name: string
+  bytes: number
+  modified_ms: number | null
+}
+
+/** #168: `comfy_ref_list` の戻り値。 */
+export type RefImageList = {
+  dir: string
+  /** 新しい順。 */
+  images: RefImage[]
+  warnings: string[]
+}
+
+/** #168: `comfy_ref_thumb` の戻り値。 */
+export type RefImageData = {
+  mime: string
+  /** `<img src>` にそのまま渡せる data URL。 */
+  data_url: string
+}
+
 /** `meta://progress` イベント（#60）。 */
 export type MetaProgress = {
   done: number
@@ -712,6 +754,8 @@ export type AppConfig = {
   comfy_ref_image: string
   /** #123: H3 の 2 枚目の参照画像。空なら 1 枚参照。 */
   comfy_ref_image2: string
+  /** #168: ComfyUI の input フォルダ。空なら workflows から推定。 */
+  comfy_input_dir?: string
   /** #123: DEMO 生成（進捗だけ動く）を使うか。 */
   comfy_demo: boolean
   /** #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。null は未分類。 */
@@ -771,6 +815,8 @@ export type PromptItem = {
   clips: string[]
   /** `index.json` の `ref`。 */
   reference: string | null
+  /** #168: 生成に使った参照画像（`index.json` の `refs`。古い形式は `ref` から補う）。 */
+  refs?: string[]
   /** `index.json` の `face_sim`。 */
   face_sim: number | null
   /** #170: クリップ / プロンプトの最終更新（UNIX エポックからのミリ秒）。 */
@@ -878,6 +924,8 @@ export type SettingsPatch = {
   comfy_template_dir?: string
   comfy_ref_image?: string
   comfy_ref_image2?: string
+  /** #168: ComfyUI の input フォルダ（空 = workflows から推定）。 */
+  comfy_input_dir?: string
   comfy_demo?: boolean
   /** #46: 中間ファイル（`segments/`）も一覧に出すか。 */
   show_intermediate_files?: boolean
@@ -1236,6 +1284,12 @@ export const api = {
   /** #139: サンプル 1 枚を data URL で受け取る（非表示の間は呼ばない）。 */
   comfyTemplateSample: (name: string, group: TemplateEntry['group'], sample: string) =>
     invoke<TemplateSampleData>('comfy_template_sample', { name, group, sample }),
+  /** #168: 選択中テンプレートの参照スロット（`LoadImage` の枚数と現在値）。 */
+  comfyTemplateRefs: () => invoke<TemplateRefInfo>('comfy_template_refs'),
+  /** #168: ComfyUI/input の画像一覧（メタデータだけ。画像は読まない）。 */
+  comfyRefList: () => invoke<RefImageList>('comfy_ref_list'),
+  /** #168: 参照画像 1 枚を data URL で受け取る（非表示の間は呼ばない）。 */
+  comfyRefThumb: (name: string) => invoke<RefImageData>('comfy_ref_thumb', { name }),
   /** #15: 作品 id から削除対象のファイル id を引く（UI はパスを渡さない）。 */
   workFileIds: (workIds: number[]) => invoke<number[]>('work_file_ids', { workIds }),
   /** #15: 選択したファイルを削除する。既定はゴミ箱、`permanent` で恒久削除。 */
