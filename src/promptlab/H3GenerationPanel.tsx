@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { cn } from 'cn'
 import {
   AlertTriangle,
   ChevronDown,
@@ -106,6 +108,7 @@ export function H3GenerationPanel({
   thumbnails,
   takeLabel,
   takeRefs = [],
+  barHost = null,
 }: {
   composition: PromptComposition
   onResults: (results: H3Result[]) => void
@@ -127,6 +130,12 @@ export function H3GenerationPanel({
   takeLabel?: string
   /** #168: 選択中テイクが使った参照（`index.json` の記録）。 */
   takeRefs?: readonly string[]
+  /**
+   * #189: 下部の全幅バーを描く先。指定すると、状態と生成 / 中止ボタンを
+   * ここ（中央 + 右ペインの下）へ `createPortal` する。未指定ならパネル内に
+   * そのまま置く（#180 の単体利用）。
+   */
+  barHost?: HTMLElement | null
 }) {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [width, setWidth] = useState(String(H3_DEFAULT_WIDTH))
@@ -580,12 +589,147 @@ export function H3GenerationPanel({
       status.phase === 'running' ||
       status.phase === 'saving')
 
-  return (
-    <section
-      data-h3-generation
-      aria-label="H3 生成"
-      className="max-h-[38%] flex-none overflow-y-auto border-t border-[var(--line)] px-3 pt-3 pb-0"
+  // #189: #179 のステータスと #180 の生成 / 中止ボタンを 1 本のバーへ統合する。
+  // `barHost` があれば中央 + 右ペインの下（全幅）へ、無ければパネル内へ置く。
+  const generationBar = (
+    <div
+      data-h3-actions
+      className={cn(
+        'sticky bottom-0 z-10 border-t border-[var(--line)] bg-background',
+        barHost ? 'px-4 py-2' : 'mt-2 px-0 py-2',
+      )}
     >
+      <div className="flex flex-wrap items-start gap-3">
+        <section
+          aria-label="生成の状態"
+          data-h3-status
+          data-phase={status.phase}
+          className="flex min-w-0 flex-1 flex-col gap-1.5"
+        >
+          <div className="flex items-center gap-2">
+            <Badge
+              variant={
+                status.phase === 'error'
+                  ? 'destructive'
+                  : status.phase === 'running' || status.phase === 'done'
+                    ? 'default'
+                    : 'secondary'
+              }
+            >
+              {status.label}
+            </Badge>
+            <span
+              aria-live="polite"
+              data-h3-status-detail
+              className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]"
+            >
+              {status.detail}
+            </span>
+            {status.progress !== null && (
+              <span className="text-xs tabular-nums text-[var(--text-tertiary)]">
+                {status.progress}%
+              </span>
+            )}
+          </div>
+          {indeterminate ? (
+            <Progress
+              value={undefined}
+              aria-label="生成の進捗（ステップ不明）"
+              className="[&_[data-slot=progress-indicator]]:animate-[scan-bar_1.2s_linear_infinite] [&_[data-slot=progress-indicator]]:bg-[linear-gradient(90deg,transparent,var(--primary),var(--accent-2),transparent)]"
+            />
+          ) : (
+            <Progress value={status.progress ?? 0} aria-label="生成の進捗" />
+          )}
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-tertiary)] tabular-nums">
+            <span>経過 {formatElapsed(status.elapsedSecs)}</span>
+            <span data-h3-eta>
+              残り{' '}
+              {status.etaSecs === null
+                ? '—'
+                : `${formatElapsed(status.etaSecs)}${status.etaEstimated ? '（目安）' : ''}`}
+            </span>
+            {status.queueAhead !== null && (
+              <span data-h3-queue-ahead>
+                キュー {status.queueAhead > 0 ? `前 ${status.queueAhead} 件` : '先頭'}
+              </span>
+            )}
+            {status.step !== null && status.stepTotal !== null && (
+              <span data-h3-step>
+                ステップ {status.step}/{status.stepTotal}
+              </span>
+            )}
+            {job && (
+              <span>
+                {job.width}×{job.height} / {job.frames}f / {job.steps} steps
+              </span>
+            )}
+            {job?.prompt_id && (
+              <span className="truncate">id {job.prompt_id.slice(0, 8)}</span>
+            )}
+          </div>
+          {job?.state === 'done' && job.demo && (
+            <p className="m-0 text-[11px] text-[var(--text-tertiary)]">
+              DEMO のため結果ファイルはありません（進捗の確認用）。
+            </p>
+          )}
+          {problem && (
+            <div
+              role="alert"
+              data-h3-error
+              className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-[11px] leading-relaxed text-destructive"
+            >
+              <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+              <p className="m-0 break-words whitespace-pre-wrap">{problem}</p>
+            </div>
+          )}
+        </section>
+        <div className="flex w-full flex-none flex-col gap-1 sm:w-40">
+          <Button
+            size="lg"
+            variant={busy ? 'destructive' : 'default'}
+            className="h-10 w-full text-sm font-semibold"
+            onClick={() => {
+              if (busy) void cancel()
+              else requestStart()
+            }}
+            disabled={busy ? !isH3Busy(job) || offline : offline || !positive.trim()}
+            aria-keyshortcuts="Control+Enter"
+            title={busy ? '生成を中止' : '生成（Ctrl+Enter）'}
+            data-h3-generate
+          >
+            {busy ? (
+              <>
+                <Loader2 className="animate-spin" aria-hidden="true" />
+                中止
+              </>
+            ) : (
+              <>
+                <Play aria-hidden="true" />
+                生成
+              </>
+            )}
+          </Button>
+          <p className="m-0 text-center text-[10px] text-[var(--text-tertiary)]">
+            {offline
+              ? 'デスクトップ版で生成できます'
+              : busy
+                ? '生成中 — 中止するとここで止まります'
+                : `${
+                    demo ? 'DEMO（ComfyUI を使いません）' : 'REAL（設定の ComfyUI へ）'
+                  } · Ctrl+Enter でも生成`}
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+
+  return (
+    <>
+      <section
+        data-h3-generation
+        aria-label="H3 生成"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-[var(--line)] px-3 pt-3 pb-0"
+      >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">H3 生成</h3>
         <span className="text-[11px] text-[var(--text-tertiary)]">
@@ -746,174 +890,50 @@ export function H3GenerationPanel({
         </p>
       )}
 
-      {/* #179: 常設ステータス行。生成していないときも「待機」を出す。 */}
-      <section
-        aria-label="生成の状態"
-        data-h3-status
-        data-phase={status.phase}
-        className="mt-2 flex flex-col gap-1.5 rounded-md border border-[var(--line)] bg-black/20 p-2"
-      >
-        <div className="flex items-center gap-2">
-          <Badge
-            variant={
-              status.phase === 'error'
-                ? 'destructive'
-                : status.phase === 'running' || status.phase === 'done'
-                  ? 'default'
-                  : 'secondary'
-            }
-          >
-            {status.label}
-          </Badge>
-          <span
-            aria-live="polite"
-            data-h3-status-detail
-            className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]"
-          >
-            {status.detail}
-          </span>
-          {status.progress !== null && (
-            <span className="text-xs tabular-nums text-[var(--text-tertiary)]">
-              {status.progress}%
-            </span>
-          )}
-        </div>
-        {indeterminate ? (
-          <Progress
-            value={undefined}
-            aria-label="生成の進捗（ステップ不明）"
-            className="[&_[data-slot=progress-indicator]]:animate-[scan-bar_1.2s_linear_infinite] [&_[data-slot=progress-indicator]]:bg-[linear-gradient(90deg,transparent,var(--primary),var(--accent-2),transparent)]"
-          />
-        ) : (
-          <Progress value={status.progress ?? 0} aria-label="生成の進捗" />
-        )}
-        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-tertiary)] tabular-nums">
-          <span>経過 {formatElapsed(status.elapsedSecs)}</span>
-          <span data-h3-eta>
-            残り{' '}
-            {status.etaSecs === null
-              ? '—'
-              : `${formatElapsed(status.etaSecs)}${status.etaEstimated ? '（目安）' : ''}`}
-          </span>
-          {status.queueAhead !== null && (
-            <span data-h3-queue-ahead>
-              キュー {status.queueAhead > 0 ? `前 ${status.queueAhead} 件` : '先頭'}
-            </span>
-          )}
-          {status.step !== null && status.stepTotal !== null && (
-            <span data-h3-step>
-              ステップ {status.step}/{status.stepTotal}
-            </span>
-          )}
-          {job && (
-            <span>
-              {job.width}×{job.height} / {job.frames}f / {job.steps} steps
-            </span>
-          )}
-          {job?.prompt_id && (
-            <span className="truncate">id {job.prompt_id.slice(0, 8)}</span>
-          )}
-        </div>
-        {job?.state === 'done' && job.demo && (
-          <p className="m-0 text-[11px] text-[var(--text-tertiary)]">
-            DEMO のため結果ファイルはありません（進捗の確認用）。
-          </p>
-        )}
-        {problem && (
-          <div
-            role="alert"
-            data-h3-error
-            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-[11px] leading-relaxed text-destructive"
-          >
-            <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
-            <p className="m-0 break-words whitespace-pre-wrap">{problem}</p>
-          </div>
-        )}
-        {/* #179: #169 の履歴から直近 5 件を小さく並べる。 */}
-        <div
-          data-h3-recent
-          className="mt-0.5 flex flex-col gap-1 border-t border-[var(--line)] pt-1.5"
-        >
-          <span className="text-[10px] text-[var(--text-tertiary)]">直近のジョブ</span>
-          {recent.length === 0 ? (
-            <span className="text-[10px] text-[var(--text-tertiary)]">
-              まだ履歴はありません（完了・失敗・中止で 1 行残ります）
-            </span>
-          ) : (
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-              {recent.map((entry) => (
-                <li
-                  key={entry.id}
-                  data-recent-status={entry.status}
-                  className="flex min-w-0 items-center gap-1.5 text-[10px]"
-                >
-                  <Badge
-                    variant={entry.status === 'error' ? 'destructive' : 'outline'}
-                    className="h-4 px-1 text-[10px]"
-                  >
-                    {recentStatusLabel(entry.status)}
-                  </Badge>
-                  <span className="tabular-nums text-[var(--text-tertiary)]">
-                    {takeTimestamp(entry.started_at)}
-                  </span>
-                  <span className="tabular-nums text-[var(--text-tertiary)]">
-                    {formatDurationMs(entry.duration_ms)}
-                  </span>
-                  <span
-                    className="min-w-0 flex-1 truncate text-[var(--text-secondary)]"
-                    title={entry.error ?? entry.prompt}
-                  >
-                    {entry.status === 'error' && entry.error ? entry.error : entry.prompt}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </section>
-
-      {/* #180: 生成ボタンはペイン下部に固定。中身をスクロールしても同じ位置に残す。 */}
+      {/* #179: #169 の履歴から直近 5 件を小さく並べる。 */}
       <div
-        data-h3-actions
-        className="sticky bottom-0 z-10 -mx-3 mt-2 border-t border-[var(--line)] bg-background px-3 py-2"
+        data-h3-recent
+        className="mt-2 flex flex-col gap-1 rounded-md border border-[var(--line)] bg-black/20 p-2"
       >
-        <Button
-          size="lg"
-          variant={busy ? 'destructive' : 'default'}
-          className="h-10 w-full text-sm font-semibold"
-          onClick={() => {
-            if (busy) void cancel()
-            else requestStart()
-          }}
-          disabled={busy ? !isH3Busy(job) || offline : offline || !positive.trim()}
-          aria-keyshortcuts="Control+Enter"
-          title={busy ? '生成を中止' : '生成（Ctrl+Enter）'}
-          data-h3-generate
-        >
-          {busy ? (
-            <>
-              <Loader2 className="animate-spin" aria-hidden="true" />
-              中止
-            </>
-          ) : (
-            <>
-              <Play aria-hidden="true" />
-              生成
-            </>
-          )}
-        </Button>
-        <p className="mt-1 mb-0 text-center text-[10px] text-[var(--text-tertiary)]">
-          {offline
-            ? 'デスクトップ版で生成できます'
-            : busy
-              ? '生成中 — 中止するとここで止まります'
-              : `${
-                  demo ? 'DEMO（ComfyUI を使いません）' : 'REAL（設定の ComfyUI へ）'
-                } · Ctrl+Enter でも生成`}
-        </p>
+        <span className="text-[10px] text-[var(--text-tertiary)]">直近のジョブ</span>
+        {recent.length === 0 ? (
+          <span className="text-[10px] text-[var(--text-tertiary)]">
+            まだ履歴はありません（完了・失敗・中止で 1 行残ります）
+          </span>
+        ) : (
+          <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+            {recent.map((entry) => (
+              <li
+                key={entry.id}
+                data-recent-status={entry.status}
+                className="flex min-w-0 items-center gap-1.5 text-[10px]"
+              >
+                <Badge
+                  variant={entry.status === 'error' ? 'destructive' : 'outline'}
+                  className="h-4 px-1 text-[10px]"
+                >
+                  {recentStatusLabel(entry.status)}
+                </Badge>
+                <span className="tabular-nums text-[var(--text-tertiary)]">
+                  {takeTimestamp(entry.started_at)}
+                </span>
+                <span className="tabular-nums text-[var(--text-tertiary)]">
+                  {formatDurationMs(entry.duration_ms)}
+                </span>
+                <span
+                  className="min-w-0 flex-1 truncate text-[var(--text-secondary)]"
+                  title={entry.error ?? entry.prompt}
+                >
+                  {entry.status === 'error' && entry.error ? entry.error : entry.prompt}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
-
-      {/* #164: error があるときだけ、生成前に確認する。 */}
+    </section>
+    {barHost ? createPortal(generationBar, barHost) : generationBar}
+    {/* #164: error があるときだけ、生成前に確認する。 */}
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent>
           <DialogHeader>
@@ -1022,7 +1042,7 @@ export function H3GenerationPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </section>
+    </>
   )
 }
 
