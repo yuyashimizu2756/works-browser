@@ -8,6 +8,14 @@ import type { AppConfig, H3Job, H3Result } from '../api'
 import { api } from '../api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { describeError } from '../lib/format'
@@ -23,6 +31,7 @@ import {
   randomSeed,
 } from '../lib/h3'
 import { formatPromptWeight, type PromptChip, type PromptComposition } from './composition'
+import { hasLintErrors, type LintFinding } from './lint'
 import { refreshPromptScan } from './promptScan'
 
 /** チップを H3 に渡す 1 本の文章にする。weight はプロトタイプと同じ括弧記法。 */
@@ -45,6 +54,7 @@ export function H3GenerationPanel({
   onResults,
   templateButton,
   templatePath,
+  lintFindings = [],
 }: {
   composition: PromptComposition
   onResults: (results: H3Result[]) => void
@@ -52,6 +62,8 @@ export function H3GenerationPanel({
   templateButton?: ReactNode
   /** #139: 選択中テンプレート（親のモーダルで更新される）。 */
   templatePath?: string
+  /** #164: 生成前の lint。error があるときだけ確認ダイアログを出す。 */
+  lintFindings?: readonly LintFinding[]
 }) {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [width, setWidth] = useState(String(H3_DEFAULT_WIDTH))
@@ -64,6 +76,8 @@ export function H3GenerationPanel({
   const [error, setError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [offline, setOffline] = useState(!isTauri())
+  // #164: lint の error があるときの「このまま生成しますか？」。
+  const [confirmOpen, setConfirmOpen] = useState(false)
 
   const positive = useMemo(() => composePromptText(composition.adopted, ' '), [composition])
   const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
@@ -162,6 +176,17 @@ export function H3GenerationPanel({
     }
   }, [])
 
+  /** #164: error があるときだけ確認ダイアログを挟む。warn はそのまま生成。 */
+  const requestStart = useCallback(() => {
+    if (hasLintErrors(lintFindings)) {
+      setConfirmOpen(true)
+      return
+    }
+    void start()
+  }, [lintFindings, start])
+
+  const lintErrors = lintFindings.filter((finding) => finding.level === 'error')
+
   const problem = error ?? job?.error ?? null
 
   return (
@@ -225,7 +250,7 @@ export function H3GenerationPanel({
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
-          onClick={() => void start()}
+          onClick={requestStart}
           disabled={busy || offline || !positive.trim()}
         >
           {starting ? <Loader2 className="animate-spin" /> : <Play />}
@@ -292,6 +317,37 @@ export function H3GenerationPanel({
           <p className="m-0 break-words whitespace-pre-wrap">{problem}</p>
         </div>
       )}
+
+      {/* #164: error があるときだけ、生成前に確認する。 */}
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>矛盾があります</DialogTitle>
+            <DialogDescription>
+              このまま生成すると意図しない結果になります。修正するか、確認して生成してください。
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs leading-relaxed text-destructive">
+            {lintErrors.map((finding, index) => (
+              <li key={`${index}-${finding.message}`}>・{finding.message}</li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
+              戻って直す
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setConfirmOpen(false)
+                void start()
+              }}
+            >
+              このまま生成
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   )
 }
