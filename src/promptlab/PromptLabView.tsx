@@ -59,6 +59,17 @@ import { TemplatePickerDialog } from './TemplatePickerDialog'
 import { templateLabelForPath } from './templates'
 import { useCandidateBoard } from './useCandidateBoard'
 import { TakeList } from './TakeList'
+import { TakeCompareView } from './TakeCompareView'
+import {
+  MAX_COMPARE_TAKES,
+  MIN_COMPARE_TAKES,
+  compareKeyForMedia,
+  compareKeyForResult,
+  compareTakeFromMedia,
+  compareTakeFromResult,
+  toggleCompareId,
+} from './takeCompare'
+import type { CompareTake } from './takeCompare'
 import { groupClipsByBatch, hasBatchHeader, nextTakeStatus } from './takes'
 import type { PromptBatchGroup } from './takes'
 import { usePromptBookmarks } from './usePromptBookmarks'
@@ -119,6 +130,13 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
   const types = event.dataTransfer.types
   if (!types) return false
   return Array.from(types).includes(type)
+}
+
+/** パスが同じファイルを指すか（区切り・大文字小文字を無視）。 */
+function samePath(left: string | null | undefined, right: string | null | undefined): boolean {
+  return Boolean(
+    left && right && normalizePathForCompare(left) === normalizePathForCompare(right),
+  )
 }
 
 /**
@@ -188,6 +206,10 @@ export function PromptLabView({
     batch: string
     moved: number
   } | null>(null)
+  // #165: 比較に選んだテイク（結果 / 一覧のキー）と、比較ビューの開閉。
+  const [compareKeys, setCompareKeys] = useState<string[]>([])
+  const [compareOpen, setCompareOpen] = useState(false)
+  const [adoptingKey, setAdoptingKey] = useState<string | null>(null)
 
   // #170: 絞り込み + 並べ替えの結果。1,000 件でも入力のたびに作り直さないよう、
   // クリップ配列か条件が変わったときだけ計算する。
@@ -258,6 +280,59 @@ export function PromptLabView({
     [candidates.board.candidates],
   )
   const [jobResults, setJobResults] = useState<H3Result[]>([])
+  // #165: 比較に選べるテイク。生成結果（`H3Result`）と一覧のクリップを、
+  // 同じファイルなら重複させず 1 本として扱う。
+  const compareCandidates = useMemo(() => {
+    const list: CompareTake[] = []
+    const seen = new Set<string>()
+    const add = (candidate: CompareTake) => {
+      const id = normalizePathForCompare(candidate.path ?? candidate.key)
+      if (seen.has(id)) return
+      seen.add(id)
+      list.push(candidate)
+    }
+    for (const take of takes) {
+      const clip =
+        clips.find(
+          (entry) => samePath(entry.path, take.path) || samePath(entry.clipPath, take.path),
+        ) ?? null
+      add(compareTakeFromMedia(take, clip))
+    }
+    for (const result of jobResults) {
+      const clip =
+        clips.find(
+          (entry) =>
+            samePath(entry.promptPath, result.prompt_path) ||
+            samePath(entry.clipPath, result.path) ||
+            samePath(entry.path, result.path),
+        ) ?? null
+      add(compareTakeFromResult(result, clip))
+    }
+    return list
+  }, [clips, jobResults, takes])
+
+  const selectedCompareTakes = useMemo(() => {
+    const byKey = new Map(compareCandidates.map((take) => [take.key, take]))
+    return compareKeys
+      .map((key) => byKey.get(key))
+      .filter((take): take is CompareTake => Boolean(take))
+  }, [compareCandidates, compareKeys])
+
+  // 一覧から消えたテイクの選択は落とす（4 本の枠を空費しない）。
+  useEffect(() => {
+    const valid = new Set(compareCandidates.map((take) => take.key))
+    setCompareKeys((current) => {
+      const next = current.filter((key) => valid.has(key))
+      return next.length === current.length ? current : next
+    })
+  }, [compareCandidates])
+
+  // 一覧が入れ替わって 2 本を切ったら比較ビューを閉じる（空の画面を残さない）。
+  useEffect(() => {
+    if (compareOpen && selectedCompareTakes.length < MIN_COMPARE_TAKES) {
+      setCompareOpen(false)
+    }
+  }, [compareOpen, selectedCompareTakes.length])
   // #139: 生成ペイン上部のテンプレート選択。選択はモーダルが
   // `comfy_template_path` へ即保存する（ここは表示名の更新だけ）。
   const [templatePath, setTemplatePath] = useState('')
@@ -393,6 +468,42 @@ export function PromptLabView({
   }
 
   /**
+   * #165: 比較の選択を切り替える。4 本を超えるときは追加せずに案内する。
+   */
+  const handleToggleCompare = useCallback(
+    (key: string) => {
+      const next = toggleCompareId(compareKeys, key)
+      if (next.blocked) {
+        setStatus(`比較できるのは${MAX_COMPARE_TAKES}本までです`)
+        return
+      }
+      setCompareKeys(next.ids)
+    },
+    [compareKeys],
+  )
+
+  /**
+   * #165: 比較ビューからの「採用」。#166 と同じく `index.json` の status を
+   * `adopted` にしてから一覧を走査し直す。
+   */
+  const handleCompareAdopt = useCallback(async (take: CompareTake) => {
+    if (!take.batchPath || !take.takeId) {
+      setStatus('このテイクはバッチ情報が無いため、採用を保存できません')
+      return
+    }
+    setAdoptingKey(take.key)
+    try {
+      await api.setTakeStatus(take.batchPath, take.takeId, 'adopted')
+      await refreshPromptScan()
+      setStatus(`「${take.label}」を採用にしました`)
+    } catch (error) {
+      setStatus(`採用を保存できませんでした: ${describeError(error)}`)
+    } finally {
+      setAdoptingKey(null)
+    }
+  }, [])
+
+  /**
    * #166: 却下したテイクのクリップを `clips/_old/` へまとめて移す。
    * 削除はしない。成功したら一覧を走査し直す（移動済みは消える）。
    */
@@ -494,12 +605,6 @@ export function PromptLabView({
    */
   const handleOpenTakePrompt = useCallback(
     async (take: H3Result) => {
-      const samePath = (left: string | null | undefined, right: string | null | undefined) =>
-        Boolean(
-          left &&
-            right &&
-            normalizePathForCompare(left) === normalizePathForCompare(right),
-        )
       const findClip = (list: readonly PromptLabClip[]) =>
         list.find(
           (clip) =>
@@ -995,26 +1100,69 @@ export function PromptLabView({
                   detail="生成したテイクがここに積まれます。"
                 />
               ) : (
-                <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
-                  {takes.length > 0 && (
-                    <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-                      {takes.map((take) => (
-                        <PromptMediaRow
-                          key={take.id}
-                          item={take}
-                          kind="テイク"
-                          thumbnails={thumbnails}
-                        />
-                      ))}
-                    </ul>
-                  )}
-                  {jobResults.length > 0 && (
-                    <TakeList
-                      results={jobResults}
-                      onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
-                    />
-                  )}
-                </div>
+                <>
+                  <div
+                    data-promptlab-compare-bar
+                    className="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--line)] px-2 py-1.5"
+                  >
+                    <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
+                      比較 {selectedCompareTakes.length} / {MAX_COMPARE_TAKES}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      aria-label="比較ビューを開く"
+                      title="選んだ 2〜4 本を同じ位置で見比べる"
+                      disabled={selectedCompareTakes.length < MIN_COMPARE_TAKES}
+                      onClick={() => setCompareOpen(true)}
+                    >
+                      比較ビュー
+                    </Button>
+                    {selectedCompareTakes.length > 0 && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        aria-label="比較の選択を解除"
+                        onClick={() => setCompareKeys([])}
+                      >
+                        選択解除
+                      </Button>
+                    )}
+                  </div>
+                  <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
+                    {takes.length > 0 && (
+                      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                        {takes.map((take) => (
+                          <PromptMediaRow
+                            key={take.id}
+                            item={take}
+                            kind="テイク"
+                            thumbnails={thumbnails}
+                            compareSelected={compareKeys.includes(compareKeyForMedia(take))}
+                            compareDisabled={
+                              compareKeys.length >= MAX_COMPARE_TAKES &&
+                              !compareKeys.includes(compareKeyForMedia(take))
+                            }
+                            onToggleCompare={() =>
+                              handleToggleCompare(compareKeyForMedia(take))
+                            }
+                          />
+                        ))}
+                      </ul>
+                    )}
+                    {jobResults.length > 0 && (
+                      <TakeList
+                        results={jobResults}
+                        onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
+                        compareSelected={compareKeys}
+                        onToggleCompare={(take) =>
+                          handleToggleCompare(compareKeyForResult(take))
+                        }
+                        compareLimitReached={compareKeys.length >= MAX_COMPARE_TAKES}
+                      />
+                    )}
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -1058,6 +1206,15 @@ export function PromptLabView({
           )}
         </section>
       </div>
+
+      {compareOpen && selectedCompareTakes.length >= MIN_COMPARE_TAKES && (
+        <TakeCompareView
+          takes={selectedCompareTakes}
+          adoptingKey={adoptingKey}
+          onAdopt={(take) => void handleCompareAdopt(take)}
+          onClose={() => setCompareOpen(false)}
+        />
+      )}
 
       <TemplatePickerDialog
         open={pickerOpen}

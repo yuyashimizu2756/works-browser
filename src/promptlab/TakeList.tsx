@@ -3,6 +3,7 @@ import type { H3Result } from '../api'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '../lib/format'
 import { takeSrc, takeTimestamp } from '../lib/h3'
+import { compareKeyForResult } from './takeCompare'
 
 /**
  * #123: 生成結果（テイク）の一覧。
@@ -16,10 +17,19 @@ import { takeSrc, takeTimestamp } from '../lib/h3'
 export function TakeList({
   results,
   onOpenPrompt,
+  compareSelected = [],
+  onToggleCompare,
+  compareLimitReached = false,
 }: {
   results: H3Result[]
   /** #155: このテイクのプロンプトを工房で開く（未指定ならボタンを出さない）。 */
   onOpenPrompt?: (take: H3Result) => void
+  /** #165: 比較に選ばれているキー。 */
+  compareSelected?: readonly string[]
+  /** #165: 比較への追加 / 解除。未指定ならボタンを出さない。 */
+  onToggleCompare?: (take: H3Result) => void
+  /** #165: 4 本選ばれている（追加だけ止める）。 */
+  compareLimitReached?: boolean
 }) {
   if (results.length === 0) {
     return (
@@ -37,7 +47,15 @@ export function TakeList({
       <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
         {results.map((take) => (
           <li key={take.id}>
-            <TakeCard take={take} onOpenPrompt={onOpenPrompt} />
+            <TakeCard
+              take={take}
+              onOpenPrompt={onOpenPrompt}
+              compareSelected={compareSelected.includes(compareKeyForResult(take))}
+              onToggleCompare={
+                onToggleCompare ? () => onToggleCompare(take) : undefined
+              }
+              compareLimitReached={compareLimitReached}
+            />
           </li>
         ))}
       </ul>
@@ -48,9 +66,15 @@ export function TakeList({
 function TakeCard({
   take,
   onOpenPrompt,
+  compareSelected = false,
+  onToggleCompare,
+  compareLimitReached = false,
 }: {
   take: H3Result
   onOpenPrompt?: (take: H3Result) => void
+  compareSelected?: boolean
+  onToggleCompare?: () => void
+  compareLimitReached?: boolean
 }) {
   const src = takeSrc(take.rel_path)
   return (
@@ -97,6 +121,25 @@ function TakeCard({
               バッチ {take.batch}
             </span>
           )}
+        </div>
+      )}
+      {onToggleCompare && (
+        <div className="flex items-center gap-2 border-t border-[var(--line)] px-2 py-1.5">
+          <Button
+            size="xs"
+            variant={compareSelected ? 'secondary' : 'outline'}
+            aria-pressed={compareSelected}
+            aria-label={
+              compareSelected
+                ? `「${take.label}」を比較から外す`
+                : `「${take.label}」を比較に追加`
+            }
+            title={compareSelected ? '比較から外す' : '比較に追加（2〜4 本）'}
+            disabled={compareLimitReached && !compareSelected}
+            onClick={onToggleCompare}
+          >
+            {compareSelected ? '比較から外す' : '比較に追加'}
+          </Button>
         </div>
       )}
       <p

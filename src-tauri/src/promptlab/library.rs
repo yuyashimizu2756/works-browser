@@ -42,6 +42,12 @@ struct IndexEntry {
     /// #166: テイクの採用 / 却下。未設定は `neutral`。
     #[serde(default)]
     status: Option<String>,
+    /// #165: 生成時の seed（比較タイルの表示用）。
+    #[serde(default)]
+    seed: Option<u64>,
+    /// #165: 生成時刻（ミリ秒）。
+    #[serde(default)]
+    created_at: Option<u64>,
 }
 
 /// 1 件分の走査結果。
@@ -81,6 +87,10 @@ pub struct PromptItem {
     pub height: Option<u32>,
     /// #166: 採用 / 却下（`index.json` の `status`）。未設定は `neutral`。
     pub status: TakeStatus,
+    /// #165: `index.json` の `seed`（比較タイルの表示用）。未設定は `None`。
+    pub seed: Option<u64>,
+    /// #165: `index.json` の `created_at`（ミリ秒）。未設定は `None`。
+    pub created_at: Option<u64>,
 }
 
 /// 件数のまとまり（ルート別・全体で共通）。
@@ -178,6 +188,8 @@ struct ItemBuilder {
     refs: Vec<String>,
     face_sim: Option<f64>,
     status: TakeStatus,
+    seed: Option<u64>,
+    created_at: Option<u64>,
 }
 
 /// 設定されたプロンプトルートをすべて走査する。
@@ -439,6 +451,8 @@ fn build_item(
         width: meta.width,
         height: meta.height,
         status: builder.status,
+        seed: builder.seed,
+        created_at: builder.created_at,
     })
 }
 
@@ -577,6 +591,12 @@ fn read_index(
         }
         if let Some(status) = entry.status.as_deref().and_then(TakeStatus::parse) {
             builder.status = status;
+        }
+        if let Some(seed) = entry.seed {
+            builder.seed = Some(seed);
+        }
+        if let Some(created_at) = entry.created_at {
+            builder.created_at = Some(created_at);
         }
     }
 }
@@ -719,7 +739,7 @@ mod tests {
         write(
             &batch.join("index.json"),
             r#"[
-              {"id":"p01","ref":"ref_a.jpg","face_sim":0.51},
+              {"id":"p01","ref":"ref_a.jpg","face_sim":0.51,"seed":1234,"created_at":1700000000000},
               {"id":"p02","refs":["ref_b.png","ref_c.png"],"face_sim":0.62},
               {"id":"p03","ref":"ref_c.jpg"}
             ]"#,
@@ -750,6 +770,8 @@ mod tests {
         assert_eq!(items["p01"].clips.len(), 2);
         assert_eq!(items["p01"].reference.as_deref(), Some("ref_a.jpg"));
         assert_eq!(items["p01"].refs, vec!["ref_a.jpg"]);
+        assert_eq!(items["p01"].seed, Some(1234));
+        assert_eq!(items["p01"].created_at, Some(1_700_000_000_000));
         // #168: `refs` 配列があれば順番どおりに読む（`reference` は先頭）。
         assert_eq!(items["p02"].refs, vec!["ref_b.png", "ref_c.png"]);
         assert_eq!(items["p02"].reference.as_deref(), Some("ref_b.png"));

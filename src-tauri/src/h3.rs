@@ -62,6 +62,8 @@ pub struct H3Result {
     pub batch: Option<String>,
     /// #155: 対応する `prompts/<id>.txt` の絶対パス（旧形式は `None`）。
     pub prompt_path: Option<String>,
+    /// #165: 生成時の seed（`index.json` から読む。分からない形式は `None`）。
+    pub seed: Option<u64>,
 }
 
 /// UI に返すジョブの状態。
@@ -1125,6 +1127,8 @@ fn download_flat(
             // フラット形式にはプロンプトファイルが無い（従来どおり）。
             batch: None,
             prompt_path: None,
+            // フラット形式は `index.json` を作らない。
+            seed: None,
         });
     }
 
@@ -1245,6 +1249,7 @@ fn download_batch(
             at,
             batch: Some(batch.clone()),
             prompt_path: Some(prompt_path.display().to_string()),
+            seed: Some(params.seed),
         });
     }
 
@@ -1283,6 +1288,31 @@ fn clip_id_from_name(name: &str) -> String {
     stem.to_string()
 }
 
+/// #165: バッチの `index.json` から id → seed を読む（壊れていれば空）。
+fn read_index_seeds(batch: &Path) -> std::collections::HashMap<String, u64> {
+    let mut seeds = std::collections::HashMap::new();
+    let Ok(bytes) = fs::read(batch.join("index.json")) else {
+        return seeds;
+    };
+    let Ok(entries) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
+        return seeds;
+    };
+    for entry in entries {
+        let Some(id) = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if let Some(seed) = entry.get("seed").and_then(Value::as_u64) {
+            seeds.insert(id.to_string(), seed);
+        }
+    }
+    seeds
+}
+
 /// 保存済みのテイクを新しい順に返す（再起動後も結果ペインに出せる）。
 ///
 /// #155: バッチ形式（`<batch>/clips/*.mp4` + `prompts/<id>.txt`）と、
@@ -1319,6 +1349,12 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
         };
         let clips_dir = dir_path.join("clips");
         let is_batch = clips_dir.is_dir();
+        // #165: 比較タイルに seed を出すため、バッチの `index.json` を読む。
+        let seeds = if is_batch {
+            read_index_seeds(&dir_path)
+        } else {
+            std::collections::HashMap::new()
+        };
         let files_dir = if is_batch { &clips_dir } else { &dir_path };
         let Ok(entries) = fs::read_dir(files_dir) else {
             continue;
@@ -1349,18 +1385,21 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
                 .map(|duration| duration.as_millis() as u64)
                 .unwrap_or(0);
             let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-            let (id, rel_path, prompt_path) = if is_batch {
+            let (id, rel_path, prompt_path, seed) = if is_batch {
                 let id = clip_id_from_name(&file_name);
                 let prompt = dir_path.join("prompts").join(format!("{id}.txt"));
+                let seed = seeds.get(&id).copied();
                 (
                     format!("{job_id}/{id}"),
                     format!("{job_id}/clips/{file_name}"),
                     prompt.is_file().then(|| prompt.display().to_string()),
+                    seed,
                 )
             } else {
                 (
                     format!("{job_id}-{index}"),
                     format!("{job_id}/{file_name}"),
+                    None,
                     None,
                 )
             };
@@ -1375,6 +1414,7 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
                 at,
                 batch: is_batch.then(|| job_id.clone()),
                 prompt_path,
+                seed,
             });
         }
     }
@@ -1419,6 +1459,7 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
                 at,
                 batch: None,
                 prompt_path: None,
+                seed: None,
             });
         }
     }

@@ -37,9 +37,12 @@ export function PromptMediaRow({
   fact,
   selected = false,
   status = 'neutral',
+  compareSelected = false,
+  compareDisabled = false,
   onSelect,
   onToggleAdopt,
   onToggleReject,
+  onToggleCompare,
 }: {
   item: PromptMediaItem
   thumbnails: PromptLabThumbnails
@@ -50,11 +53,17 @@ export function PromptMediaRow({
   selected?: boolean
   /** #166: 採用 / 却下の状態。 */
   status?: TakeStatus
+  /** #165: 比較に選ばれている。 */
+  compareSelected?: boolean
+  /** #165: 4 本選ばれている（追加だけ止める）。 */
+  compareDisabled?: boolean
   onSelect?: (item: PromptMediaItem) => void
   /** #166: 採用（★）の切り替え。未指定ならボタンを出さない。 */
   onToggleAdopt?: () => void
   /** #166: 却下の切り替え。未指定ならボタンを出さない。 */
   onToggleReject?: () => void
+  /** #165: 比較への追加 / 解除。未指定ならボタンを出さない。 */
+  onToggleCompare?: () => void
 }) {
   const revealed = thumbnails.isRevealed(item.id)
   const label = `「${item.name}」のサムネイルを${revealed ? '隠す' : '表示'}`
@@ -171,6 +180,31 @@ export function PromptMediaRow({
             </button>
           )}
         </div>
+      )}
+
+      {onToggleCompare && (
+        <button
+          type="button"
+          data-take-compare
+          aria-pressed={compareSelected}
+          aria-label={
+            compareSelected
+              ? `「${item.name}」を比較から外す`
+              : `「${item.name}」を比較に追加`
+          }
+          title={compareSelected ? '比較から外す' : '比較に追加（2〜4 本）'}
+          disabled={compareDisabled && !compareSelected}
+          onClick={onToggleCompare}
+          className={cn(
+            'flex h-6 flex-none items-center justify-center rounded-md border border-[var(--line)] px-1.5 text-[10px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-50',
+            grid && 'self-end',
+            compareSelected
+              ? 'bg-[var(--surface)] text-[var(--brand)]'
+              : 'text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+          )}
+        >
+          {compareSelected ? '比較中' : '比較'}
+        </button>
       )}
 
       {thumbnails.hidden && (
