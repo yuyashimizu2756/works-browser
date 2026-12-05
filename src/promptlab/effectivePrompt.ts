@@ -13,6 +13,7 @@
  *   生テキストで生成してもチップ（構成）は書き換えない。
  */
 import { formatPromptWeight, type PromptComposition } from './composition'
+import { effectivePromptText } from './blocks'
 
 /** チップ 1 列を 1 本の文字列にする（#120 の `composePromptText` と同じ規則）。 */
 export function composeChipsPrompt(
@@ -26,8 +27,9 @@ export function composeChipsPrompt(
     .join(separator)
 }
 
-/** 生成に渡すポジティブ本文（チップから組み立てる）。 */
+/** 生成に渡すポジティブ本文（有効なブロック、無ければチップから組み立てる）。 */
 export function effectivePositivePrompt(composition: PromptComposition): string {
+  if (composition.blocks) return effectivePromptText(composition.blocks)
   return composeChipsPrompt(composition.adopted, ' ')
 }
 
