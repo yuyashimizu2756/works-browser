@@ -1076,7 +1076,7 @@ export function PromptLabView({
   ) : showEditor ? (
     <div
       className={cn(
-        'min-h-0 overflow-hidden',
+        'flex min-h-0 flex-col overflow-hidden',
         splitLayout
           ? 'flex-1'
           : 'h-[44%] flex-none border-b border-[var(--line)]',
