@@ -956,6 +956,8 @@ export type ReclassifySummary = {
   updated: number
   unchanged: number
   categories: Record<string, number>
+  /** 目視確認用の代表例（カテゴリごとに先頭 5 件）。 */
+  samples: Record<string, string[]>
 }
 
 /** #116: `scan_prompt_roots` の戻り値。 */

@@ -91,6 +91,53 @@ pub fn normalize_text_key(text: &str) -> String {
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// 候補にしない断片か（#205）。
+///
+/// - 括弧だけで囲まれたメタ情報: `(still 149858861 left)`
+/// - 5 語未満で動詞句の途中から始まる断片: `defines her face`,
+///   `and define her face`
+///
+/// 「cinematic lighting」のような短いフレーズは残す（語数だけでは捨てない）。
+pub fn is_noise_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let wrapped = (trimmed.starts_with('(') && trimmed.ends_with(')'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+    if wrapped && lower.chars().any(|ch| ch.is_ascii_digit()) {
+        return true;
+    }
+
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if words.len() < 5 {
+        let first = words.first().copied().unwrap_or_default();
+        // 動詞句の途中から始まる断片（目的語や主語が欠けている）。
+        if matches!(
+            first,
+            "and"
+                | "define"
+                | "defines"
+                | "give"
+                | "gives"
+                | "keep"
+                | "keeps"
+                | "show"
+                | "shows"
+                | "make"
+                | "makes"
+                | "take"
+                | "takes"
+        ) {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// ファイルを読んで取り込む。
 pub fn import_file(conn: &Connection, path: &Path) -> Result<ImportOutcome, String> {
     let meta = fs::metadata(path)
@@ -161,6 +208,12 @@ fn import_units(conn: &Connection, units: &[ImportUnit]) -> Result<ImportOutcome
                 continue;
             }
         };
+
+        // メタ情報や不完全な断片は候補にしない。
+        if is_noise_text(&text) {
+            outcome.summary.skipped += 1;
+            continue;
+        }
 
         // ファイル内の重複も、既存と同じ本文も、先勝ちでスキップする。
         if !seen.insert(normalize_text_key(&text)) {
@@ -299,6 +352,39 @@ mod tests {
         assert_eq!(role("soft rim light"), "lighting");
         // 未知の値は本文を分類する（この文はどの規則にも当たらず style）。
         assert_eq!(role("unknown role text"), "style");
+    }
+
+    #[test]
+    fn noise_fragments_are_not_imported() {
+        assert!(is_noise_text("(still 149858861 left)"));
+        assert!(is_noise_text("(still 149213987)"));
+        assert!(is_noise_text("defines her face"));
+        assert!(is_noise_text("and define her face"));
+        assert!(is_noise_text("gives the exact body"));
+        // 短くても意味のあるフレーズは残す。
+        assert!(!is_noise_text("cinematic lighting"));
+        assert!(!is_noise_text("short black bob with bangs"));
+
+        let conn = db::open_in_memory().unwrap();
+        let outcome = import(
+            &conn,
+            &[
+                unit("(still 149858861 left)", "phrase"),
+                unit("defines her face", "phrase"),
+                unit("cinematic lighting", "phrase"),
+            ],
+        );
+        assert_eq!(
+            outcome.summary,
+            ImportSummary {
+                added: 1,
+                skipped: 2,
+                failed: 0
+            }
+        );
+        let page = db::list_prompt_units(&conn, &PromptUnitFilter::default()).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.units[0].text, "cinematic lighting");
     }
 
     #[test]

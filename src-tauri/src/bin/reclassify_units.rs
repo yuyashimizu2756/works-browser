@@ -29,6 +29,7 @@ struct JsonOutput {
     updated: u64,
     unchanged: u64,
     categories: std::collections::BTreeMap<String, u64>,
+    samples: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 struct Args {
@@ -104,6 +105,7 @@ fn run(args: &Args) -> Result<(), String> {
             updated: summary.updated,
             unchanged: summary.unchanged,
             categories: summary.categories,
+            samples: summary.samples,
         };
         println!(
             "{}",
@@ -116,6 +118,11 @@ fn run(args: &Args) -> Result<(), String> {
         );
         for (category, count) in &summary.categories {
             println!("  {category}: {count}");
+            if let Some(examples) = summary.samples.get(category) {
+                for example in examples {
+                    println!("    - {example}");
+                }
+            }
         }
         println!("DB: {}", db::display_path(&db_path));
     }
