@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { AlertTriangle, Dices, Loader2, Play, Square } from 'lucide-react'
+import { AlertTriangle, Copy, Dices, Loader2, Play, Save, Square, Trash2 } from 'lucide-react'
 
-import type { AppConfig, H3Job, H3Result } from '../api'
+import type { AppConfig, GenPreset, H3Job, H3Result, TemplateEntry } from '../api'
 import { api } from '../api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -32,7 +32,20 @@ import {
 } from '../lib/h3'
 import { formatPromptWeight, type PromptChip, type PromptComposition } from './composition'
 import { hasLintErrors, type LintFinding } from './lint'
+import {
+  activePresets,
+  duplicatePreset,
+  findPreset,
+  presetSettingsPatch,
+  presetSummary,
+  presetTemplateName,
+  presetTemplatePath,
+  presetToH3Params,
+  softDeletePreset,
+  upsertPreset,
+} from './presets'
 import { refreshPromptScan } from './promptScan'
+import { templatePathEquals } from './templates'
 
 /** チップを H3 に渡す 1 本の文章にする。weight はプロトタイプと同じ括弧記法。 */
 export function composePromptText(chips: readonly PromptChip[], separator = ' '): string {
@@ -54,6 +67,8 @@ export function H3GenerationPanel({
   onResults,
   templateButton,
   templatePath,
+  templateEntries = [],
+  onTemplateSelected,
   lintFindings = [],
 }: {
   composition: PromptComposition
@@ -62,6 +77,10 @@ export function H3GenerationPanel({
   templateButton?: ReactNode
   /** #139: 選択中テンプレート（親のモーダルで更新される）。 */
   templatePath?: string
+  /** #167: プリセットのテンプレ名を実パスへ解決するための一覧。 */
+  templateEntries?: readonly TemplateEntry[]
+  /** #167: プリセットでテンプレを切り替えたとき、親の表示も更新する。 */
+  onTemplateSelected?: (entry: TemplateEntry) => void
   /** #164: 生成前の lint。error があるときだけ確認ダイアログを出す。 */
   lintFindings?: readonly LintFinding[]
 }) {
@@ -78,6 +97,15 @@ export function H3GenerationPanel({
   const [offline, setOffline] = useState(!isTauri())
   // #164: lint の error があるときの「このまま生成しますか？」。
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // #167: 生成プリセット。選択・保存・複製・論理削除。
+  const [selectedPreset, setSelectedPreset] = useState('')
+  const [presetError, setPresetError] = useState<string | null>(null)
+  const [presetNote, setPresetNote] = useState<string | null>(null)
+  const [presetBusy, setPresetBusy] = useState(false)
+  const [saveOpen, setSaveOpen] = useState(false)
+  const [saveName, setSaveName] = useState('')
+  const [saveLora, setSaveLora] = useState('')
+  const [deleteOpen, setDeleteOpen] = useState(false)
 
   const positive = useMemo(() => composePromptText(composition.adopted, ' '), [composition])
   const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
@@ -88,6 +116,20 @@ export function H3GenerationPanel({
     () => !demo && (!config?.comfy_output_dir.trim() || !selectedTemplatePath),
     [config, demo, selectedTemplatePath],
   )
+  const presets = useMemo(() => activePresets(config?.gen_presets ?? []), [config])
+  const currentPreset = useMemo(
+    () => presets.find((preset) => preset.name === selectedPreset) ?? null,
+    [presets, selectedPreset],
+  )
+
+  /** #167: プリセットの値をフォームへ一括反映する（保存はしない）。 */
+  const applyPresetToForm = useCallback((preset: GenPreset) => {
+    const params = presetToH3Params(preset)
+    setWidth(String(params.width))
+    setHeight(String(params.height))
+    setFrames(String(params.frames))
+    setSteps(String(params.steps))
+  }, [])
 
   const reloadResults = useCallback(async () => {
     try {
@@ -108,6 +150,12 @@ export function H3GenerationPanel({
         setDemo(nextConfig.comfy_demo)
         setJob(lastJob)
         onResults(takes)
+        // #167: 最後に使ったプリセットを復元する（名前もパラメータも）。
+        const remembered = findPreset(nextConfig.gen_presets, nextConfig.last_gen_preset)
+        if (remembered && !remembered.deleted) {
+          setSelectedPreset(remembered.name)
+          applyPresetToForm(remembered)
+        }
       })
       .catch((cause) => {
         if (!disposed) setError(describeError(cause))
@@ -137,7 +185,7 @@ export function H3GenerationPanel({
       unlisten?.()
       unlistenDone?.()
     }
-  }, [onResults, reloadResults])
+  }, [applyPresetToForm, onResults, reloadResults])
 
   const start = useCallback(async () => {
     setError(null)
@@ -176,6 +224,159 @@ export function H3GenerationPanel({
     }
   }, [])
 
+  /**
+   * #167: プリセットを選ぶ。
+   *
+   * フォームへ一括反映し、参照画像・テンプレ・最後に使った名前を設定へ保存する。
+   * テンプレ名が一覧に無いときは `comfy_template_path` を変えず、注記を出す。
+   */
+  const selectPreset = useCallback(
+    async (name: string) => {
+      setPresetError(null)
+      setPresetNote(null)
+      if (!name) {
+        setSelectedPreset('')
+        return
+      }
+      const preset = presets.find((item) => item.name === name)
+      if (!preset) {
+        setSelectedPreset('')
+        return
+      }
+      applyPresetToForm(preset)
+      setSelectedPreset(preset.name)
+      if (!config) return
+      setPresetBusy(true)
+      try {
+        const patch = presetSettingsPatch(preset, templateEntries)
+        const templatePathForPreset = presetTemplatePath(preset, templateEntries)
+        const next = await api.updateSettings(patch)
+        setConfig(next.config)
+        if (templatePathForPreset) {
+          const entry = templateEntries.find((item) =>
+            templatePathEquals(item.path, templatePathForPreset),
+          )
+          if (entry) onTemplateSelected?.(entry)
+        }
+        if (preset.template.trim() && !templatePathForPreset) {
+          setPresetNote(
+            `テンプレ「${preset.template}」が一覧にありません（設定 → ComfyUI のテンプレ置き場を確認）`,
+          )
+        }
+      } catch (cause) {
+        setPresetError(describeError(cause))
+      } finally {
+        setPresetBusy(false)
+      }
+    },
+    [applyPresetToForm, config, onTemplateSelected, presets, templateEntries],
+  )
+
+  /** #167: 保存ダイアログを、選択中のプリセット（無ければ空）で開く。 */
+  const openSavePreset = useCallback(() => {
+    setPresetError(null)
+    setPresetNote(null)
+    setSaveName(currentPreset?.name ?? '')
+    setSaveLora(currentPreset?.lora ?? '')
+    setSaveOpen(true)
+  }, [currentPreset])
+
+  /** #167: 今のフォーム値・テンプレ・参照画像を名前付きで保存する（同名は上書き）。 */
+  const savePreset = useCallback(async () => {
+    const name = saveName.trim()
+    if (!name) {
+      setPresetError('プリセット名を入れてください')
+      return
+    }
+    if (!config) return
+    const preset: GenPreset = {
+      name,
+      width: clampInt(width, 64, 4_096, H3_DEFAULT_WIDTH),
+      height: clampInt(height, 64, 4_096, H3_DEFAULT_HEIGHT),
+      frames: clampInt(frames, 1, 1_000, H3_DEFAULT_FRAMES),
+      steps: clampInt(steps, 1, 100, H3_DEFAULT_STEPS),
+      lora: saveLora.trim(),
+      refs: [config.comfy_ref_image, config.comfy_ref_image2]
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0),
+      template: presetTemplateName(selectedTemplatePath, templateEntries),
+      deleted: false,
+    }
+    setPresetBusy(true)
+    setPresetError(null)
+    try {
+      const next = await api.updateSettings({
+        gen_presets: upsertPreset(config.gen_presets, preset),
+        last_gen_preset: preset.name,
+      })
+      setConfig(next.config)
+      setSelectedPreset(preset.name)
+      setSaveOpen(false)
+      setPresetNote(`プリセット「${preset.name}」を保存しました`)
+    } catch (cause) {
+      setPresetError(describeError(cause))
+    } finally {
+      setPresetBusy(false)
+    }
+  }, [
+    config,
+    frames,
+    height,
+    saveLora,
+    saveName,
+    selectedTemplatePath,
+    steps,
+    templateEntries,
+    width,
+  ])
+
+  /** #167: 選択中のプリセットを複製し、その複製を選ぶ。 */
+  const duplicateCurrentPreset = useCallback(async () => {
+    if (!config || !currentPreset) return
+    const { presets: nextList, created } = duplicatePreset(config.gen_presets, currentPreset.name)
+    if (!created) return
+    setPresetBusy(true)
+    setPresetError(null)
+    setPresetNote(null)
+    try {
+      const next = await api.updateSettings({
+        gen_presets: nextList,
+        last_gen_preset: created.name,
+      })
+      setConfig(next.config)
+      setSelectedPreset(created.name)
+      applyPresetToForm(created)
+      setPresetNote(`「${created.name}」を作りました`)
+    } catch (cause) {
+      setPresetError(describeError(cause))
+    } finally {
+      setPresetBusy(false)
+    }
+  }, [applyPresetToForm, config, currentPreset])
+
+  /** #167: 論理削除。設定には残し、一覧から外す。 */
+  const deleteCurrentPreset = useCallback(async () => {
+    if (!config || !currentPreset) return
+    setPresetBusy(true)
+    setPresetError(null)
+    setPresetNote(null)
+    try {
+      const next = await api.updateSettings({
+        gen_presets: softDeletePreset(config.gen_presets, currentPreset.name),
+        // 空文字は「未選択」に戻す（Rust 側が `None` にする）。
+        last_gen_preset: '',
+      })
+      setConfig(next.config)
+      setSelectedPreset('')
+      setDeleteOpen(false)
+      setPresetNote(`「${currentPreset.name}」を一覧から削除しました（設定には残ります）`)
+    } catch (cause) {
+      setPresetError(describeError(cause))
+    } finally {
+      setPresetBusy(false)
+    }
+  }, [config, currentPreset])
+
   /** #164: error があるときだけ確認ダイアログを挟む。warn はそのまま生成。 */
   const requestStart = useCallback(() => {
     if (hasLintErrors(lintFindings)) {
@@ -203,6 +404,74 @@ export function H3GenerationPanel({
         {offline && <Badge variant="outline">デスクトップ版で生成できます</Badge>}
         {templateButton && <div className="ml-auto min-w-0">{templateButton}</div>}
       </div>
+
+      {/* #167: 生成プリセット（名前付きで解像度〜テンプレを一括反映）。 */}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5" data-gen-presets>
+        <label className="flex min-w-0 items-center gap-1 text-[11px] text-[var(--text-tertiary)]">
+          プリセット
+          <select
+            className="h-7 max-w-[18ch] min-w-0 rounded-md border border-input bg-black/25 px-1.5 text-xs text-[var(--text-primary)]"
+            aria-label="生成プリセット"
+            value={selectedPreset}
+            disabled={offline || presetBusy}
+            onChange={(event) => void selectPreset(event.target.value)}
+          >
+            <option value="">カスタム</option>
+            {presets.map((preset) => (
+              <option key={preset.name} value={preset.name}>
+                {preset.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={openSavePreset}
+          disabled={offline || presetBusy}
+          title="今の幅・高さ・frames・steps・テンプレ・参照を名前付きで保存"
+        >
+          <Save data-icon="inline-start" />
+          保存
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void duplicateCurrentPreset()}
+          disabled={!currentPreset || offline || presetBusy}
+        >
+          <Copy data-icon="inline-start" />
+          複製
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setDeleteOpen(true)}
+          disabled={!currentPreset || offline || presetBusy}
+          title="一覧から外します（設定には残ります）"
+        >
+          <Trash2 data-icon="inline-start" />
+          削除
+        </Button>
+        {currentPreset && (
+          <span
+            className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-tertiary)]"
+            title={presetSummary(currentPreset)}
+          >
+            {presetSummary(currentPreset)}
+          </span>
+        )}
+      </div>
+      {presetNote && (
+        <p role="status" className="mt-1 mb-0 text-[11px] text-[var(--text-tertiary)]">
+          {presetNote}
+        </p>
+      )}
+      {presetError && (
+        <p role="alert" className="mt-1 mb-0 text-[11px] text-destructive">
+          {presetError}
+        </p>
+      )}
 
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
         <NumberField label="幅" value={width} onChange={setWidth} min={64} max={4096} />
@@ -344,6 +613,85 @@ export function H3GenerationPanel({
               }}
             >
               このまま生成
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* #167: プリセットの保存（同名は上書き）と論理削除の確認。 */}
+      <Dialog open={saveOpen} onOpenChange={setSaveOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>プリセットを保存</DialogTitle>
+            <DialogDescription>
+              今の幅・高さ・frames・steps と、選択中のテンプレ・参照画像を保存します。
+              同じ名前は上書きします。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-2">
+            <label className="flex flex-col gap-1 text-[11px] text-[var(--text-tertiary)]">
+              名前
+              <Input
+                className="h-8 bg-black/25 text-xs"
+                value={saveName}
+                maxLength={60}
+                placeholder="例: 標準"
+                aria-label="プリセット名"
+                autoFocus
+                onChange={(event) => setSaveName(event.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[var(--text-tertiary)]">
+              LoRA（テンプレート側の名前・記録用）
+              <Input
+                className="h-8 bg-black/25 text-xs"
+                value={saveLora}
+                placeholder="例: detail_x.safetensors"
+                aria-label="プリセットの LoRA"
+                spellCheck={false}
+                onChange={(event) => setSaveLora(event.target.value)}
+              />
+            </label>
+            <p className="m-0 text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+              {clampInt(width, 64, 4_096, H3_DEFAULT_WIDTH)}×
+              {clampInt(height, 64, 4_096, H3_DEFAULT_HEIGHT)} /{' '}
+              {clampInt(frames, 1, 1_000, H3_DEFAULT_FRAMES)}f /{' '}
+              {clampInt(steps, 1, 100, H3_DEFAULT_STEPS)} steps · テンプレ{' '}
+              {presetTemplateName(selectedTemplatePath, templateEntries) || '未設定'} · 参照{' '}
+              {[config?.comfy_ref_image, config?.comfy_ref_image2].filter(
+                (value) => (value ?? '').trim().length > 0,
+              ).length}{' '}
+              枚
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSaveOpen(false)} disabled={presetBusy}>
+              キャンセル
+            </Button>
+            <Button onClick={() => void savePreset()} disabled={presetBusy}>
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>プリセットを削除</DialogTitle>
+            <DialogDescription>
+              「{currentPreset?.name}」を一覧から外します（設定には残るので、あとから復元できます）。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteOpen(false)} disabled={presetBusy}>
+              キャンセル
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void deleteCurrentPreset()}
+              disabled={presetBusy}
+            >
+              削除
             </Button>
           </DialogFooter>
         </DialogContent>

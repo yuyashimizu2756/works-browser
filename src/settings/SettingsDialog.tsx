@@ -58,6 +58,7 @@ import {
 import { pickFolders } from '../library/rootPicker'
 import { applyPromptScan, failPromptScan } from '../promptlab/promptScan'
 import { outputDirWarning } from '../promptlab/outputRoot'
+import { DEFAULT_GEN_PRESETS, presetSummary, restorePreset } from '../promptlab/presets'
 import { TemplatePickerDialog } from '../promptlab/TemplatePickerDialog'
 import { templateStemFromPath } from '../promptlab/templates'
 import {
@@ -108,6 +109,8 @@ const FALLBACK_SETTINGS: AppSettings = {
     comfy_demo: true,
     last_favorite_folder: null,
     prompt_roots: [],
+    gen_presets: [...DEFAULT_GEN_PRESETS],
+    last_gen_preset: null,
   },
   config_path: '%APPDATA%\\works-browser\\config.json',
   roots: [],
@@ -460,6 +463,24 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     }))
     setNotice(`テンプレートを「${entry.label}」に切り替えました（選択は保存済み）`)
   }, [])
+
+  /** #167: 論理削除した生成プリセットを一覧へ戻す。 */
+  const restoreGenPreset = useCallback(
+    async (name: string) => {
+      setError(null)
+      setNotice(null)
+      try {
+        const next = await api.updateSettings({
+          gen_presets: restorePreset(settings.config.gen_presets, name),
+        })
+        setSettings((previous) => ({ ...previous, config: next.config }))
+        setNotice(`生成プリセット「${name}」を復元しました`)
+      } catch (cause) {
+        setError(describeError(cause))
+      }
+    },
+    [settings.config.gen_presets],
+  )
 
   // -------------------------------------------------------------------------
   // ルート（即時反映）
@@ -1573,6 +1594,51 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 ComfyUI の <code className="rounded bg-muted px-1">input</code> 内の名前を指定します
                 （空ならテンプレートの値のまま）。
               </p>
+              {/* #167: 生成プリセットの一覧と、論理削除したものの復元。 */}
+              <div
+                className="flex flex-col gap-1.5 rounded-lg border border-border bg-black/15 p-2"
+                aria-label="生成プリセット"
+              >
+                <span className="text-xs font-medium text-muted-foreground">生成プリセット</span>
+                {settings.config.gen_presets.length === 0 ? (
+                  <p className="m-0 text-[11px] text-muted-foreground">
+                    プリセットはありません（工房の生成パネルから保存できます）。
+                  </p>
+                ) : (
+                  <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                    {settings.config.gen_presets.map((preset) => (
+                      <li key={preset.name} className="flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          className={
+                            preset.deleted
+                              ? 'text-muted-foreground line-through'
+                              : 'text-foreground'
+                          }
+                        >
+                          {preset.name}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                          {presetSummary(preset)}
+                        </span>
+                        {preset.deleted && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void restoreGenPreset(preset.name)}
+                            disabled={offline}
+                          >
+                            復元
+                          </Button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="m-0 text-[11px] leading-relaxed text-muted-foreground">
+                  工房の生成パネルで選択・保存・複製・削除できます。削除は一覧から外すだけなので、
+                  ここから復元できます。
+                </p>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button

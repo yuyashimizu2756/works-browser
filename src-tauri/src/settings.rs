@@ -93,6 +93,10 @@ pub struct SettingsPatch {
     pub show_intermediate_files: Option<bool>,
     /// #116: プロンプト工房のライブラリとして走査するフォルダ（索引 DB とは独立）。
     pub prompt_roots: Option<Vec<String>>,
+    /// #167: 生成プリセット。丸めは `config::normalized` が行う。
+    pub gen_presets: Option<Vec<config::GenPreset>>,
+    /// #167: 最後に使った生成プリセット名（空文字で未選択）。
+    pub last_gen_preset: Option<String>,
 }
 
 /// 設定を集約して返す。
@@ -196,6 +200,14 @@ pub fn update(
     }
     if let Some(value) = &patch.prompt_roots {
         app.prompt_roots = value.clone();
+    }
+    if let Some(value) = &patch.gen_presets {
+        app.gen_presets = value.clone();
+    }
+    if let Some(value) = &patch.last_gen_preset {
+        // 空文字は「未選択」に戻す（保存側の normalized も同じ扱い）。
+        let trimmed = value.trim();
+        app.last_gen_preset = (!trimmed.is_empty()).then(|| trimmed.to_string());
     }
 
     // サムネイルの既存設定（#3 の `meta`）にも同じ値を書く。空の ffmpeg は
@@ -377,6 +389,18 @@ mod tests {
                 comfy_demo: Some(false),
                 show_intermediate_files: Some(true),
                 prompt_roots: Some(vec![r"D:\work\prompts".to_string()]),
+                gen_presets: Some(vec![config::GenPreset {
+                    name: "標準".to_string(),
+                    width: 768,
+                    height: 1024,
+                    frames: 240,
+                    steps: 4,
+                    lora: String::new(),
+                    refs: vec!["ref1.png".to_string()],
+                    template: "03_10eros_full".to_string(),
+                    deleted: false,
+                }]),
+                last_gen_preset: Some("標準".to_string()),
                 ..SettingsPatch::default()
             },
         )
@@ -414,6 +438,9 @@ mod tests {
             vec![r"D:\work\prompts".to_string()],
             "#116: プロンプトルートも保存する"
         );
+        assert_eq!(settings.config.gen_presets.len(), 1);
+        assert_eq!(settings.config.gen_presets[0].width, 768);
+        assert_eq!(settings.config.last_gen_preset.as_deref(), Some("標準"));
         assert_eq!(settings.thumbs.quality, 83.0);
         assert_eq!(settings.cache.limit_bytes, 128 * 1024 * 1024);
 

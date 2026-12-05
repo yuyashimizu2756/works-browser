@@ -50,6 +50,8 @@ const CONFIG: AppConfig = {
   comfy_demo: true,
   last_favorite_folder: null,
   prompt_roots: [],
+  gen_presets: [],
+  last_gen_preset: null,
 }
 
 function storedPreferences(): Record<string, unknown> {

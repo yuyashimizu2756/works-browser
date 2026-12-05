@@ -302,6 +302,8 @@
 | `thumb_cache_limit_mb` | `512` | キャッシュ上限（0 = 無制限）|
 | `comfy_url` | `http://127.0.0.1:8188` | ComfyUI の接続先 |
 | `prompt_roots` | `[]` | プロンプト工房が読む H3 のバッチフォルダ（ルート自身・直下・直下の子の直下まで。索引のルートとは独立）|
+| `gen_presets` | 標準 / notice の 2 件 | 生成プリセット（名前・解像度・frames・steps・LoRA・参照画像・テンプレート名）|
+| `last_gen_preset` | `null` | 最後に使った生成プリセット名 |
 
 ## 12. データの場所
 

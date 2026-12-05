@@ -59,6 +59,126 @@ pub const THUMB_QUALITY_RANGE: RangeInclusive<f32> = 1.0..=100.0;
 /// #116: プロンプト工房のライブラリとして走査するフォルダの最大件数。
 pub const MAX_PROMPT_ROOTS: usize = 50;
 
+/// #167: 生成プリセットの最大件数。
+pub const MAX_GEN_PRESETS: usize = 50;
+/// #167: 生成プリセット名の最大長。
+pub const MAX_GEN_PRESET_NAME_LEN: usize = 60;
+/// #167: プリセットに保存する参照画像の最大枚数（H3 は 2 枚まで）。
+pub const MAX_GEN_PRESET_REFS: usize = 2;
+
+/// #167: 生成プリセット 1 件。
+///
+/// 解像度・フレーム数・steps・LoRA・参照画像・テンプレートを名前でまとめる。
+/// `template` はテンプレ選択（#137 / #139）と同じ拡張子なしの名前
+/// （例 `03_10eros_full`）。選択時に実パスへ解決して
+/// [`AppConfig::comfy_template_path`] へ保存する。
+///
+/// 削除は論理削除（`deleted`）。最後に使った名前を
+/// [`AppConfig::last_gen_preset`] に残すため、行そのものは消さない。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GenPreset {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub steps: u32,
+    /// 表示用の LoRA 名（空なら指定なし）。
+    pub lora: String,
+    /// H3 に渡す参照画像（ComfyUI の `input` 内の名前）。先頭 2 枚を使う。
+    pub refs: Vec<String>,
+    /// テンプレート名（拡張子なし）。空ならテンプレを切り替えない。
+    pub template: String,
+    /// 論理削除。一覧から外すだけで設定には残す。
+    pub deleted: bool,
+}
+
+impl Default for GenPreset {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            width: 576,
+            height: 864,
+            frames: 124,
+            steps: 4,
+            lora: String::new(),
+            refs: Vec::new(),
+            template: String::new(),
+            deleted: false,
+        }
+    }
+}
+
+impl GenPreset {
+    /// #167: 同梱する初期プリセット。
+    ///
+    /// テンプレ名は #137 / #139 の一覧（`comfy_template_dir`）と対応する。
+    pub fn defaults() -> Vec<Self> {
+        vec![
+            Self {
+                name: "標準".to_string(),
+                width: 768,
+                height: 1024,
+                frames: 240,
+                steps: 4,
+                template: "03_10eros_full".to_string(),
+                ..Self::default()
+            },
+            Self {
+                name: "notice".to_string(),
+                width: 576,
+                height: 1024,
+                frames: 240,
+                steps: 4,
+                template: "01_dasiwa_turbo".to_string(),
+                ..Self::default()
+            },
+        ]
+    }
+}
+
+/// #167: 名前の前後空白を落とし、範囲外の値を丸める。
+///
+/// 名前が空のプリセットは選べないので落とす。削除済み（`deleted`）は
+/// 最後に使った名前の解決に要るので残す。
+fn normalize_gen_presets(presets: Vec<GenPreset>) -> Vec<GenPreset> {
+    let mut out = Vec::new();
+    for mut preset in presets {
+        preset.name = preset.name.trim().to_string();
+        if preset.name.is_empty() {
+            continue;
+        }
+        if preset.name.chars().count() > MAX_GEN_PRESET_NAME_LEN {
+            preset.name = preset.name.chars().take(MAX_GEN_PRESET_NAME_LEN).collect();
+        }
+        // 名前は選択キーなので一意にする（手で編集された設定の重複は先勝ち）。
+        if out
+            .iter()
+            .any(|existing: &GenPreset| existing.name == preset.name)
+        {
+            continue;
+        }
+        preset.width = preset.width.clamp(64, 4_096);
+        preset.height = preset.height.clamp(64, 4_096);
+        preset.frames = preset.frames.clamp(1, 1_000);
+        preset.steps = preset.steps.clamp(1, 100);
+        preset.lora = preset.lora.trim().to_string();
+        preset.template = preset.template.trim().to_string();
+        preset.refs = preset
+            .refs
+            .into_iter()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .take(MAX_GEN_PRESET_REFS)
+            .collect();
+        out.push(preset);
+        if out.len() >= MAX_GEN_PRESETS {
+            break;
+        }
+    }
+    out
+}
+
 /// `config.json` の中身。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -145,6 +265,13 @@ pub struct AppConfig {
     /// （`<batch>/prompts/<id>.txt` + `clips/<id>_*.mp4` + `index.json`）を
     /// 含むフォルダ、またはバッチフォルダそのものを指定する。
     pub prompt_roots: Vec<String>,
+    /// #167: 生成プリセット（名前付きの解像度 / frames / steps / LoRA / 参照 / テンプレ）。
+    ///
+    /// 未設定の設定ファイルでは [`GenPreset::defaults`] を同梱する。空配列は
+    /// 「すべて削除した」状態なので、既定には戻さない。
+    pub gen_presets: Vec<GenPreset>,
+    /// #167: 最後に使った生成プリセットの名前。無ければ `None`。
+    pub last_gen_preset: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -183,6 +310,8 @@ impl Default for AppConfig {
             comfy_demo: true,
             last_favorite_folder: None,
             prompt_roots: Vec::new(),
+            gen_presets: GenPreset::defaults(),
+            last_gen_preset: None,
         }
     }
 }
@@ -304,6 +433,23 @@ impl AppConfig {
         self.comfy_ref_image2 = self.comfy_ref_image2.trim().to_string();
         // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
         self.last_favorite_folder = self.last_favorite_folder.filter(|id| *id > 0);
+        // #167: 生成プリセットは名前を整え、範囲外の値を丸める。名前が空の
+        // ものは選べないので落とす。削除済みは最後に使った名前の解決に要る。
+        self.gen_presets = normalize_gen_presets(self.gen_presets);
+        self.last_gen_preset = self
+            .last_gen_preset
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        // 削除済み・存在しない名前は「未選択」に戻す（UI が迷わないように）。
+        if let Some(name) = &self.last_gen_preset {
+            if !self
+                .gen_presets
+                .iter()
+                .any(|preset| !preset.deleted && preset.name == *name)
+            {
+                self.last_gen_preset = None;
+            }
+        }
         self
     }
 
@@ -487,6 +633,8 @@ mod tests {
             comfy_demo: false,
             last_favorite_folder: Some(42),
             prompt_roots: vec![r"D:\work\prompts".to_string()],
+            gen_presets: GenPreset::defaults(),
+            last_gen_preset: Some("標準".to_string()),
         };
         save(&path, &config).unwrap();
         assert_eq!(load(&path), config);
@@ -873,5 +1021,145 @@ mod tests {
         // 明示された値はそのまま反映する
         let merged = merge(&previous, &serde_json::json!({"index_mpeg_ts": false}));
         assert!(!merged.index_mpeg_ts);
+    }
+
+    /// #167: 生成プリセットの初期 2 件と、再起動後も残ること。
+    #[test]
+    fn gen_presets_default_and_roundtrip() {
+        let defaults = AppConfig::default().gen_presets;
+        assert_eq!(defaults.len(), 2);
+        assert_eq!(defaults[0].name, "標準");
+        assert_eq!(
+            (
+                defaults[0].width,
+                defaults[0].height,
+                defaults[0].frames,
+                defaults[0].steps
+            ),
+            (768, 1024, 240, 4)
+        );
+        assert_eq!(defaults[0].template, "03_10eros_full");
+        assert_eq!(defaults[1].name, "notice");
+        assert_eq!(
+            (
+                defaults[1].width,
+                defaults[1].height,
+                defaults[1].frames,
+                defaults[1].steps
+            ),
+            (576, 1024, 240, 4)
+        );
+        assert_eq!(defaults[1].template, "01_dasiwa_turbo");
+        assert_eq!(defaults[0].lora, "");
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        // 項目の無い古い設定には初期プリセットを同梱する。
+        fs::write(&path, br#"{"view_mode":"files"}"#).unwrap();
+        assert_eq!(load(&path).gen_presets, defaults);
+
+        // 編集・論理削除・最後に使った名前は保存して再起動しても残る。
+        let mut presets = defaults.clone();
+        presets[0].width = 832;
+        presets[1].deleted = true;
+        presets.push(GenPreset {
+            name: " 追加 ".to_string(),
+            width: 640,
+            height: 960,
+            frames: 160,
+            steps: 6,
+            lora: " detail_x ".to_string(),
+            refs: vec![" a.png ".to_string(), "b.png".to_string()],
+            template: "04_motion".to_string(),
+            deleted: false,
+        });
+        save(
+            &path,
+            &AppConfig {
+                gen_presets: presets,
+                last_gen_preset: Some(" 追加 ".to_string()),
+                ..AppConfig::default()
+            },
+        )
+        .unwrap();
+        let reloaded = load(&path);
+        assert_eq!(reloaded.gen_presets[0].width, 832);
+        assert!(reloaded.gen_presets[1].deleted);
+        assert_eq!(reloaded.gen_presets[2].name, "追加");
+        assert_eq!(reloaded.gen_presets[2].refs, vec!["a.png", "b.png"]);
+        assert_eq!(reloaded.last_gen_preset.as_deref(), Some("追加"));
+    }
+
+    /// #167: 空配列は「すべて削除」なので、既定に戻さない。
+    #[test]
+    fn empty_gen_presets_stay_empty() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"gen_presets":[]}"#).unwrap();
+        assert!(load(&path).gen_presets.is_empty());
+    }
+
+    /// #167: 範囲外の値と空の名前を丸める。削除済みは残す。
+    #[test]
+    fn gen_presets_are_normalized() {
+        let config = AppConfig {
+            gen_presets: vec![
+                GenPreset {
+                    name: "  big  ".to_string(),
+                    width: 0,
+                    height: 99_999,
+                    frames: 0,
+                    steps: 1_000,
+                    refs: vec![" ".to_string(), "a.png".to_string(), "b.png".to_string()],
+                    ..GenPreset::default()
+                },
+                GenPreset {
+                    name: "   ".to_string(),
+                    ..GenPreset::default()
+                },
+                GenPreset {
+                    name: "gone".to_string(),
+                    deleted: true,
+                    ..GenPreset::default()
+                },
+            ],
+            last_gen_preset: Some("  big ".to_string()),
+            ..AppConfig::default()
+        }
+        .normalized();
+
+        assert_eq!(config.gen_presets.len(), 2, "名前が空のものは落とす");
+        assert_eq!(config.gen_presets[0].name, "big");
+        assert_eq!(config.gen_presets[0].width, 64);
+        assert_eq!(config.gen_presets[0].height, 4_096);
+        assert_eq!(config.gen_presets[0].frames, 1);
+        assert_eq!(config.gen_presets[0].steps, 100);
+        assert_eq!(config.gen_presets[0].refs, vec!["a.png", "b.png"]);
+        assert!(config.gen_presets[1].deleted, "削除済みは残す");
+        assert_eq!(config.last_gen_preset.as_deref(), Some("big"));
+    }
+
+    /// #167: 削除済み・存在しない「最後に使った名前」は未選択に戻す。
+    #[test]
+    fn last_gen_preset_must_be_active() {
+        let deleted = AppConfig {
+            gen_presets: vec![GenPreset {
+                name: "古い".to_string(),
+                deleted: true,
+                ..GenPreset::default()
+            }],
+            last_gen_preset: Some("古い".to_string()),
+            ..AppConfig::default()
+        }
+        .normalized();
+        assert_eq!(deleted.last_gen_preset, None);
+
+        let missing = AppConfig {
+            gen_presets: Vec::new(),
+            last_gen_preset: Some("無い".to_string()),
+            ..AppConfig::default()
+        }
+        .normalized();
+        assert_eq!(missing.last_gen_preset, None);
     }
 }
