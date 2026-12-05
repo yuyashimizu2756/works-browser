@@ -10,6 +10,7 @@ import {
   deriveGenStatus,
   estimateJobSeconds,
   jobElapsedSecs,
+  runningDetail,
 } from '../src/promptlab/genStatus'
 
 function job(overrides: Partial<H3Job> = {}): H3Job {
@@ -23,6 +24,13 @@ function job(overrides: Partial<H3Job> = {}): H3Job {
     queue_ahead: null,
     step: null,
     step_total: null,
+    node: null,
+    node_name: null,
+    node_index: null,
+    node_total: null,
+    cached_count: 0,
+    queue_remaining: null,
+    queue_total: null,
     elapsed_secs: 0,
     eta_secs: null,
     error: null,
@@ -119,6 +127,65 @@ describe('#179 生成の状態', () => {
     expect(status.label).toBe('生成中')
     expect(status.progress).toBeNull()
     expect(status.detail).toContain('ステップは不明')
+    const estimated = estimateJobSeconds(124, 4, 576, 864)
+    expect(status.etaSecs).toBe(Math.max(0, estimated - 10))
+  })
+
+  it('#190 工程名とステップを 1 行にし、実測の残り時間を優先する', () => {
+    const status = deriveGenStatus(
+      job({
+        state: 'running',
+        phase: 'running',
+        node: '2',
+        node_name: 'KSampler',
+        node_index: 2,
+        node_total: 4,
+        cached_count: 1,
+        step: 2,
+        step_total: 4,
+        eta_secs: 17,
+        elapsed_secs: 30,
+      }),
+    )
+    expect(status.detail).toBe('いま: KSampler（2/4 step）')
+    expect(status.etaSecs).toBe(17)
+    expect(status.etaEstimated).toBe(true)
+    expect(status.nodeName).toBe('KSampler')
+    expect(status.nodeIndex).toBe(2)
+    expect(status.nodeTotal).toBe(4)
+    expect(status.cachedCount).toBe(1)
+  })
+
+  it('#190 工程名だけ・ステップだけでも 1 行にする', () => {
+    expect(runningDetail('VAEDecode', null, null)).toBe('いま: VAEDecode')
+    expect(runningDetail(null, 3, 4)).toBe('ステップ 3/4')
+    expect(runningDetail(null, null, null)).toBeNull()
+    // ノード名が空文字ならステップ表示へ落とす。
+    expect(runningDetail(' ', 1, 4)).toBe('ステップ 1/4')
+  })
+
+  it('#190 キューは「前に N 件 / 全体 M 件」を出す', () => {
+    const queued = deriveGenStatus(job({ queue_ahead: 2, queue_total: 5 }))
+    expect(queued.detail).toBe('前に 2 件 / 全体 5 件')
+    expect(queued.queueAhead).toBe(2)
+    expect(queued.queueTotal).toBe(5)
+
+    const head = deriveGenStatus(job({ queue_ahead: 0, queue_total: 2 }))
+    expect(head.detail).toBe('先頭（次に実行） / 全体 2 件')
+
+    // 位置がまだ分からないときも全体件数だけは出す。
+    const unknown = deriveGenStatus(job({ queue_ahead: null, queue_total: 3 }))
+    expect(unknown.detail).toContain('全体 3 件')
+  })
+
+  it('#190 /ws が使えない（工程もステップも無い）ときはポーリングの目安に戻る', () => {
+    const status = deriveGenStatus(
+      job({ state: 'running', phase: 'running', elapsed_secs: 10, eta_secs: null }),
+    )
+    expect(status.nodeName).toBeNull()
+    expect(status.cachedCount).toBe(0)
+    expect(status.detail).toContain('ステップは不明')
+    expect(status.etaEstimated).toBe(true)
     const estimated = estimateJobSeconds(124, 4, 576, 864)
     expect(status.etaSecs).toBe(Math.max(0, estimated - 10))
   })
