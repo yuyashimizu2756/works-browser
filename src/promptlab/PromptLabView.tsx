@@ -14,6 +14,7 @@ import {
   Loader2,
   PlaySquare,
   RotateCw,
+  Undo2,
 } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
@@ -44,6 +45,8 @@ import { TemplatePickerDialog } from './TemplatePickerDialog'
 import { templateLabelForPath } from './templates'
 import { useCandidateBoard } from './useCandidateBoard'
 import { TakeList } from './TakeList'
+import { groupClipsByBatch, hasBatchHeader, nextTakeStatus } from './takes'
+import type { PromptBatchGroup } from './takes'
 import { usePromptBookmarks } from './usePromptBookmarks'
 import { usePromptLabThumbnails } from './usePromptLabThumbnails'
 import { resolvePromptBookmarkTarget } from './bookmarks'
@@ -149,6 +152,16 @@ export function PromptLabView({
   const [clipOrigin, setClipOrigin] = useState<PromptChip[] | null>(null)
   // #121: 同じバッチの他クリップからの候補抽出中。
   const [extracting, setExtracting] = useState(false)
+  // #166: 直前の退避（1 段階だけ取り消せる）。再走査で行が消えても
+  // 取り消しボタンを残すため、バッチパスをビュー側で覚えておく。
+  const [lastRetreat, setLastRetreat] = useState<{
+    batchPath: string
+    batch: string
+    moved: number
+  } | null>(null)
+
+  // #166: バッチ単位の採用 / 却下件数と「まとめて退避」のまとまり。
+  const batchGroups = useMemo(() => groupClipsByBatch(clips), [clips])
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
@@ -257,6 +270,72 @@ export function PromptLabView({
   const handleListViewChange = (mode: PromptMediaVariant) => {
     setListView(mode)
     saveListViewMode(mode)
+  }
+
+  /**
+   * #166: 行の ★ / 却下を切り替え、`index.json` へ状態を追記する。
+   * 採用は複数あってよい（ほかの行の採用を解除しない）。
+   */
+  const handleTakeStatus = async (clip: PromptLabClip, action: 'adopt' | 'reject') => {
+    if (!clip.batchPath || !clip.takeId) {
+      setStatus('このクリップはバッチ情報が無いため、状態を保存できません')
+      return
+    }
+    const next = nextTakeStatus(clip.status, action)
+    try {
+      await api.setTakeStatus(clip.batchPath, clip.takeId, next)
+      await refreshPromptScan()
+      const label = next === 'adopted' ? '採用' : next === 'rejected' ? '却下' : '未分類'
+      setStatus(`「${clip.title ?? clip.name}」を${label}にしました`)
+    } catch (error) {
+      setStatus(`状態を保存できませんでした: ${describeError(error)}`)
+    }
+  }
+
+  /**
+   * #166: 却下したテイクのクリップを `clips/_old/` へまとめて移す。
+   * 削除はしない。成功したら一覧を走査し直す（移動済みは消える）。
+   */
+  const handleRetreatBatch = async (group: PromptBatchGroup) => {
+    if (!group.batchPath) {
+      setStatus('このバッチは退避できません（フォルダのパスが不明です）')
+      return
+    }
+    try {
+      const result = await api.retreatRejectedTakes(group.batchPath)
+      await refreshPromptScan()
+      if (result.moved.length === 0) {
+        setStatus('退避する却下クリップはありませんでした')
+        return
+      }
+      setLastRetreat({
+        batchPath: group.batchPath,
+        batch: group.batch,
+        moved: result.moved.length,
+      })
+      setStatus(
+        `「${group.batch}」の却下 ${result.moved.length} 本を clips/_old へ退避しました`,
+      )
+    } catch (error) {
+      setStatus(`退避できませんでした: ${describeError(error)}`)
+    }
+  }
+
+  /** #166: 直前の退避を 1 回だけ取り消す。 */
+  const handleUndoRetreat = async () => {
+    if (!lastRetreat) return
+    try {
+      const result = await api.undoRetreat(lastRetreat.batchPath)
+      await refreshPromptScan()
+      if (result.moved.length === 0) {
+        setStatus('取り消せる退避はありませんでした')
+        return
+      }
+      setLastRetreat(null)
+      setStatus(`「${lastRetreat.batch}」の退避を ${result.moved.length} 本取り消しました`)
+    } catch (error) {
+      setStatus(`退避を取り消せませんでした: ${describeError(error)}`)
+    }
   }
 
   const handleSave = () => {
@@ -515,6 +594,18 @@ export function PromptLabView({
             count={clips.length}
             action={
               <div className="flex items-center gap-0.5">
+                {lastRetreat && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label="退避を取り消す"
+                    title={`「${lastRetreat.batch}」の直近の退避を戻す`}
+                    onClick={() => void handleUndoRetreat()}
+                  >
+                    <Undo2 aria-hidden="true" />
+                    取り消す
+                  </Button>
+                )}
                 <Button
                   size="xs"
                   variant="ghost"
@@ -571,25 +662,44 @@ export function PromptLabView({
               detail="プロンプトのフォルダを追加すると、ここに一覧が出ます。"
             />
           ) : (
-            <ul
-              className={cn(
-                'm-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto p-1.5',
-                listView === 'grid' &&
-                  'grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] items-start gap-1.5',
-              )}
-            >
-              {clips.map((clip) => (
-                <PromptMediaRow
-                  key={clip.id}
-                  item={clip}
-                  kind="クリップ"
-                  variant={listView}
-                  thumbnails={thumbnails}
-                  selected={selectedClipId === String(clip.id)}
-                  onSelect={handleSelectClip}
-                />
+            <div className="m-0 flex min-h-0 flex-col gap-1 overflow-y-auto p-1.5">
+              {batchGroups.map((group) => (
+                <section
+                  key={group.key || 'no-batch'}
+                  data-promptlab-batch={group.batchPath ?? group.batch ?? ''}
+                  className="min-w-0"
+                >
+                  {hasBatchHeader(group) && (
+                    <BatchHeader
+                      group={group}
+                      onRetreat={() => void handleRetreatBatch(group)}
+                    />
+                  )}
+                  <ul
+                    className={cn(
+                      'm-0 flex list-none flex-col gap-0.5 p-0',
+                      listView === 'grid' &&
+                        'grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] items-start gap-1.5',
+                    )}
+                  >
+                    {group.clips.map((clip) => (
+                      <PromptMediaRow
+                        key={clip.id}
+                        item={clip}
+                        kind="クリップ"
+                        variant={listView}
+                        thumbnails={thumbnails}
+                        selected={selectedClipId === String(clip.id)}
+                        status={clip.status ?? 'neutral'}
+                        onSelect={handleSelectClip}
+                        onToggleAdopt={() => void handleTakeStatus(clip, 'adopt')}
+                        onToggleReject={() => void handleTakeStatus(clip, 'reject')}
+                      />
+                    ))}
+                  </ul>
+                </section>
               ))}
-            </ul>
+            </div>
           )}
         </section>
 
@@ -796,6 +906,46 @@ function PaneHeader({
       <h2 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">{title}</h2>
       <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{count}</span>
       {action && <div className="ml-auto flex flex-none items-center">{action}</div>}
+    </div>
+  )
+}
+
+/** #166: バッチごとの見出し（採用 / 却下の件数と一括退避）。 */
+function BatchHeader({
+  group,
+  onRetreat,
+}: {
+  group: PromptBatchGroup
+  onRetreat: () => void
+}) {
+  const title = group.batch || 'バッチ'
+  return (
+    <div
+      data-promptlab-batch-header
+      className="mb-0.5 flex flex-wrap items-center gap-2 rounded-md bg-[var(--surface)] px-2 py-1"
+    >
+      <span className="min-w-0 truncate text-[11px] font-semibold text-[var(--text-primary)]">
+        {title}
+      </span>
+      <span
+        data-promptlab-take-counts
+        className="text-[11px] tabular-nums text-[var(--text-tertiary)]"
+      >
+        採用 <span className="font-semibold text-[var(--text-primary)]">{group.adopted}</span>
+        {' / '}
+        却下 <span className="font-semibold text-[var(--text-primary)]">{group.rejected}</span>
+      </span>
+      <Button
+        size="xs"
+        variant="outline"
+        className="ml-auto"
+        disabled={group.rejected === 0 || !group.batchPath}
+        aria-label={`「${title}」の却下をすべてまとめて退避`}
+        title="却下にしたクリップを clips/_old へ移す（削除しません）"
+        onClick={onRetreat}
+      >
+        却下をすべてまとめて退避
+      </Button>
     </div>
   )
 }

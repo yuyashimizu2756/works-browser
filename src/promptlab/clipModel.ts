@@ -1,4 +1,4 @@
-import type { PromptItem } from '../api'
+import type { PromptItem, TakeStatus } from '../api'
 import type { PromptMediaItem } from './PromptMediaRow'
 
 /**
@@ -25,6 +25,10 @@ export type PromptLabClip = PromptMediaItem & {
   reference?: string | null
   /** `index.json` の `face_sim`。 */
   faceSim?: number | null
+  /** #166: バッチ内の id（`index.json` の状態更新に使う）。 */
+  takeId?: string
+  /** #166: 採用 / 却下。未指定は neutral。 */
+  status?: TakeStatus
 }
 
 /** 一覧の見出し。バッチ名があれば「バッチ / id」にする。 */
@@ -63,6 +67,8 @@ export function promptLabClipFromItem(item: PromptItem): PromptLabClip {
     clips: item.clips,
     reference: item.reference,
     faceSim: item.face_sim,
+    takeId: item.id,
+    status: item.status,
   }
 }
 

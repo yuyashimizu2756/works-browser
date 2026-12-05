@@ -10,6 +10,7 @@ use crate::index::db::{
     self, Collection, PromptUnit, PromptUnitFilter, PromptUnitInput, PromptUnitPage,
     PromptUnitPatch, PromptUnitVersion,
 };
+use crate::promptlab::takes::{self, RetreatResult, TakeStatus};
 use crate::AppState;
 
 use super::open;
@@ -276,4 +277,57 @@ pub fn reorder_collection_items(
 #[tauri::command]
 pub fn chunk_prompt(text: String) -> Vec<crate::promptlab::Chunk> {
     crate::promptlab::chunk_prompt(&text)
+}
+
+/// #166: `batch_path` が設定済みの `prompt_roots` の中にあることを確かめる。
+///
+/// 採用 / 退避は実ファイルを動かすため、UI から渡された任意のパスを
+/// そのまま使わない。
+fn prompt_batch_path(
+    state: &State<'_, AppState>,
+    batch_path: &str,
+) -> Result<std::path::PathBuf, String> {
+    let config = crate::config::load(&state.config_path);
+    let path = std::path::PathBuf::from(batch_path);
+    if !path.is_dir() {
+        return Err("バッチフォルダが見つかりません".to_string());
+    }
+    if !crate::promptlab::media::within_roots(&config.prompt_roots, &path) {
+        return Err("プロンプトのフォルダの外は操作できません".to_string());
+    }
+    Ok(path)
+}
+
+/// #166: テイクの状態（adopted / rejected / neutral）を `index.json` へ追記する。
+#[tauri::command]
+pub fn set_take_status(
+    state: State<'_, AppState>,
+    batch_path: String,
+    id: String,
+    status: String,
+) -> Result<TakeStatus, String> {
+    let status = TakeStatus::parse(&status).ok_or_else(|| format!("不明な状態です: {status}"))?;
+    let batch = prompt_batch_path(&state, &batch_path)?;
+    takes::set_status(&batch, &id, status)?;
+    Ok(status)
+}
+
+/// #166: 却下したテイクのクリップを `clips/_old/` へまとめて移す（削除しない）。
+#[tauri::command]
+pub fn retreat_rejected_takes(
+    state: State<'_, AppState>,
+    batch_path: String,
+) -> Result<RetreatResult, String> {
+    let batch = prompt_batch_path(&state, &batch_path)?;
+    takes::retreat_rejected(&batch)
+}
+
+/// #166: 直前の退避を 1 回だけ取り消す。
+#[tauri::command]
+pub fn undo_retreat(
+    state: State<'_, AppState>,
+    batch_path: String,
+) -> Result<RetreatResult, String> {
+    let batch = prompt_batch_path(&state, &batch_path)?;
+    takes::undo_retreat(&batch)
 }

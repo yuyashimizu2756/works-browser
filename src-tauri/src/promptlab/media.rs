@@ -83,7 +83,7 @@ fn decode_request_path(token: &str) -> Option<PathBuf> {
 /// `candidate` が `roots` のどれかの下（または同じ場所）にあるか。
 ///
 /// 実体を `canonicalize` してから比較する（シンボリックリンク・`..` を解決済み）。
-fn within_roots(roots: &[String], candidate: &Path) -> bool {
+pub(crate) fn within_roots(roots: &[String], candidate: &Path) -> bool {
     let Ok(candidate) = candidate.canonicalize() else {
         return false;
     };
