@@ -243,6 +243,10 @@ export type H3Result = {
   bytes: number
   label: string
   at: number
+  /** #155: 保存先のバッチ名（旧形式は null）。 */
+  batch: string | null
+  /** #155: 対応する `prompts/<id>.txt` の絶対パス（旧形式は null）。 */
+  prompt_path: string | null
 }
 
 /** #123: `h3_start` の入力。 */
@@ -648,6 +652,8 @@ export type AppConfig = {
   comfy_workflows_dir: string
   /** #123: 工房の生成結果（テイク）を置くフォルダ。空なら REAL 生成できない。 */
   comfy_output_dir: string
+  /** #155: 生成結果を入れるバッチフォルダ名。空なら日付＋連番で自動。 */
+  comfy_batch_name: string
   /** #123: H3 の API 形式 workflow テンプレートのパス。 */
   comfy_template_path: string
   /** #137: H3 テンプレートの置き場。空なら一覧を出さない。 */
@@ -770,6 +776,8 @@ export type SettingsPatch = {
   comfy_workflows_dir?: string
   /** #123: 工房の生成結果フォルダ・H3 テンプレート・参照画像・DEMO。 */
   comfy_output_dir?: string
+  /** #155: 生成結果を入れるバッチフォルダ名（空 = 自動）。 */
+  comfy_batch_name?: string
   comfy_template_path?: string
   /** #137: H3 テンプレートの置き場。 */
   comfy_template_dir?: string

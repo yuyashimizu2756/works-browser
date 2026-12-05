@@ -75,6 +75,8 @@ pub struct SettingsPatch {
     pub comfy_workflows_dir: Option<String>,
     /// #123: 工房の生成結果を置くフォルダ（空 = 未設定）。
     pub comfy_output_dir: Option<String>,
+    /// #155: 生成結果を入れるバッチフォルダ名（空 = 日付＋連番で自動）。
+    pub comfy_batch_name: Option<String>,
     /// #123: H3 の API 形式 workflow テンプレートのパス。
     pub comfy_template_path: Option<String>,
     /// #137: H3 テンプレートの置き場（空 = 未設定）。
@@ -165,6 +167,9 @@ pub fn update(
     }
     if let Some(value) = &patch.comfy_output_dir {
         app.comfy_output_dir = value.clone();
+    }
+    if let Some(value) = &patch.comfy_batch_name {
+        app.comfy_batch_name = value.clone();
     }
     if let Some(value) = &patch.comfy_template_path {
         app.comfy_template_path = value.clone();

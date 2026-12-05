@@ -23,6 +23,7 @@ import {
   randomSeed,
 } from '../lib/h3'
 import { formatPromptWeight, type PromptChip, type PromptComposition } from './composition'
+import { refreshPromptScan } from './promptScan'
 
 /** チップを H3 に渡す 1 本の文章にする。weight はプロトタイプと同じ括弧記法。 */
 export function composePromptText(chips: readonly PromptChip[], separator = ' '): string {
@@ -108,7 +109,11 @@ export function H3GenerationPanel({
     void listen<H3Job>('h3://done', (event) => {
       if (disposed) return
       setJob(event.payload)
-      if (event.payload.state === 'done') void reloadResults()
+      if (event.payload.state === 'done') {
+        void reloadResults()
+        // #155: 保存したバッチを工房のクリップ一覧へすぐ反映する。
+        if (event.payload.results.length > 0) void refreshPromptScan()
+      }
     }).then((stop) => {
       unlistenDone = stop
     })

@@ -109,6 +109,9 @@ pub struct AppConfig {
     pub comfy_workflows_dir: String,
     /// #123: 工房の生成結果（テイク）を置くフォルダ。空なら REAL 生成できない。
     pub comfy_output_dir: String,
+    /// #155: 生成結果を入れるバッチフォルダの名前。空なら日付＋連番
+    /// （`YYYYMMDD_a` → `_b` …）を自動で決める。
+    pub comfy_batch_name: String,
     /// #123: H3 の API 形式 workflow（ref2v）テンプレートのパス。
     /// 空なら REAL 生成できない（DEMO は動く）。
     pub comfy_template_path: String,
@@ -163,6 +166,7 @@ impl Default for AppConfig {
             comfy_url: DEFAULT_COMFY_URL.to_string(),
             comfy_workflows_dir: String::new(),
             comfy_output_dir: String::new(),
+            comfy_batch_name: String::new(),
             comfy_template_path: String::new(),
             comfy_template_dir: String::new(),
             comfy_ref_image: String::new(),
@@ -272,6 +276,9 @@ impl AppConfig {
         // #123: 出力フォルダ・テンプレート・参照画像は前後の空白だけ落とす。
         // パスの存在確認は生成開始時に行い、設定はユーザーの入力を勝手に書き換えない。
         self.comfy_output_dir = self.comfy_output_dir.trim().to_string();
+        // #155: バッチ名はフォルダ名なので前後の空白だけ落とす。不正な文字は
+        // 保存時に `_` へ置き換える（ユーザーの入力を勝手に書き換えない）。
+        self.comfy_batch_name = self.comfy_batch_name.trim().to_string();
         self.comfy_template_path = self.comfy_template_path.trim().to_string();
         self.comfy_template_dir = self.comfy_template_dir.trim().to_string();
         self.comfy_ref_image = self.comfy_ref_image.trim().to_string();
@@ -452,6 +459,7 @@ mod tests {
             comfy_url: "http://127.0.0.1:9000".to_string(),
             comfy_workflows_dir: r"ComfyUI\user\default\workflows".to_string(),
             comfy_output_dir: r"X:\out\lab".to_string(),
+            comfy_batch_name: "night_shift".to_string(),
             comfy_template_path: r"X:\work\h3_api.json".to_string(),
             comfy_template_dir: r"X:\work\templates".to_string(),
             comfy_ref_image: "ref_image_1.png".to_string(),
