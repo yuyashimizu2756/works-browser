@@ -99,8 +99,8 @@ gh release edit v0.1.0 --draft=false --title "works-browser v0.1.0"
 
 | 症状 | 対処 |
 |---|---|
-| ffmpeg の取得で失敗 | `release.yml` の「Prepare ffmpeg sidecar」を再実行。gyan.dev が落ちている場合は手動でアップロードした artifact を使う |
-| ffmpeg の SHA-256 / サイズ不一致 | 配布元の差し替えか、`FFMPEG_URL` ~ `FFMPEG_SIZE` の更新漏れ。公開 checksum を確認し、[release.md](./release.md) の「ffmpeg sidecar の更新手順」で 3 点を揃える（**検証は失敗させるので、警告で続行しない**） |
+| ffmpeg の取得で失敗 | 自動で最大 3 回（5s / 15s / 45s）リトライし、だめなら代替ミラーへ切り替わる（#197）。それでも落ちたらログの `ffmpeg fetch failed:` 行で URL と HTTP ステータスを確認する。全滅時は「Prepare ffmpeg sidecar」を再実行するか、手動でアップロードした artifact を使う |
+| ffmpeg の SHA-256 / サイズ不一致 | 配布元の差し替えか、`FFMPEG_URL` ~ `FFMPEG_SIZE`（ミラーなら `FFMPEG_MIRROR_*`）の更新漏れ。公開 checksum を確認し、[release.md](./release.md) の「ffmpeg sidecar の更新手順」で取得元ごとに 3 点を揃える（**検証は失敗させるので、警告で続行しない**） |
 | `tauri build` で失敗 | ローカルで同じ手順を再現（[build.md](./build.md)）。Rust のキャッシュ起因なら Actions のキャッシュを削除 |
 | draft が既にある | tauri-action が既存 draft を更新するので、そのまま publish してよい |
 

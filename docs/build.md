@@ -21,7 +21,8 @@ Tauri はターゲットトリプル付きのファイル名を要求するた�
 配布元から取得するか、既存の ffmpeg をコピーして配置します。
 
 ```powershell
-# 既定: gyan.dev のバージョン固定 zip を取得し、公開 SHA-256 とサイズを検証して配置する
+# 既定: gyan.dev のバージョン固定 zip を取得し、公開 SHA-256 とサイズを検証して配置する。
+# 取得に失敗したときは自動でリトライし、だめなら代替ミラー（バージョン固定 URL）へ切り替わる
 powershell -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1
 
 # 手元の ffmpeg を使う場合（-SourceSha256 を渡すとその exe も照合する）
@@ -39,8 +40,10 @@ Copy-Item '<Projects>\08_media_tools\media-tools\bin\ffmpeg.exe' `
 
 ffmpeg が無い場合は `scripts/fetch-ffmpeg.ps1` の既定動作を使ってください。gyan.dev の
 バージョン固定 ZIP（例: `ffmpeg-9.1-essentials_build.zip`）を取得し、公開 SHA-256 と
-サイズを検証してから `bin\ffmpeg.exe` を配置します。URL・ハッシュ・サイズの更新手順は
-[release.md](./release.md) の「ffmpeg sidecar の更新手順」を参照。
+サイズを検証してから `bin\ffmpeg.exe` を配置します。gyan.dev が落ちているときは、固定
+SHA-256・サイズを持つ代替ミラー（BtbN のバージョン固定リリース）へ自動で切り替わります。
+URL・ハッシュ・サイズの更新手順は [release.md](./release.md) の「ffmpeg sidecar の更新手順」
+を参照。
 
 確認:
 
