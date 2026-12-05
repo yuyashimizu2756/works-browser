@@ -84,7 +84,7 @@ git push origin v0.1.0
 
 ```powershell
 gh release view v0.1.0            # 添付物の一覧を確認
-gh release download v0.1.0 -D D:\Temp\Blender\works-browser-v0.1.0   # 中身の確認（任意）
+gh release download v0.1.0 -D <Temp>\Blender\works-browser-v0.1.0   # 中身の確認（任意）
 gh release edit v0.1.0 --draft=false --title "works-browser v0.1.0"
 ```
 

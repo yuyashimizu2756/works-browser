@@ -13,20 +13,20 @@ D ドライブに整理した作品フォルダ群（Blender / ComfyUI の生成
 
 | ルート候補 | ファイル | 動画 | 画像 | サイズ | 既定 |
 |---|---:|---:|---:|---:|---|
-| `D:\Media\Gamma` | 41,855 | 1,770 | 28,601 | 10.3 GB | ✅ |
-| `D:\Media\Alpha` | 2,104 | 70 | 2,019 | 4.4 GB | ✅ |
-| `D:\Media\Delta` | 1,041 | 0 | 1,041 | 0.3 GB | ✅ |
-| `D:\Media\Beta` | 889 | 0 | 869 | 0.9 GB | ✅ |
-| `D:\Media\Epsilon` | 201 | 0 | 201 | 0.2 GB | ✅ |
-| `D:\Media\Gamma` | 57 | 42 | 0 | 40.1 GB | ✅ |
-| `D:\Projects\Blender\03_generated` | 107 | 50 | 23 | 0.2 GB | ✅ |
-| `D:\ComfyUI\output` | 391 | 357 | 34 | 0.6 GB | ✅ |
-| `D:\ComfyUI\input` | 1,371 | 96 | 1,268 | 9.9 GB | 任意 |
+| `<Media>\Gamma` | 41,855 | 1,770 | 28,601 | 10.3 GB | ✅ |
+| `<Media>\Alpha` | 2,104 | 70 | 2,019 | 4.4 GB | ✅ |
+| `<Media>\Delta` | 1,041 | 0 | 1,041 | 0.3 GB | ✅ |
+| `<Media>\Beta` | 889 | 0 | 869 | 0.9 GB | ✅ |
+| `<Media>\Epsilon` | 201 | 0 | 201 | 0.2 GB | ✅ |
+| `<Media>\Gamma` | 57 | 42 | 0 | 40.1 GB | ✅ |
+| `<Projects>\Blender\03_generated` | 107 | 50 | 23 | 0.2 GB | ✅ |
+| `<ComfyUI>\output` | 391 | 357 | 34 | 0.6 GB | ✅ |
+| `<ComfyUI>\input` | 1,371 | 96 | 1,268 | 9.9 GB | 任意 |
 | `D:\Backup\ComfyUI` | 220 | 139 | 50 | 0.7 GB | 任意 |
-| `D:\ComfyUI\models` 等 | 111,531 | — | — | 389.7 GB | ❌ 除外 |
+| `<ComfyUI>\models` 等 | 111,531 | — | — | 389.7 GB | ❌ 除外 |
 
 注意:
-- `D:\Projects\Blender\04_comfy_output` は `D:\ComfyUI\output` と同一内容（重複）。**同一実体のパスを検出して片方だけ索引**する。
+- `<Projects>\Blender\04_comfy_output` は `<ComfyUI>\output` と同一内容（重複）。**同一実体のパスを検出して片方だけ索引**する。
 - 合計 **約 6.5 万ファイル / 66 GB**（モデル類を除く）。うち実際に表示するのは画像・動画のみ。
 
 **作品の単位**: ルートごとに「第 1 階層 / 第 2 階層 / フラット」を選べる（例: `ComfyUI\output\series1495\...` は第 1 階層、`Media\\Gamma\<作品名>\...` も第 1 階層）。
@@ -40,7 +40,7 @@ D ドライブに整理した作品フォルダ群（Blender / ComfyUI の生成
 | 索引 | **rusqlite**（bundled SQLite, WAL） | 6.5 万件の挿入・検索を同期実行でも高速。ファイル 1 個で完結 |
 | 走査/並列 | rayon + walkdir + tokio | CPU 全コアでハッシュ・寸法取得 |
 | サムネイル（画像） | `image` + `webp` crate | ffmpeg 不要で高速 |
-| サムネイル（動画） | **ffmpeg sidecar** | 既存の `D:\Projects\08_media_tools\media-tools\bin\ffmpeg.exe` を同梱可 |
+| サムネイル（動画） | **ffmpeg sidecar** | 既存の `<Projects>\08_media_tools\media-tools\bin\ffmpeg.exe` を同梱可 |
 | 監視 | `notify` + `notify-debouncer-full` | 追加・削除をネイティブイベントで受ける |
 | 配信 | Tauri asset protocol（Range 対応）/ 独自 URI スキーム | 10GB の mkv でもシーク可、メモリに載せない |
 | 状態 | zustand + TanStack Query | IPC 結果のキャッシュ管理 |

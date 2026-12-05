@@ -184,7 +184,7 @@ npm run visual:check -- --strict
      無ければその場でエラーにする。自動オープンが壊れて背景が撮れても、差分 0% で
      通ってしまうことがない
    - シールド: `/?bench=24&shield=1`
-4. `D:\Projects\visual\<name>.png` に保存
+4. `<Projects>\visual\<name>.png` に保存
 5. 前回の `<name>.png` とピクセル単位で比較し、差が **2% 超**なら警告
 
 出力先は `VISUAL_OUT_DIR` で変更できます。比較用に次のファイルも残します。
@@ -193,7 +193,7 @@ npm run visual:check -- --strict
 - `<name>.diff.png` … 差分を赤で塗った画像（サイズが同じ場合のみ）
 
 初回は baseline を作るだけです。レイアウトを意図的に変えたときは、`.png` を削除するか
-`D:\Projects\visual` を退避してから撮り直してください。**CI には載せません**（Chrome と
+`<Projects>\visual` を退避してから撮り直してください。**CI には載せません**（Chrome と
 フォントの差で不安定になるため）。
 
 ## 5. カバレッジ

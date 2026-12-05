@@ -372,7 +372,9 @@ brand `#7c6cff` on `--bg` **5.13:1**（いずれも 4.5:1 以上）。
 | `favorite_folders` | `id` / `parent_id`（NULL = 最上位）/ `name` / `sort_order` / `created_at`。スキーマ v15 |
 | `favorite_folder_items` | `folder_id` / `file_id` / `created_at` の多対多。**所属はこの表だけが正**（スキーマ v16） |
 | `files.favorite` | どれかのフォルダに入っている、または未分類のお気に入り（★の塗りと `favorite=1` の絞り込み） |
-| `files.favorite_folder_id` | v15 の単一所属。**v16 以降は読まない・書かない**（列だけ残す） |
+| `files.favorite_folder_id` | v15 の単一所属。**v16 以降は読み取りに使わない**（#149 の復元で代表フォルダをミラーするだけ） |
+| `favorite_paths` | 正規化した絶対パス / 代表フォルダ / 現在の `file_id` / 作成日時。スキーマ v19（#149） |
+| `favorite_path_folders` | パスとフォルダの多対多。`favorite_paths` を消す・移すと追随（スキーマ v19） |
 | `config.json` の `last_favorite_folder` | 最後に使ったフォルダ。NULL = 未分類 |
 
 - **未分類** = `favorite = 1` かつ `favorite_folder_items` に行が無いファイル
@@ -387,6 +389,10 @@ brand `#7c6cff` on `--bg` **5.13:1**（いずれも 4.5:1 以上）。
   `folder_id` を足した `set_file_favorite`（★の 1 クリック互換）
 - マイグレーション v16 は既存の `favorite_folder_id IS NOT NULL`（`favorite = 1` のみ）を
   `favorite_folder_items` へ移す
+- #149: ルート変更・再走査で `files` 行が作り直されても失わないよう、お気に入りは
+  `favorite_paths`（正規化した絶対パス）でも保持する。パスが見つからない間は記録を
+  消さず、UI に「見つかりません」（`list_missing_favorite_paths`）を出す。同じパスが
+  戻ると走査・監視が自動で再リンクする
 
 #### ★の操作（ブラウザ / Civitai のコレクション方式）
 
@@ -510,7 +516,7 @@ Phase 1 で削った操作はありません。ヘッダーのテキストボタ
   長押し・遅延 GET（#13）、`tests/lightbox-readability.test.tsx` で星のコントラスト・
   キー案内・通知キュー・スライドショー 1 個・幅 800 の位置表示（#15））
 - `npm run build`
-- `npm run visual:check`（headless Chrome。`D:\Projects\visual`）
+- `npm run visual:check`（headless Chrome。`<Projects>\visual`）
   - ライブラリは **1280×800 と 1920×1080** の 2 サイズ（`library-1280x800.png` /
     `library-1920x1080.png`、デモ画像版は `library-demo-*`）
   - 空状態 4 種は **1280×800**（`empty-roots.png` / `empty-smart.png` /
