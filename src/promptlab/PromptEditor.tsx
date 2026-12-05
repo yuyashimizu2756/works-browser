@@ -3,7 +3,8 @@
  *
  * - 行 = ブロック。役割色ドット＋ラベル、行内編集（自動で高さが伸びる）
  * - ドラッグ / Alt+↑↓ で並べ替え、チェックで無効化、行メニュー
- *   （weight / 複製 / 削除 / 候補に保存）
+ *   （weight / 下に行を追加 / 複製 / 削除 / 候補に保存）
+ * - 一覧の末尾と行メニューから空の行を追加できる（#222）
  * - `Enter` でカーソル位置を分割、空行の `Backspace` で前の行と結合
  * - 候補ペインからのドラッグをその位置へ挿入
  * - 範囲選択 → フローティングツールバー（候補に保存 / weight / 無効化）
@@ -49,6 +50,7 @@ import {
   blocksSignature,
   duplicateBlock,
   effectivePrompt,
+  insertBlockAt,
   mergeBlockIntoPrevious,
   moveBlockBeside,
   moveBlockBy,
@@ -680,6 +682,28 @@ export function PromptEditor({
     [currentDocument, onDemote, originalDocument, storageKey],
   )
 
+  /* #222: 一覧の末尾 / 任意の行の直後へ空の行を足し、その行へカーソルを置く。 */
+  const handleAppendBlock = useCallback(() => {
+    const result = insertBlockAt(blocksRef.current, blocksRef.current.length)
+    commit(result.blocks, { id: result.block.id, offset: 0 })
+    onStatusRef.current?.('行を追加しました')
+  }, [commit])
+
+  const handleInsertBlockBelow = useCallback(
+    (block: PromptBlock) => {
+      const index = blocksRef.current.findIndex((entry) => entry.id === block.id)
+      if (index < 0) {
+        setOpenMenu(null)
+        return
+      }
+      const result = insertBlockAt(blocksRef.current, index + 1)
+      commit(result.blocks, { id: result.block.id, offset: 0 })
+      setOpenMenu(null)
+      onStatusRef.current?.('下に行を追加しました')
+    },
+    [commit],
+  )
+
   /* #206: セリフの操作。時刻は `MM:SS.s` に正規化して保存する。 */
   const handleAddDialogue = useCallback(() => {
     const result = addDialogueLine(dialogueRef.current)
@@ -827,7 +851,7 @@ export function PromptEditor({
       >
         {draft.length === 0 ? (
           <p className="m-0 rounded-lg border border-dashed border-[var(--line-strong)] px-3 py-6 text-center text-xs text-[var(--text-tertiary)]">
-            ブロックがありません。右の候補からドラッグするか、下の入力から書き始めてください。
+            ブロックがありません。右の候補からドラッグするか、『＋ 行を追加』から書けます。
           </p>
         ) : (
           <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="プロンプトブロック">
@@ -996,6 +1020,17 @@ export function PromptEditor({
             })}
           </ul>
         )}
+
+        {/* #222: 末尾の「＋ 行を追加」。0 件のときも空状態の案内の下に出す。 */}
+        <button
+          type="button"
+          onClick={handleAppendBlock}
+          aria-label="＋ 行を追加"
+          title="末尾に空の行を追加"
+          className="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-[var(--line-strong)] px-2 py-1 text-[11px] text-[var(--text-tertiary)] hover:border-[var(--brand)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+        >
+          ＋ 行を追加
+        </button>
 
         {/* #206: セリフ・音声指示は本文ブロックとは別枠。 */}
         <section
@@ -1199,6 +1234,7 @@ export function PromptEditor({
             commit(result.blocks, result.block ? { id: result.block.id, offset: 0 } : null)
             setOpenMenu(null)
           }}
+          onInsertBelow={() => handleInsertBlockBelow(open)}
           onSaveCandidate={() => handleSaveCandidate(open.text, open.role)}
           onDelete={() => {
             commit(removeBlock(blocksRef.current, open.id))
@@ -1232,7 +1268,7 @@ export function PromptEditor({
 /* ------------------------------------------------------------------ 行メニュー */
 
 const MENU_WIDTH = 272
-const MENU_HEIGHT = 250
+const MENU_HEIGHT = 300
 const MENU_MARGIN = 12
 
 function panelPosition(anchor: DOMRect): { left: number; top: number } {
@@ -1256,6 +1292,7 @@ function BlockMenu({
   onClose,
   onChangeWeight,
   onDuplicate,
+  onInsertBelow,
   onSaveCandidate,
   onDelete,
 }: {
@@ -1264,6 +1301,7 @@ function BlockMenu({
   onClose: () => void
   onChangeWeight: (weight: number) => void
   onDuplicate: () => void
+  onInsertBelow: () => void
   onSaveCandidate: () => void
   onDelete: () => void
 }) {
@@ -1334,6 +1372,14 @@ function BlockMenu({
         className="mt-1.5 w-full accent-[var(--brand)]"
       />
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onInsertBelow}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--line-strong)] px-2 text-xs text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--text-primary)]"
+        >
+          <Plus className="size-3.5" aria-hidden="true" />
+          下に行を追加
+        </button>
         <button
           type="button"
           onClick={onDuplicate}
