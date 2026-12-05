@@ -57,6 +57,7 @@ import {
 } from '../library/comfy'
 import { pickFolders } from '../library/rootPicker'
 import { applyPromptScan, failPromptScan } from '../promptlab/promptScan'
+import { outputDirWarning } from '../promptlab/outputRoot'
 import { TemplatePickerDialog } from '../promptlab/TemplatePickerDialog'
 import { templateStemFromPath } from '../promptlab/templates'
 import {
@@ -98,6 +99,8 @@ const FALLBACK_SETTINGS: AppSettings = {
     comfy_url: 'http://127.0.0.1:8188',
     comfy_workflows_dir: '',
     comfy_output_dir: '',
+    comfy_batch_name: '',
+    output_layout: 'batch',
     comfy_template_path: '',
     comfy_template_dir: '',
     comfy_ref_image: '',
@@ -198,6 +201,9 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const comfyStatusSeq = useRef(0)
   // #123: H3 の生成（結果フォルダ・テンプレート・参照画像・DEMO）
   const [comfyOutputDir, setComfyOutputDir] = useState('')
+  // #155: 生成結果を入れるバッチフォルダ（空 = 日付＋連番で自動）
+  const [comfyBatchName, setComfyBatchName] = useState('')
+  const [outputLayout, setOutputLayout] = useState<'batch' | 'flat'>('batch')
   const [comfyTemplateDir, setComfyTemplateDir] = useState('')
   // #139: テンプレート選択モーダル（工房と共用）。
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
@@ -239,6 +245,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setComfyWorkflowsDir(next.config.comfy_workflows_dir)
     setPromptRoots(next.config.prompt_roots ?? [])
     setComfyOutputDir(next.config.comfy_output_dir)
+    setComfyBatchName(next.config.comfy_batch_name)
+    setOutputLayout(next.config.output_layout === 'flat' ? 'flat' : 'batch')
     setComfyTemplateDir(next.config.comfy_template_dir)
     setComfyRefImage(next.config.comfy_ref_image)
     setComfyRefImage2(next.config.comfy_ref_image2)
@@ -324,6 +332,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       comfyUrl.trim() !== config.comfy_url ||
       comfyWorkflowsDir.trim() !== config.comfy_workflows_dir ||
       comfyOutputDir.trim() !== config.comfy_output_dir ||
+      comfyBatchName.trim() !== config.comfy_batch_name ||
+      outputLayout !== (config.output_layout === 'flat' ? 'flat' : 'batch') ||
       comfyTemplateDir.trim() !== config.comfy_template_dir ||
       comfyRefImage.trim() !== config.comfy_ref_image ||
       comfyRefImage2.trim() !== config.comfy_ref_image2 ||
@@ -333,6 +343,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     cacheLimit,
     comfyDemo,
     comfyOutputDir,
+    comfyBatchName,
+    outputLayout,
     comfyRefImage,
     comfyRefImage2,
     comfyTemplateDir,
@@ -347,6 +359,11 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     startHidden,
     backgroundThumbs,
   ])
+
+  const outputWarning = useMemo(
+    () => outputDirWarning(comfyOutputDir, promptRoots, outputLayout),
+    [comfyOutputDir, promptRoots, outputLayout],
+  )
 
   const save = useCallback(async () => {
     setSaving(true)
@@ -365,6 +382,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         show_intermediate_files: showIntermediate,
         ...comfySettingsPatch(comfyUrl, comfyWorkflowsDir),
         comfy_output_dir: comfyOutputDir.trim(),
+        comfy_batch_name: comfyBatchName.trim(),
+        output_layout: outputLayout,
         comfy_template_dir: comfyTemplateDir.trim(),
         comfy_ref_image: comfyRefImage.trim(),
         comfy_ref_image2: comfyRefImage2.trim(),
@@ -399,6 +418,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     cacheLimit,
     comfyDemo,
     comfyOutputDir,
+    comfyBatchName,
+    outputLayout,
     comfyRefImage,
     comfyRefImage2,
     comfyTemplateDir,
@@ -1441,6 +1462,40 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   onChange={(event) => setComfyOutputDir(event.target.value)}
                 />
               </label>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">バッチ名</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyBatchName}
+                  placeholder="空なら日付＋連番（例: 20261205_a）"
+                  aria-label="生成結果を入れるバッチフォルダ名"
+                  spellCheck={false}
+                  onChange={(event) => setComfyBatchName(event.target.value)}
+                />
+              </label>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">保存形式</span>
+                <select
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-black/25 px-2 text-xs text-foreground"
+                  value={outputLayout}
+                  aria-label="生成結果の保存形式"
+                  onChange={(event) =>
+                    setOutputLayout(event.target.value === 'flat' ? 'flat' : 'batch')
+                  }
+                >
+                  <option value="batch">バッチ（工房のクリップ一覧に出る）</option>
+                  <option value="flat">フラット（従来のジョブフォルダ）</option>
+                </select>
+              </label>
+              {outputWarning && (
+                <p
+                  role="status"
+                  className="m-0 flex items-start gap-1.5 rounded-md border border-[var(--line)] bg-black/20 px-2 py-1.5 text-[11px] leading-relaxed text-warning"
+                >
+                  <Info className="mt-0.5 size-3 flex-none" aria-hidden="true" />
+                  {outputWarning}
+                </p>
+              )}
               <label className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="w-24 flex-none text-muted-foreground">置き場</span>
                 <Input

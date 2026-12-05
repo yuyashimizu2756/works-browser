@@ -41,6 +41,8 @@ const CONFIG: AppConfig = {
   comfy_url: 'http://127.0.0.1:8188',
   comfy_workflows_dir: '',
   comfy_output_dir: '',
+  comfy_batch_name: '',
+  output_layout: 'batch',
   comfy_template_path: '',
   comfy_template_dir: '',
   comfy_ref_image: '',

@@ -56,6 +56,10 @@ pub struct H3Result {
     pub label: String,
     /// 作成日時（ミリ秒）。
     pub at: u64,
+    /// #155: 保存したバッチフォルダの名前（旧形式は `None`）。
+    pub batch: Option<String>,
+    /// #155: 対応する `prompts/<id>.txt` の絶対パス（旧形式は `None`）。
+    pub prompt_path: Option<String>,
 }
 
 /// UI に返すジョブの状態。
@@ -707,7 +711,252 @@ fn safe_file_name(name: &str) -> Option<String> {
     }
 }
 
+/// #155: プロンプトから作る slug の最大長。
+const MAX_SLUG_LEN: usize = 48;
+/// #155: 固定バッチ名の最大長（Windows のパス長を圧迫しない範囲）。
+const MAX_BATCH_NAME_LEN: usize = 64;
+
+/// #155: バッチ名の連番部分（0 → `a`、25 → `z`、26 → `aa`）。
+pub(crate) fn batch_letters(index: usize) -> String {
+    let mut value = index + 1;
+    let mut out = Vec::new();
+    while value > 0 {
+        value -= 1;
+        out.push(b'a' + (value % 26) as u8);
+        value /= 26;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// 1970-01-01 からの日数（UTC）を西暦の年月日へ直す（Howard Hinnant の式）。
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if month <= 2 { year + 1 } else { year } as i32,
+        month as u32,
+        day as u32,
+    )
+}
+
+/// UNIX 秒を `YYYYMMDD` にする（テスト対象の純関数。UTC）。
+pub(crate) fn date_stamp_from_unix(seconds: i64) -> String {
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    format!("{year:04}{month:02}{day:02}")
+}
+
+/// #155: バッチ名に使う今日の日付。Windows ではローカル時刻で作る
+/// （深夜の生成が前日扱いにならないように）。
+#[cfg(windows)]
+fn local_date_stamp() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+    let mut time = SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    // SAFETY: `GetLocalTime` は有効な SYSTEMTIME へのポインタだけを書く。
+    unsafe { GetLocalTime(&mut time) };
+    if time.wYear == 0 {
+        return utc_date_stamp();
+    }
+    format!("{:04}{:02}{:02}", time.wYear, time.wMonth, time.wDay)
+}
+
+#[cfg(not(windows))]
+fn local_date_stamp() -> String {
+    utc_date_stamp()
+}
+
+fn utc_date_stamp() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    date_stamp_from_unix(seconds)
+}
+
+/// #155: 設定の固定バッチ名をフォルダ名として安全な形へ寄せる。
+/// 空・`.`・`..` は `None`（自動名に落とす）。
+pub(crate) fn sanitize_batch_name(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    let out = out.trim().trim_end_matches(['.', ' ']).trim();
+    if out.is_empty() || out == "." || out == ".." {
+        return None;
+    }
+    Some(out.chars().take(MAX_BATCH_NAME_LEN).collect())
+}
+
+/// #155: 同じ日に複数バッチを作るときの自動名（`YYYYMMDD_a` → `_b` …）。
+fn auto_batch_name(root: &Path, date: &str) -> String {
+    for index in 0..10_000 {
+        let name = format!("{date}_{}", batch_letters(index));
+        if !root.join(&name).exists() {
+            return name;
+        }
+    }
+    format!("{date}_overflow")
+}
+
+fn batch_name_for(config: &AppConfig, root: &Path) -> String {
+    sanitize_batch_name(&config.comfy_batch_name)
+        .unwrap_or_else(|| auto_batch_name(root, &local_date_stamp()))
+}
+
+/// #155: プロンプト先頭から作る英数字 slug。日本語だけなら `None`（`take_<n>` に落とす）。
+pub(crate) fn slug_from_prompt(prompt: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in prompt.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if separator && !out.is_empty() {
+                out.push('_');
+            }
+            separator = false;
+            out.push(ch.to_ascii_lowercase());
+            if out.len() >= MAX_SLUG_LEN {
+                break;
+            }
+        } else {
+            separator = true;
+        }
+    }
+    let out = out.trim_matches('_').to_string();
+    (!out.is_empty()).then_some(out)
+}
+
+fn clip_dir_has_prefix(dir: &Path, id: &str) -> bool {
+    let prefix = format!("{}_", id.to_lowercase());
+    fs::read_dir(dir).is_ok_and(|read| {
+        read.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .starts_with(&prefix)
+        })
+    })
+}
+
+fn id_in_use(batch_dir: &Path, id: &str) -> bool {
+    batch_dir.join("prompts").join(format!("{id}.txt")).exists()
+        || clip_dir_has_prefix(&batch_dir.join("clips"), id)
+}
+
+/// バッチ内で重ならない id を返す（重複は `_2`, `_3` …）。
+fn unique_id(batch_dir: &Path, base: &str) -> String {
+    let mut candidate = base.to_string();
+    let mut counter = 2;
+    while id_in_use(batch_dir, &candidate) {
+        candidate = format!("{base}_{counter}");
+        counter += 1;
+    }
+    candidate
+}
+
+/// 日本語だけのプロンプト用の `take_<n>`。既存と重ならない最小の n を選ぶ。
+fn fallback_take_id(batch_dir: &Path) -> String {
+    for number in 1.. {
+        let id = format!("take_{number}");
+        if !id_in_use(batch_dir, &id) {
+            return id;
+        }
+    }
+    "take".to_string()
+}
+
+/// `index.json` を読む。壊れていたら上書きせず、退避してから空で作り直す。
+fn read_index(batch_dir: &Path) -> Vec<Value> {
+    let path = batch_dir.join("index.json");
+    let Ok(bytes) = fs::read(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_slice::<Vec<Value>>(&bytes) {
+        Ok(entries) => entries,
+        Err(_) => {
+            let backup = batch_dir.join(format!("index.json.broken-{}", now_millis()));
+            let _ = fs::rename(&path, backup);
+            Vec::new()
+        }
+    }
+}
+
+fn write_index(batch_dir: &Path, entries: &[Value]) -> Result<(), String> {
+    let path = batch_dir.join("index.json");
+    let temp = batch_dir.join("index.json.part");
+    let text = serde_json::to_string_pretty(entries)
+        .map_err(|error| format!("index.json を作れません: {error}"))?;
+    fs::write(&temp, text)
+        .map_err(|error| format!("index.json を保存できません（{}）: {error}", temp.display()))?;
+    if path.exists() {
+        fs::remove_file(&path)
+            .map_err(|error| format!("古い index.json を置き換えられません: {error}"))?;
+    }
+    fs::rename(&temp, &path)
+        .map_err(|error| format!("index.json を保存できません（{}）: {error}", path.display()))
+}
+
+/// #155: 生成結果の保存形式。設定 `output_layout` で切り替える。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputLayout {
+    /// `<出力フォルダ>/<batch>/{prompts,clips,index.json}`。
+    Batch,
+    /// 従来形式の `<出力フォルダ>/<job id>/<file>`。
+    Flat,
+}
+
+fn output_layout(config: &AppConfig) -> OutputLayout {
+    if config
+        .output_layout
+        .trim()
+        .eq_ignore_ascii_case(config::OUTPUT_LAYOUT_FLAT)
+    {
+        OutputLayout::Flat
+    } else {
+        OutputLayout::Batch
+    }
+}
+
 fn download_results(
+    config: &AppConfig,
+    params: &H3Params,
+    job_id: &str,
+    files: &[OutputFile],
+) -> Result<Vec<H3Result>, String> {
+    match output_layout(config) {
+        OutputLayout::Batch => download_batch(config, params, job_id, files),
+        OutputLayout::Flat => download_flat(config, job_id, files),
+    }
+}
+
+/// #155: 従来の保存（`<出力フォルダ>/<job id>/<file>`）。既存環境との互換用。
+fn download_flat(
     config: &AppConfig,
     job_id: &str,
     files: &[OutputFile],
@@ -780,12 +1029,136 @@ fn download_results(
             bytes: response.body.len() as u64,
             label: format!("take {}", index + 1),
             at,
+            // フラット形式にはプロンプトファイルが無い（従来どおり）。
+            batch: None,
+            prompt_path: None,
         });
     }
 
     if results.is_empty() {
         return Err("ComfyUI の履歴に出力ファイルがありません".to_string());
     }
+    Ok(results)
+}
+
+/// #155: バッチ形式の保存（`<batch>/prompts` + `clips` + `index.json`）。
+fn download_batch(
+    config: &AppConfig,
+    params: &H3Params,
+    job_id: &str,
+    files: &[OutputFile],
+) -> Result<Vec<H3Result>, String> {
+    let root = output_root(config)?;
+    // #155: `<出力フォルダ>/<batch>/prompts` と `clips` に分けて保存する。
+    // 工房の走査（`promptlab::library`）はこの形だけをクリップとして拾う。
+    let batch = batch_name_for(config, &root);
+    let batch_dir = root.join(&batch);
+    let clips_dir = batch_dir.join("clips");
+    let prompts_dir = batch_dir.join("prompts");
+    for dir in [&clips_dir, &prompts_dir] {
+        fs::create_dir_all(dir).map_err(|error| {
+            format!("結果フォルダを作成できません（{}）: {error}", dir.display())
+        })?;
+    }
+
+    let mut index = read_index(&batch_dir);
+    let base = comfy::normalize_base(&config.comfy_url)?;
+    let refs: Vec<String> = [&config.comfy_ref_image, &config.comfy_ref_image2]
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    let at = now_millis();
+    let mut results = Vec::new();
+
+    for (file_index, file) in files.iter().enumerate() {
+        let Some(name) = safe_file_name(&file.filename) else {
+            return Err(format!(
+                "ComfyUI の出力ファイル名が不正です: {}",
+                file.filename
+            ));
+        };
+        let extension = Path::new(&name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "mp4".to_string());
+        let id = match slug_from_prompt(&params.positive) {
+            Some(slug) => unique_id(&batch_dir, &slug),
+            None => fallback_take_id(&batch_dir),
+        };
+        // ComfyUI の連番に合わせた `<id>_00001_.mp4`。走査は `<id>_` 前方一致で対応づける。
+        let file_name = format!("{id}_{:05}_.{extension}", file_index + 1);
+
+        let endpoint = view_url(&base, file);
+        let response =
+            comfy::http_get_bytes(&endpoint).map_err(|error| http_failure_message(&error))?;
+        if comfy::is_http_error(response.status) {
+            return Err(comfy::status_message(
+                response.status,
+                &String::from_utf8_lossy(&response.body),
+            ));
+        }
+        if response.body.is_empty() {
+            return Err(format!(
+                "ComfyUI から空のファイルが返りました: {}",
+                file.filename
+            ));
+        }
+
+        let dest = clips_dir.join(&file_name);
+        let temp = clips_dir.join(format!("{file_name}.part"));
+        fs::write(&temp, &response.body)
+            .map_err(|error| format!("結果を保存できません（{}）: {error}", temp.display()))?;
+        if dest.exists() {
+            fs::remove_file(&dest)
+                .map_err(|error| format!("古い結果を置き換えられません: {error}"))?;
+        }
+        fs::rename(&temp, &dest)
+            .map_err(|error| format!("結果を保存できません（{}）: {error}", dest.display()))?;
+
+        // アプリ側は `prompts/<id>.txt` を正とする（生成時と同じプロンプト）。
+        let prompt_path = prompts_dir.join(format!("{id}.txt"));
+        fs::write(&prompt_path, params.positive.trim()).map_err(|error| {
+            format!(
+                "プロンプトを保存できません（{}）: {error}",
+                prompt_path.display()
+            )
+        })?;
+
+        index.push(json!({
+            "id": id,
+            "file": format!("clips/{file_name}"),
+            "seed": params.seed,
+            "steps": params.steps,
+            "width": params.width,
+            "height": params.height,
+            "frames": params.frames,
+            "refs": refs,
+            // 工房の走査（#116）は先頭の参照画像を `ref` として読む。
+            "ref": refs.first(),
+            "created_at": at,
+        }));
+
+        results.push(H3Result {
+            id,
+            job_id: job_id.to_string(),
+            file_name: file_name.clone(),
+            rel_path: format!("{batch}/clips/{file_name}"),
+            path: dest.display().to_string(),
+            bytes: response.body.len() as u64,
+            label: format!("take {}", file_index + 1),
+            at,
+            batch: Some(batch.clone()),
+            prompt_path: Some(prompt_path.display().to_string()),
+        });
+    }
+
+    if results.is_empty() {
+        return Err("ComfyUI の履歴に出力ファイルがありません".to_string());
+    }
+    write_index(&batch_dir, &index)?;
     Ok(results)
 }
 
@@ -801,7 +1174,26 @@ fn is_video_name(name: &str) -> bool {
     )
 }
 
+/// `clips/<id>_00001_.mp4` から id を戻す（末尾の `_00001_` を外す）。
+fn clip_id_from_name(name: &str) -> String {
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or(name)
+        .trim_end_matches('_');
+    if let Some(position) = stem.rfind('_') {
+        let tail = &stem[position + 1..];
+        if tail.len() == 5 && tail.chars().all(|ch| ch.is_ascii_digit()) {
+            return stem[..position].to_string();
+        }
+    }
+    stem.to_string()
+}
+
 /// 保存済みのテイクを新しい順に返す（再起動後も結果ペインに出せる）。
+///
+/// #155: バッチ形式（`<batch>/clips/*.mp4` + `prompts/<id>.txt`）と、
+/// 旧形式（`<job>/a.mp4`）の両方を読む。
 pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
     let dir = config.comfy_output_dir.trim();
     if dir.is_empty() {
@@ -810,12 +1202,12 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut job_dirs: Vec<PathBuf> = entries
+    let mut dirs: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
         .collect();
-    job_dirs.sort_by_key(|path| {
+    dirs.sort_by_key(|path| {
         std::cmp::Reverse(
             fs::metadata(path)
                 .and_then(|meta| meta.modified())
@@ -824,15 +1216,18 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
     });
 
     let mut results = Vec::new();
-    for job_dir in job_dirs {
-        let Some(job_id) = job_dir
+    for dir_path in dirs {
+        let Some(job_id) = dir_path
             .file_name()
             .and_then(|value| value.to_str())
             .map(str::to_string)
         else {
             continue;
         };
-        let Ok(entries) = fs::read_dir(&job_dir) else {
+        let clips_dir = dir_path.join("clips");
+        let is_batch = clips_dir.is_dir();
+        let files_dir = if is_batch { &clips_dir } else { &dir_path };
+        let Ok(entries) = fs::read_dir(files_dir) else {
             continue;
         };
         let mut files: Vec<PathBuf> = entries
@@ -861,18 +1256,82 @@ pub fn list_results(config: &AppConfig) -> Vec<H3Result> {
                 .map(|duration| duration.as_millis() as u64)
                 .unwrap_or(0);
             let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            let (id, rel_path, prompt_path) = if is_batch {
+                let id = clip_id_from_name(&file_name);
+                let prompt = dir_path.join("prompts").join(format!("{id}.txt"));
+                (
+                    format!("{job_id}/{id}"),
+                    format!("{job_id}/clips/{file_name}"),
+                    prompt.is_file().then(|| prompt.display().to_string()),
+                )
+            } else {
+                (
+                    format!("{job_id}-{index}"),
+                    format!("{job_id}/{file_name}"),
+                    None,
+                )
+            };
             results.push(H3Result {
-                id: format!("{job_id}-{index}"),
+                id,
                 job_id: job_id.clone(),
-                rel_path: format!("{job_id}/{file_name}"),
+                file_name,
+                rel_path,
+                path: path.display().to_string(),
+                bytes,
+                label: format!("take {}", index + 1),
+                at,
+                batch: is_batch.then(|| job_id.clone()),
+                prompt_path,
+            });
+        }
+    }
+
+    // #155: 出力フォルダ直下に置かれたフラットな動画も読む
+    // （他ツールが `comfy_output_dir` をファイル置き場として使っている場合）。
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(is_video_name)
+            })
+            .collect();
+        files.sort();
+        for (index, path) in files.iter().enumerate() {
+            let Some(file_name) = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let at = fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            results.push(H3Result {
+                id: format!("root-{index}"),
+                job_id: String::new(),
+                rel_path: file_name.clone(),
                 file_name,
                 path: path.display().to_string(),
                 bytes,
                 label: format!("take {}", index + 1),
                 at,
+                batch: None,
+                prompt_path: None,
             });
         }
     }
+
+    // どの形式・階層でも「新しい順」にそろえる。
+    results.sort_by_key(|take| std::cmp::Reverse(take.at));
     results
 }
 
@@ -1027,6 +1486,7 @@ fn run_demo(app: &AppHandle, job_id: &str, cancel: &AtomicBool) {
 fn run_real(
     app: &AppHandle,
     config: &AppConfig,
+    params: &H3Params,
     job_id: &str,
     template: &Value,
     cancel: &AtomicBool,
@@ -1106,7 +1566,7 @@ fn run_real(
                 }) {
                     emit_job(app, PROGRESS_EVENT, &job);
                 }
-                match download_results(config, job_id, &files) {
+                match download_results(config, params, job_id, &files) {
                     Ok(results) => {
                         let count = results.len();
                         finish_with(
@@ -1193,7 +1653,7 @@ fn spawn_worker(
         if params.demo {
             run_demo(&app, &job_id, &cancel);
         } else if let Some(template) = template {
-            run_real(&app, &config, &job_id, &template, &cancel);
+            run_real(&app, &config, &params, &job_id, &template, &cancel);
         } else {
             fail(
                 &app,
@@ -1590,6 +2050,13 @@ mod tests {
             safe_rel_path("job_1%2Fa.mp4").unwrap(),
             PathBuf::from("job_1").join("a.mp4")
         );
+        // #155: バッチ形式の入れ子（`<batch>/clips/...`）も配信できる。
+        assert_eq!(
+            safe_rel_path("20261205_a%2Fclips%2Fa_00001_.mp4").unwrap(),
+            PathBuf::from("20261205_a")
+                .join("clips")
+                .join("a_00001_.mp4")
+        );
         assert!(safe_rel_path("..%2Foutside.mp4").is_none());
         assert!(safe_rel_path("C%3A%5CWindows%5Cwin.ini").is_none());
     }
@@ -1734,13 +2201,35 @@ mod tests {
             _ => panic!("Done になるはず"),
         };
         assert_eq!(files.len(), 1);
-        let results = download_results(&config, "job_1", &files).unwrap();
+        let results = download_results(&config, &params(), "job_1", &files).unwrap();
         assert_eq!(results.len(), 1);
+        let batch = results[0].batch.clone().expect("batch が入る");
+        assert_eq!(results[0].file_name, "a_woman_walks_00001_.mp4");
         assert_eq!(
-            fs::read(dir.path().join("job_1").join("take.mp4")).unwrap(),
+            fs::read(
+                dir.path()
+                    .join(&batch)
+                    .join("clips")
+                    .join("a_woman_walks_00001_.mp4")
+            )
+            .unwrap(),
             b"fake-mp4"
         );
-        assert_eq!(results[0].rel_path, "job_1/take.mp4");
+        assert_eq!(
+            results[0].rel_path,
+            format!("{batch}/clips/a_woman_walks_00001_.mp4")
+        );
+        assert_eq!(
+            fs::read_to_string(
+                dir.path()
+                    .join(&batch)
+                    .join("prompts")
+                    .join("a_woman_walks.txt")
+            )
+            .unwrap(),
+            "a woman walks"
+        );
+        assert!(results[0].prompt_path.is_some());
         handle.join().unwrap();
     }
 
@@ -1799,5 +2288,311 @@ mod tests {
         };
         cancel_remote(&config, "p1");
         handle.join().unwrap();
+    }
+
+    // -----------------------------------------------------------------------
+    // #155: バッチ保存
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn slugs_come_from_ascii_prompt_text() {
+        assert_eq!(
+            slug_from_prompt("A woman walks, slowly!").as_deref(),
+            Some("a_woman_walks_slowly")
+        );
+        assert_eq!(slug_from_prompt("  "), None);
+        assert_eq!(slug_from_prompt("日本語だけのプロンプト"), None);
+        assert_eq!(slug_from_prompt("！！！"), None);
+        assert_eq!(
+            slug_from_prompt("女 a woman walks").as_deref(),
+            Some("a_woman_walks")
+        );
+
+        let long = "word ".repeat(40);
+        let slug = slug_from_prompt(&long).unwrap();
+        assert_eq!(slug.len(), MAX_SLUG_LEN);
+        assert!(!slug.ends_with('_'));
+    }
+
+    #[test]
+    fn batch_names_use_letters_and_dates() {
+        assert_eq!(batch_letters(0), "a");
+        assert_eq!(batch_letters(1), "b");
+        assert_eq!(batch_letters(25), "z");
+        assert_eq!(batch_letters(26), "aa");
+        assert_eq!(batch_letters(27), "ab");
+
+        assert_eq!(date_stamp_from_unix(0), "19700101");
+        assert_eq!(date_stamp_from_unix(1_704_067_200), "20240101");
+
+        assert_eq!(
+            sanitize_batch_name(" night/shift ").as_deref(),
+            Some("night_shift")
+        );
+        assert_eq!(sanitize_batch_name(".."), None);
+        assert_eq!(sanitize_batch_name("   "), None);
+        assert_eq!(sanitize_batch_name("名前").as_deref(), Some("名前"));
+        assert_eq!(
+            sanitize_batch_name(&"x".repeat(100)).unwrap().len(),
+            MAX_BATCH_NAME_LEN
+        );
+
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(auto_batch_name(dir.path(), "20261205"), "20261205_a");
+        fs::create_dir_all(dir.path().join("20261205_a")).unwrap();
+        assert_eq!(auto_batch_name(dir.path(), "20261205"), "20261205_b");
+    }
+
+    fn one_file() -> Vec<OutputFile> {
+        vec![OutputFile {
+            filename: "take.mp4".to_string(),
+            subfolder: "prompt-lab".to_string(),
+            kind: "output".to_string(),
+        }]
+    }
+
+    #[test]
+    fn saves_batch_with_prompts_clips_and_index_and_appends() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = AppConfig {
+            comfy_output_dir: dir.path().display().to_string(),
+            comfy_batch_name: "fixed_batch".to_string(),
+            ..Default::default()
+        };
+
+        let (base, handle) = mock_server(vec![(200, "video/mp4", b"first".to_vec())]);
+        let mut config = config;
+        config.comfy_url = base;
+        let results = download_results(&config, &params(), "job_1", &one_file()).unwrap();
+        handle.join().unwrap();
+        assert_eq!(results[0].id, "a_woman_walks");
+        assert_eq!(results[0].batch.as_deref(), Some("fixed_batch"));
+        assert_eq!(
+            results[0].rel_path,
+            "fixed_batch/clips/a_woman_walks_00001_.mp4"
+        );
+
+        let (base, handle) = mock_server(vec![(200, "video/mp4", b"second".to_vec())]);
+        config.comfy_url = base;
+        let second = download_results(&config, &params(), "job_2", &one_file()).unwrap();
+        handle.join().unwrap();
+        // 同じプロンプトでも id は重ならない
+        assert_eq!(second[0].id, "a_woman_walks_2");
+        assert_eq!(second[0].file_name, "a_woman_walks_2_00001_.mp4");
+
+        let batch = dir.path().join("fixed_batch");
+        assert_eq!(
+            fs::read_to_string(batch.join("prompts").join("a_woman_walks.txt")).unwrap(),
+            "a woman walks"
+        );
+        assert_eq!(
+            fs::read(batch.join("clips").join("a_woman_walks_00001_.mp4")).unwrap(),
+            b"first"
+        );
+        assert_eq!(
+            fs::read(batch.join("clips").join("a_woman_walks_2_00001_.mp4")).unwrap(),
+            b"second"
+        );
+
+        let index: Vec<Value> =
+            serde_json::from_slice(&fs::read(batch.join("index.json")).unwrap()).unwrap();
+        assert_eq!(index.len(), 2);
+        assert_eq!(index[0]["id"], "a_woman_walks");
+        assert_eq!(index[0]["file"], "clips/a_woman_walks_00001_.mp4");
+        assert_eq!(index[0]["seed"], 42);
+        assert_eq!(index[0]["steps"], 4);
+        assert_eq!(index[0]["width"], 576);
+        assert_eq!(index[0]["height"], 864);
+        assert_eq!(index[0]["frames"], 124);
+        assert!(index[0]["refs"].is_array());
+        assert!(index[0]["created_at"].is_u64());
+        assert_eq!(index[1]["id"], "a_woman_walks_2");
+
+        // 工房の走査にそのままクリップとして出る
+        let summary = crate::promptlab::library::scan(&[dir.path().display().to_string()]);
+        assert_eq!(summary.totals.items, 2);
+        assert_eq!(summary.totals.prompts, 2);
+        assert_eq!(summary.totals.clips, 2);
+        let entry = summary
+            .entries
+            .iter()
+            .find(|item| item.id == "a_woman_walks")
+            .expect("バッチの項目が見つかる");
+        assert_eq!(entry.prompt.as_deref(), Some("a woman walks"));
+        assert_eq!(entry.clips.len(), 1);
+        assert!(entry.clip_path.is_some());
+
+        // 再起動後の一覧にもバッチ形式で出る
+        let listed = list_results(&config);
+        assert_eq!(listed.len(), 2);
+        assert!(listed
+            .iter()
+            .all(|take| take.batch.as_deref() == Some("fixed_batch")));
+        assert!(listed.iter().all(|take| take.prompt_path.is_some()));
+    }
+
+    #[test]
+    fn japanese_only_prompts_fall_back_to_take_numbers() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = AppConfig {
+            comfy_output_dir: dir.path().display().to_string(),
+            comfy_batch_name: "jp".to_string(),
+            ..Default::default()
+        };
+        let (base, handle) = mock_server(vec![(200, "video/mp4", b"one".to_vec())]);
+        let mut config = config;
+        config.comfy_url = base;
+        let mut jp = params();
+        jp.positive = "日本語だけのプロンプト".to_string();
+        let first = download_results(&config, &jp, "job_1", &one_file()).unwrap();
+        handle.join().unwrap();
+        assert_eq!(first[0].id, "take_1");
+
+        let (base, handle) = mock_server(vec![(200, "video/mp4", b"two".to_vec())]);
+        config.comfy_url = base;
+        let second = download_results(&config, &jp, "job_2", &one_file()).unwrap();
+        handle.join().unwrap();
+        assert_eq!(second[0].id, "take_2");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("jp").join("prompts").join("take_2.txt")).unwrap(),
+            "日本語だけのプロンプト"
+        );
+    }
+
+    #[test]
+    fn batch_index_keeps_existing_entries_and_survives_broken_json() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let batch = dir.path().join("b");
+        fs::create_dir_all(batch.join("prompts")).unwrap();
+        fs::create_dir_all(batch.join("clips")).unwrap();
+        fs::write(
+            batch.join("index.json"),
+            r#"[{"id":"old","file":"clips/old_00001_.mp4","seed":1}]"#,
+        )
+        .unwrap();
+        let mut entries = read_index(&batch);
+        entries.push(json!({"id":"new"}));
+        write_index(&batch, &entries).unwrap();
+        let saved: Vec<Value> =
+            serde_json::from_slice(&fs::read(batch.join("index.json")).unwrap()).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0]["id"], "old");
+
+        fs::write(batch.join("index.json"), "{not json").unwrap();
+        assert!(read_index(&batch).is_empty());
+        assert!(!batch.join("index.json").exists());
+        let backups = fs::read_dir(&batch)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("index.json.broken-")
+            })
+            .count();
+        assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn clip_ids_round_trip_from_file_names() {
+        assert_eq!(
+            clip_id_from_name("a_woman_walks_00001_.mp4"),
+            "a_woman_walks"
+        );
+        assert_eq!(clip_id_from_name("take_12_00002_.mp4"), "take_12");
+        assert_eq!(clip_id_from_name("legacy.mp4"), "legacy");
+    }
+
+    #[test]
+    fn flat_layout_keeps_the_old_job_folder_and_stays_readable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (base, handle) = mock_server(vec![
+            (200, "video/mp4", b"flat-one".to_vec()),
+            (200, "video/mp4", b"flat-two".to_vec()),
+        ]);
+        let config = AppConfig {
+            comfy_url: base,
+            comfy_output_dir: dir.path().display().to_string(),
+            output_layout: config::OUTPUT_LAYOUT_FLAT.to_string(),
+            ..Default::default()
+        };
+        let files = vec![
+            OutputFile {
+                filename: "take.mp4".to_string(),
+                subfolder: "prompt-lab".to_string(),
+                kind: "output".to_string(),
+            },
+            OutputFile {
+                filename: "take.mp4".to_string(),
+                subfolder: "prompt-lab".to_string(),
+                kind: "output".to_string(),
+            },
+        ];
+        let results = download_results(&config, &params(), "job_1", &files).unwrap();
+        handle.join().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|take| take.batch.is_none()));
+        assert!(results.iter().all(|take| take.prompt_path.is_none()));
+        assert_eq!(results[0].rel_path, "job_1/take.mp4");
+        assert_eq!(results[1].rel_path, "job_1/take-1.mp4");
+        assert_eq!(
+            fs::read(dir.path().join("job_1").join("take.mp4")).unwrap(),
+            b"flat-one"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("job_1").join("take-1.mp4")).unwrap(),
+            b"flat-two"
+        );
+        // バッチ用の prompts/ は作らない（従来どおりのフォルダだけ）。
+        assert!(!dir.path().join("job_1").join("prompts").exists());
+        assert!(!dir.path().join("job_1").join("index.json").exists());
+
+        let listed = list_results(&config);
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|take| take.rel_path == "job_1/take.mp4"));
+    }
+
+    #[test]
+    fn list_results_reads_batch_flat_and_root_level_files_together() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // バッチ形式
+        fs::create_dir_all(dir.path().join("20261205_a").join("prompts")).unwrap();
+        fs::create_dir_all(dir.path().join("20261205_a").join("clips")).unwrap();
+        fs::write(
+            dir.path()
+                .join("20261205_a")
+                .join("prompts")
+                .join("cat.txt"),
+            "a cat",
+        )
+        .unwrap();
+        fs::write(
+            dir.path()
+                .join("20261205_a")
+                .join("clips")
+                .join("cat_00001_.mp4"),
+            b"batch",
+        )
+        .unwrap();
+        // 従来のジョブフォルダ形式
+        fs::create_dir_all(dir.path().join("job_old")).unwrap();
+        fs::write(dir.path().join("job_old").join("take.mp4"), b"old").unwrap();
+        // 出力フォルダ直下のフラットなファイル
+        fs::write(dir.path().join("dump.mp4"), b"dump").unwrap();
+
+        let config = AppConfig {
+            comfy_output_dir: dir.path().display().to_string(),
+            ..Default::default()
+        };
+        let listed = list_results(&config);
+        assert_eq!(listed.len(), 3);
+        assert!(listed
+            .iter()
+            .any(|take| take.batch.as_deref() == Some("20261205_a") && take.prompt_path.is_some()));
+        assert!(listed
+            .iter()
+            .any(|take| take.rel_path == "job_old/take.mp4"));
+        assert!(listed.iter().any(|take| take.rel_path == "dump.mp4"));
     }
 }

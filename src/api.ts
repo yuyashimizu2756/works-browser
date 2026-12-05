@@ -243,6 +243,10 @@ export type H3Result = {
   bytes: number
   label: string
   at: number
+  /** #155: 保存先のバッチ名（旧形式は null）。 */
+  batch: string | null
+  /** #155: 対応する `prompts/<id>.txt` の絶対パス（旧形式は null）。 */
+  prompt_path: string | null
 }
 
 /** #123: `h3_start` の入力。 */
@@ -648,6 +652,10 @@ export type AppConfig = {
   comfy_workflows_dir: string
   /** #123: 工房の生成結果（テイク）を置くフォルダ。空なら REAL 生成できない。 */
   comfy_output_dir: string
+  /** #155: 生成結果を入れるバッチフォルダ名。空なら日付＋連番で自動。 */
+  comfy_batch_name: string
+  /** #155: 生成結果の保存形式。`batch`（既定）または従来の `flat`。 */
+  output_layout: 'batch' | 'flat'
   /** #123: H3 の API 形式 workflow テンプレートのパス。 */
   comfy_template_path: string
   /** #137: H3 テンプレートの置き場。空なら一覧を出さない。 */
@@ -723,6 +731,13 @@ export type PromptScanSummary = {
   entries: PromptItem[]
 }
 
+/** #154: `probe_clip` の戻り値（一覧の行に出す尺・解像度）。 */
+export type ClipProbe = {
+  duration_ms: number | null
+  width: number | null
+  height: number | null
+}
+
 /** サムネイルキャッシュの使用量（#8）。 */
 export type CacheUsage = {
   path: string
@@ -770,6 +785,10 @@ export type SettingsPatch = {
   comfy_workflows_dir?: string
   /** #123: 工房の生成結果フォルダ・H3 テンプレート・参照画像・DEMO。 */
   comfy_output_dir?: string
+  /** #155: 生成結果を入れるバッチフォルダ名（空 = 自動）。 */
+  comfy_batch_name?: string
+  /** #155: 生成結果の保存形式（`batch` / `flat`）。 */
+  output_layout?: 'batch' | 'flat'
   comfy_template_path?: string
   /** #137: H3 テンプレートの置き場。 */
   comfy_template_dir?: string
@@ -1017,6 +1036,14 @@ export const api = {
   updateSettings: (patch: SettingsPatch) => invoke<AppSettings>('update_settings', { patch }),
   /** #116: プロンプト工房のライブラリ（`prompt_roots`）を走査して件数を返す。 */
   scanPromptRoots: () => invoke<PromptScanSummary>('scan_prompt_roots'),
+  /**
+   * #154: クリップ 1 件のサムネイル（キャッシュのフルパス）。
+   * 索引外のクリップはパス基準で 1 枚だけ作る。失敗は `null`。
+   * 画像非表示中は呼ばないこと（呼ぶのは表示 ON になった行だけ）。
+   */
+  thumbForPath: (path: string) => invoke<string | null>('thumb_for_path', { path }),
+  /** #154: クリップの尺・解像度。読めなければ `null`。 */
+  probeClip: (path: string) => invoke<ClipProbe | null>('probe_clip', { path }),
   /** #8: サムネイルキャッシュを削除する（DB の参照も外す）。 */
   clearThumbCache: () => invoke<ClearThumbCacheResult>('clear_thumb_cache'),
   /** #8: ffmpeg を確認する。`path` 省略で自動検出。 */

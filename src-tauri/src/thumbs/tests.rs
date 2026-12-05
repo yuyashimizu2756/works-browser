@@ -19,8 +19,8 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 use super::{
-    cache_key, cache_path, cache_usage, clear_cache, generate, pending_count, prune_cache,
-    queue_stats, GenerateOptions, ThumbConfig, ThumbSummary,
+    cache_key, cache_path, cache_usage, clear_cache, generate, path_cache_key, pending_count,
+    prune_cache, queue_stats, thumb_for_path, GenerateOptions, ThumbConfig, ThumbSummary,
 };
 use crate::index::db;
 use crate::index::scan::{self, ScanConfig};
@@ -464,6 +464,111 @@ fn cache_key_is_per_root_and_path() {
     let path = cache_path(Path::new(r"D:\cache"), r"D:\root1", r"work\a.png");
     assert_eq!(path.extension().unwrap(), "webp");
     assert_eq!(path.file_stem().unwrap().to_str().unwrap(), a);
+}
+
+/// #154: 索引済みのファイルは、ライブラリと同じキャッシュを使って 1 枚生成する。
+#[test]
+fn thumb_for_path_reuses_the_indexed_row() {
+    let fixture = Fixture::new();
+    fixture.write_image("shot.png", 64, 32);
+    // 走査して `files` に載せてから呼ぶ（索引済みの経路を通す）
+    fixture.scan();
+
+    let path = fixture.path("shot.png");
+    let root_real = {
+        let conn = fixture.conn.lock().unwrap();
+        db::get_root(&conn, fixture.root_id)
+            .expect("root")
+            .real_path
+    };
+    // 走査結果は canonicalize 済みの実体パスを持つ。`..` 入りのパスでも同じ行に
+    // 当たることを確認する（CI の `RUNNER~1` のような 8.3 名の回帰）。
+    fs::create_dir_all(fixture.path("sub")).unwrap();
+    let messy = fixture.path("sub").join("..").join("shot.png");
+    let config = fixture.config();
+    let target = {
+        let conn = fixture.conn.lock().unwrap();
+        thumb_for_path(&conn, &config, &messy).expect("thumb")
+    };
+    assert!(path.is_file());
+
+    assert!(target.is_file(), "キャッシュが作られていない: {target:?}");
+    assert!(target.starts_with(fixture.cache.path()));
+    let bytes = fs::read(&target).unwrap();
+    assert!(is_webp(&bytes), "WebP ではない: {target:?}");
+
+    // 索引済みはライブラリと同じキー（root + rel_path）でキャッシュする
+    let expected = cache_path(fixture.cache.path(), &root_real, "shot.png");
+    assert_eq!(target, expected);
+    // 生成結果は `files.thumb_path` にも書き戻す（バックグラウンドのキューと共有）
+    assert_eq!(
+        fixture.thumb_path_of("shot.png").as_deref(),
+        expected.to_str()
+    );
+}
+
+/// #154: 索引に無いクリップ（プロンプト工房の動画など）はパス基準のキーで作る。
+#[test]
+fn thumb_for_path_works_for_an_unindexed_image() {
+    let fixture = Fixture::new();
+    fixture.write_image("extra.png", 40, 40);
+
+    let path = fixture.path("extra.png");
+    let config = fixture.config();
+    let conn = fixture.conn.lock().unwrap();
+
+    let target = thumb_for_path(&conn, &config, &path).expect("thumb");
+    assert!(target.is_file());
+    assert!(target.starts_with(fixture.cache.path()));
+    let stem = target.file_stem().unwrap().to_str().unwrap().to_string();
+    assert_eq!(stem.len(), 40, "パス基準のキーは sha1 (40 桁)");
+    assert!(is_webp(&fs::read(&target).unwrap()));
+
+    // 索引に無いので `files` は増えない（DB を書かない）
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM files WHERE name = 'extra.png'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // 2 回目はキャッシュを返す（作り直さない）
+    let again = thumb_for_path(&conn, &config, &path).expect("cached thumb");
+    assert_eq!(again, target);
+}
+
+/// #154: 生成できないときはエラーにせず `None`（一覧はプレースホルダのまま）。
+#[test]
+fn thumb_for_path_returns_none_for_missing_or_unsupported_files() {
+    let fixture = Fixture::new();
+    fixture.write_bytes("notes.txt", b"not media");
+
+    let config = fixture.config();
+    let conn = fixture.conn.lock().unwrap();
+
+    assert!(thumb_for_path(&conn, &config, &fixture.path("missing.png")).is_none());
+    assert!(thumb_for_path(&conn, &config, &fixture.path("notes.txt")).is_none());
+}
+
+/// #154: パス基準のキーはパス・mtime・サイズで変わる。
+#[test]
+fn path_cache_key_changes_with_path_mtime_and_size() {
+    let path = Path::new(r"D:\prompts\batch\clip.mp4");
+    let key = path_cache_key(path, 1_700_000_000_000, 1234);
+    assert_eq!(key, path_cache_key(path, 1_700_000_000_000, 1234));
+    assert_eq!(key.len(), 40);
+    assert_ne!(key, path_cache_key(path, 1_700_000_000_001, 1234));
+    assert_ne!(key, path_cache_key(path, 1_700_000_000_000, 1235));
+    assert_ne!(
+        key,
+        path_cache_key(
+            Path::new(r"D:\prompts\batch\other.mp4"),
+            1_700_000_000_000,
+            1234
+        )
+    );
 }
 
 #[test]

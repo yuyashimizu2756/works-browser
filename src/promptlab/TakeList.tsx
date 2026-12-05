@@ -1,4 +1,6 @@
+import { FlaskConical } from 'lucide-react'
 import type { H3Result } from '../api'
+import { Button } from '@/components/ui/button'
 import { formatBytes } from '../lib/format'
 import { takeSrc, takeTimestamp } from '../lib/h3'
 
@@ -8,8 +10,17 @@ import { takeSrc, takeTimestamp } from '../lib/h3'
  * 既存のクリップ一覧が入るまでの最小の表示。`plmedia://` は Range 配信なので
  * `<video>` のシークもそのまま動く。読み込みに失敗したときはパスを出す
  * （ComfyUI 停止とは無関係に、保存先が消えた場合の案内）。
+ *
+ * #155: 保存した `prompts/<id>.txt` を工房で開くボタンを各行に足す。
  */
-export function TakeList({ results }: { results: H3Result[] }) {
+export function TakeList({
+  results,
+  onOpenPrompt,
+}: {
+  results: H3Result[]
+  /** #155: このテイクのプロンプトを工房で開く（未指定ならボタンを出さない）。 */
+  onOpenPrompt?: (take: H3Result) => void
+}) {
   if (results.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
@@ -26,7 +37,7 @@ export function TakeList({ results }: { results: H3Result[] }) {
       <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
         {results.map((take) => (
           <li key={take.id}>
-            <TakeCard take={take} />
+            <TakeCard take={take} onOpenPrompt={onOpenPrompt} />
           </li>
         ))}
       </ul>
@@ -34,7 +45,13 @@ export function TakeList({ results }: { results: H3Result[] }) {
   )
 }
 
-function TakeCard({ take }: { take: H3Result }) {
+function TakeCard({
+  take,
+  onOpenPrompt,
+}: {
+  take: H3Result
+  onOpenPrompt?: (take: H3Result) => void
+}) {
   const src = takeSrc(take.rel_path)
   return (
     <article className="overflow-hidden rounded-lg border border-[var(--line)] bg-black/25">
@@ -63,6 +80,25 @@ function TakeCard({ take }: { take: H3Result }) {
           {takeTimestamp(take.at)} · {formatBytes(take.bytes)}
         </span>
       </div>
+      {onOpenPrompt && take.prompt_path && (
+        <div className="flex items-center gap-2 border-t border-[var(--line)] px-2 py-1.5">
+          <Button
+            size="xs"
+            variant="outline"
+            aria-label={`「${take.label}」のプロンプトを工房で開く`}
+            title="生成時のプロンプトを工房の構成へ読み込みます"
+            onClick={() => onOpenPrompt(take)}
+          >
+            <FlaskConical className="size-3.5" aria-hidden="true" />
+            工房で開く
+          </Button>
+          {take.batch && (
+            <span className="min-w-0 truncate text-[10px] text-[var(--text-tertiary)]">
+              バッチ {take.batch}
+            </span>
+          )}
+        </div>
+      )}
       <p
         className="m-0 truncate border-t border-[var(--line)] px-2 py-1 text-[10px] text-[var(--text-tertiary)]"
         title={take.path}

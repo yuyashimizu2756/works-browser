@@ -78,6 +78,17 @@ pub fn run() {
                 });
             }
         })
+        // #154: 工房のクリップ（設定の prompt_roots 内だけ）を Range で配信する。
+        // 選択したクリップを `<video controls>` でそのまま再生するために使う。
+        .register_asynchronous_uri_scheme_protocol(promptlab::media::SCHEME, {
+            let config_path = config::default_config_path();
+            move |_ctx, request, responder| {
+                let config_path = config_path.clone();
+                std::thread::spawn(move || {
+                    responder.respond(promptlab::media::respond(&config_path, &request));
+                });
+            }
+        })
         .manage(AppState::new(db_path, config::default_config_path()))
         // #123: H3 の生成ジョブは 1 本だけ。進捗は `h3://progress` / `h3://done`。
         .manage(h3::H3State::new())
@@ -203,6 +214,9 @@ pub fn run() {
             templates::comfy_template_sample,
             commands::thumb_queue_size,
             commands::thumb_status,
+            // #154: 工房のクリップ用（索引外も可）のサムネイルと尺・解像度
+            commands::thumb_for_path,
+            commands::probe_clip,
             commands::retry_thumb,
             commands::cancel_thumbs,
             commands::update_thumb_settings,

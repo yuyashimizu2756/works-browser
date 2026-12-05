@@ -75,6 +75,10 @@ pub struct SettingsPatch {
     pub comfy_workflows_dir: Option<String>,
     /// #123: 工房の生成結果を置くフォルダ（空 = 未設定）。
     pub comfy_output_dir: Option<String>,
+    /// #155: 生成結果を入れるバッチフォルダ名（空 = 日付＋連番で自動）。
+    pub comfy_batch_name: Option<String>,
+    /// #155: 生成結果の保存形式（`batch` / `flat`。空 = 既定）。
+    pub output_layout: Option<String>,
     /// #123: H3 の API 形式 workflow テンプレートのパス。
     pub comfy_template_path: Option<String>,
     /// #137: H3 テンプレートの置き場（空 = 未設定）。
@@ -165,6 +169,12 @@ pub fn update(
     }
     if let Some(value) = &patch.comfy_output_dir {
         app.comfy_output_dir = value.clone();
+    }
+    if let Some(value) = &patch.comfy_batch_name {
+        app.comfy_batch_name = value.clone();
+    }
+    if let Some(value) = &patch.output_layout {
+        app.output_layout = value.clone();
     }
     if let Some(value) = &patch.comfy_template_path {
         app.comfy_template_path = value.clone();
@@ -359,6 +369,7 @@ mod tests {
                 comfy_url: Some("http://127.0.0.1:9000/".to_string()),
                 comfy_workflows_dir: Some(r"ComfyUI\user\default\workflows".to_string()),
                 comfy_output_dir: Some(r"X:\out\lab".to_string()),
+                output_layout: Some("flat".to_string()),
                 comfy_template_path: Some(r"X:\work\h3_api.json".to_string()),
                 comfy_template_dir: Some(r"X:\work\templates".to_string()),
                 comfy_ref_image: Some("ref1.png".to_string()),
@@ -388,6 +399,7 @@ mod tests {
             r"ComfyUI\user\default\workflows"
         );
         assert_eq!(settings.config.comfy_output_dir, r"X:\out\lab");
+        assert_eq!(settings.config.output_layout, config::OUTPUT_LAYOUT_FLAT);
         assert_eq!(settings.config.comfy_template_path, r"X:\work\h3_api.json");
         assert_eq!(settings.config.comfy_template_dir, r"X:\work\templates");
         assert_eq!(settings.config.comfy_ref_image, "ref1.png");
