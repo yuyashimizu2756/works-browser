@@ -250,9 +250,14 @@ describe('#223 工房の折りたたみ', () => {
 
     // 右ペインのタブはアイコン + 幅に応じたラベル。
     const tab = screen.getByRole('tab', { name: '同時表示' })
-    expect(tab.className).toContain('@[22rem]:px-2')
+    expect(tab.className).toContain('@[26rem]:px-2')
+    expect(tab.className).not.toContain('@[22rem]')
+    expect(tab).toHaveAttribute('aria-label', '同時表示')
+    expect(tab).toHaveAttribute('title', '同時表示')
     const tabLabel = tab.querySelector('span.hidden') as HTMLElement
-    expect(tabLabel.className).toContain('@[22rem]:inline')
+    expect(tabLabel.className).toContain('@[26rem]:inline')
+    // 390px ではラベル自体を出さない。出る幅では長い「同時表示」を「同時」に縮める。
+    expect(tabLabel).toHaveTextContent('同時')
 
     // タブのスクロールは内側だけ。右端の目はスクロール領域の外に残す。
     const rightTabs = screen.getByRole('tablist', { name: '右ペイン' })

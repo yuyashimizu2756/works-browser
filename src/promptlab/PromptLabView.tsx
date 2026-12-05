@@ -1573,6 +1573,8 @@ export function PromptLabView({
                     : id === 'both'
                       ? '同時表示'
                       : '履歴',
+              // #223: 「同時表示」は長いので表示だけ縮める（読み上げ名はそのまま）。
+              shortLabel: id === 'both' ? '同時' : undefined,
               icon:
                 id === 'preview' ? (
                   <Image />
@@ -1782,7 +1784,14 @@ function PaneTabs({
   trailing,
 }: {
   label: string
-  tabs: readonly { id: string; label: string; count?: number; icon?: ReactNode }[]
+  tabs: readonly {
+    id: string
+    label: string
+    /** 狭い幅でも出す短い表示名（読み上げ名は `label` のまま）。 */
+    shortLabel?: string
+    count?: number
+    icon?: ReactNode
+  }[]
   active: string
   onChange: (id: string) => void
   /** 右端に置く操作（プレビューの目など）。 */
@@ -1811,7 +1820,7 @@ function PaneTabs({
             title={tab.label}
             onClick={() => onChange(tab.id)}
             className={cn(
-              'flex flex-none items-center gap-1 rounded-md px-1 py-1 text-xs font-semibold @[22rem]:px-2',
+              'flex flex-none items-center gap-1 rounded-md px-1 py-1 text-xs font-semibold @[26rem]:px-2',
               active === tab.id
                 ? 'bg-[var(--surface)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
@@ -1823,9 +1832,11 @@ function PaneTabs({
               </span>
             ) : null}
             {/* #223: 狭いペインではラベルを畳み、アイコンだけにする。 */}
-            <span className="hidden whitespace-nowrap @[22rem]:inline">{tab.label}</span>
+            <span className="hidden whitespace-nowrap @[26rem]:inline">
+              {tab.shortLabel ?? tab.label}
+            </span>
             {tab.count !== undefined && (
-              <span className="hidden text-[11px] font-normal tabular-nums text-[var(--text-tertiary)] @[26rem]:inline">
+              <span className="hidden text-[11px] font-normal tabular-nums text-[var(--text-tertiary)] @[30rem]:inline">
                 {tab.count}
               </span>
             )}
