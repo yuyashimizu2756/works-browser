@@ -192,3 +192,78 @@ describe('#122 工房のブクマ', () => {
     expect(window.localStorage.getItem(PROMPT_BOOKMARKS_STORAGE_KEY)).not.toBeNull()
   })
 })
+
+describe('#147 パス基準のブクマ', () => {
+  const CLIP_PATH = 'C:/dummy/promptlab/clip-01.mp4'
+
+  function selectClip(container: HTMLElement, id: number | string) {
+    fireEvent.click(
+      container.querySelector<HTMLElement>(`[data-prompt-media-id="${id}"] button`)!,
+    )
+  }
+
+  it('フォルダ移動で ID が振り直されても、パスが同じクリップに紐づく', () => {
+    const first = render(
+      <Harness
+        clips={[{ id: 1, name: 'clip-a', thumbSrc: null, path: 'C:\\dummy\\promptlab\\clip-01.mp4' }]}
+        initialComposition={COMPOSITION}
+      />,
+    )
+    selectClip(first.container, 1)
+    fireEvent.click(screen.getByRole('button', { name: '現在の構成をブクマに保存' }))
+
+    const saved = readPromptBookmarks()
+    expect(saved).toHaveLength(1)
+    expect(saved[0].sourceItemId).toBe(1)
+    expect(saved[0].sourcePath).toBe(CLIP_PATH)
+
+    first.unmount()
+
+    // 再スキャンで ID が 1 → 99 に振り直された想定（パスは同じ）
+    const second = render(
+      <Harness
+        clips={[{ id: 99, name: 'clip-a-moved', thumbSrc: null, path: CLIP_PATH }]}
+        initialComposition={{ adopted: [], negative: [] }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'ブクマ一覧を表示' }))
+    fireEvent.click(screen.getByRole('button', { name: '「ブクマ 1」を復元' }))
+
+    expect(second.container.querySelector('[data-prompt-media-id="99"]')).toHaveAttribute(
+      'data-selected',
+      'true',
+    )
+    expect(screen.getByText('an adult woman with a bob')).toBeInTheDocument()
+  })
+
+  it('参照先が見つからなくてもブクマは消えず、その旨を表示する', () => {
+    const first = render(
+      <Harness
+        clips={[{ id: 1, name: 'clip-gone', thumbSrc: null, path: 'C:/dummy/promptlab/gone.mp4' }]}
+        initialComposition={COMPOSITION}
+      />,
+    )
+    selectClip(first.container, 1)
+    fireEvent.click(screen.getByRole('button', { name: '現在の構成をブクマに保存' }))
+    expect(readPromptBookmarks()).toHaveLength(1)
+
+    first.unmount()
+
+    render(
+      <Harness
+        clips={[{ id: 2, name: 'clip-other', thumbSrc: null, path: 'C:/dummy/promptlab/other.mp4' }]}
+        initialComposition={{ adopted: [], negative: [] }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'ブクマ一覧を表示' }))
+
+    expect(screen.getByText('参照先が見つかりません')).toBeInTheDocument()
+    expect(readPromptBookmarks()).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '「ブクマ 1」を復元' }))
+    expect(screen.getByText('an adult woman with a bob')).toBeInTheDocument()
+    // 復元してもブクマは残る
+    expect(readPromptBookmarks()).toHaveLength(1)
+    expect(screen.getByText('参照先が見つかりません')).toBeInTheDocument()
+  })
+})

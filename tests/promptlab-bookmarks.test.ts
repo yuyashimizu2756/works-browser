@@ -11,10 +11,14 @@ import {
   createPromptBookmark,
   deletePromptBookmark,
   findPromptBookmark,
+  migratePromptBookmarks,
   nextPromptBookmarkName,
   normalizePromptBookmarks,
+  normalizePromptSourcePath,
+  promptSourcePathKey,
   readPromptBookmarks,
   renamePromptBookmark,
+  resolvePromptBookmarkTarget,
   restorePromptBookmark,
   writePromptBookmarks,
 } from '../src/promptlab/bookmarks'
@@ -127,6 +131,7 @@ describe('#122 工房のブクマ', () => {
     const read = readPromptBookmarks()
     expect(read.map((bookmark) => bookmark.id)).toEqual(['ok', 'no-composition', 'dup'])
     expect(read[0].sourceItemId).toBeNull()
+    expect(read[0].sourcePath).toBeNull()
     expect(read[1].composition).toEqual({ adopted: [], negative: [] })
   })
 
@@ -156,5 +161,92 @@ describe('#122 工房のブクマ', () => {
       weight: 1.5,
     })
     expect(bookmark.composition.adopted[1].weight).toBe(0.5)
+  })
+})
+
+describe('#147 パス基準の参照', () => {
+  const CLIP_PATH = 'C:/dummy/promptlab/clip-01.mp4'
+
+  function makeBookmark(sourceItemId: number | null, sourcePath: string | null) {
+    return createPromptBookmark([], {
+      name: 'path',
+      composition: COMPOSITION,
+      sourceItemId,
+      sourcePath,
+    }).bookmark
+  }
+
+  it('保存時に区切りをそろえた絶対パスを必ず持ち、相対パスは捨てる', () => {
+    const { bookmark } = createPromptBookmark([], {
+      name: 'path',
+      composition: COMPOSITION,
+      sourceItemId: 12,
+      sourcePath: '  C:\\dummy\\promptlab\\clip-01.mp4  ',
+    })
+
+    expect(bookmark.sourceItemId).toBe(12)
+    expect(bookmark.sourcePath).toBe(CLIP_PATH)
+    expect(normalizePromptSourcePath('C:/dummy//promptlab/')).toBe('C:/dummy/promptlab')
+    expect(promptSourcePathKey('c:\\DUMMY\\promptlab\\clip-01.mp4')).toBe(CLIP_PATH.toLowerCase())
+
+    const relative = makeBookmark(3, 'clips/clip-01.mp4')
+    expect(relative.sourcePath).toBeNull()
+    expect(normalizePromptSourcePath(42)).toBeNull()
+  })
+
+  it('移動で ID が振り直されても、パスが一致する項目へ解決する', () => {
+    const bookmark = makeBookmark(1, CLIP_PATH)
+    const targets = [
+      { id: 1, path: 'C:/dummy/promptlab/other.mp4' },
+      { id: 99, path: 'C:\\dummy\\promptlab\\clip-01.mp4' },
+    ]
+
+    expect(resolvePromptBookmarkTarget(bookmark, targets)?.id).toBe(99)
+  })
+
+  it('パスが見つからないときだけ ID にフォールバックする', () => {
+    const bookmark = makeBookmark(1, CLIP_PATH)
+    const byId = [{ id: 1, path: 'C:/dummy/after-move/clip-01.mp4' }]
+    expect(resolvePromptBookmarkTarget(bookmark, byId)?.id).toBe(1)
+
+    const none = [{ id: 2, path: 'C:/dummy/promptlab/other.mp4' }]
+    expect(resolvePromptBookmarkTarget(bookmark, none)).toBeNull()
+    expect(resolvePromptBookmarkTarget(makeBookmark(null, CLIP_PATH), none)).toBeNull()
+  })
+
+  it('旧ブクマは ID からパスを補完し、失敗しても消さずに残す', () => {
+    const legacy = makeBookmark(7, null)
+
+    const migrated = migratePromptBookmarks([legacy], (id) =>
+      id === 7 ? 'C:\\dummy\\promptlab\\legacy.mp4' : null,
+    )
+    expect(migrated.migrated).toBe(1)
+    expect(migrated.bookmarks[0].sourcePath).toBe('C:/dummy/promptlab/legacy.mp4')
+    expect(migrated.bookmarks[0].id).toBe(legacy.id)
+    expect(migrated.bookmarks[0].composition).toEqual(legacy.composition)
+
+    const failed = migratePromptBookmarks([legacy], () => {
+      throw new Error('db unavailable')
+    })
+    expect(failed.migrated).toBe(0)
+    expect(failed.bookmarks).toEqual([legacy])
+
+    // 既にパスがある行は上書きしない
+    const kept = makeBookmark(7, CLIP_PATH)
+    expect(migratePromptBookmarks([kept], () => 'C:/dummy/other.mp4').bookmarks[0].sourcePath).toBe(
+      CLIP_PATH,
+    )
+    // ID の無いブクマは対象外
+    expect(migratePromptBookmarks([makeBookmark(null, null)], () => CLIP_PATH).migrated).toBe(0)
+  })
+
+  it('参照先が消えてもブクマ本体は残り、保存し直しても消えない', () => {
+    const bookmark = makeBookmark(1, CLIP_PATH)
+    expect(resolvePromptBookmarkTarget(bookmark, [])).toBeNull()
+    writePromptBookmarks([bookmark])
+
+    const read = readPromptBookmarks()
+    expect(read).toHaveLength(1)
+    expect(read[0].sourcePath).toBe(CLIP_PATH)
   })
 })

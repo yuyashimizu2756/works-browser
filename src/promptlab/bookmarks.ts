@@ -1,9 +1,12 @@
 /**
- * プロンプト工房のブクマ（#122）。
+ * プロンプト工房のブクマ（#122 / #147）。
  *
- * 保存するのは「現在の構成」だけ（採用チップ・weight・ネガティブ）。
+ * 保存するのは「現在の構成」と、その元になった項目（`sourcePath`）。
  * 画面側で構成を上書きしても、ここに保存したブクマは変更しない。
  * 復元は必ず複製を返すので、復元後の編集がブクマへ波及しない。
+ *
+ * 参照元は**絶対パス優先**。`sourceItemId` は再スキャンや移動で振り直される
+ * ため互換用に残し、パスが見つからないときだけフォールバックに使う。
  *
  * #122 の時点では工房の DB コマンドがまだ無いため、既存の表示設定と同じく
  * `localStorage` を正にする（Tauri の WebView でも再起動後に残る）。
@@ -20,8 +23,18 @@ export type PromptBookmark = {
   id: string
   name: string
   composition: PromptComposition
-  /** どのクリップから作ったか。工房の一覧が無い間は null。 */
+  /**
+   * どの項目から作ったか（旧形式の DB アイテム ID）。
+   * 再スキャンやフォルダ移動で振り直されるため、参照は `sourcePath` を優先する。
+   */
   sourceItemId: number | null
+  /**
+   * 参照元の正規化した絶対パス（#147）。
+   *
+   * 移動・再スキャンでもファイルそのものを指せるように、保存時に必ず入れる。
+   * 旧データや、項目に紐づかない保存では `null`（移行は `migratePromptBookmarks`）。
+   */
+  sourcePath: string | null
   createdAt: number
   updatedAt: number
 }
@@ -56,6 +69,115 @@ function normalizeSourceItemId(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+/**
+ * 参照元パスを保存・比較できる形にそろえる（#147）。
+ *
+ * - 前後の空白を落とし、区切りを `/` に統一する
+ * - 連続する `/` を畳む（UNC の先頭 `//` は残す）
+ * - ドライブ文字は大文字、末尾の `/` は落とす
+ * - 絶対パスでなければ `null`（相対パスは保存しない）
+ */
+export function normalizePromptSourcePath(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  let path = value.trim().replace(/\\/g, '/')
+  if (!path) return null
+
+  const unc = path.startsWith('//')
+  let body = unc ? path.slice(2) : path
+  body = body.replace(/\/{2,}/g, '/')
+
+  const isAbsolute = unc || body.startsWith('/') || /^[A-Za-z]:\//.test(body)
+  if (!isAbsolute) return null
+
+  if (/^[A-Za-z]:/.test(body)) body = body[0].toUpperCase() + body.slice(1)
+  body = body.replace(/\/+$/, '')
+  if (!body) return null
+  // ドライブ直下（`C:`）はルートを表す `/` を残す。
+  if (/^[A-Za-z]:$/.test(body)) body += '/'
+
+  return unc ? `//${body}` : body
+}
+
+/**
+ * パスの同一判定に使うキー。Windows の大文字小文字を無視するため小文字にする。
+ * 保存値そのものは [`normalizePromptSourcePath`] の結果を残す（表示用）。
+ */
+export function promptSourcePathKey(value: unknown): string | null {
+  const normalized = normalizePromptSourcePath(value)
+  return normalized ? normalized.toLowerCase() : null
+}
+
+/** ブクマの参照元になりうる項目（クリップ / テイク）。 */
+export type PromptBookmarkTarget = {
+  id: number | string
+  path?: string | null
+}
+
+/**
+ * ブクマの参照先を項目一覧から探す（#147）。
+ *
+ * **パス優先**。移動・再スキャンで `id` が振り直されても、同じファイルなら
+ * ここで見つかる。パスが無い / 一致しないときだけ `sourceItemId` で照合する。
+ */
+export function resolvePromptBookmarkTarget<T extends PromptBookmarkTarget>(
+  bookmark: Pick<PromptBookmark, 'sourceItemId' | 'sourcePath'>,
+  targets: readonly T[],
+): T | null {
+  const key = promptSourcePathKey(bookmark.sourcePath)
+  if (key) {
+    for (const target of targets) {
+      if (promptSourcePathKey(target.path) === key) return target
+    }
+  }
+
+  const itemId = bookmark.sourceItemId
+  if (itemId !== null) {
+    for (const target of targets) {
+      if (typeof target.id === 'number' && target.id === itemId) return target
+    }
+  }
+
+  return null
+}
+
+/** 旧ブクマの移行で使う ID → パス解決。見つからない / 失敗は `null`。 */
+export type PromptSourcePathLookup = (itemId: number) => string | null | undefined
+
+export type PromptBookmarkMigration = {
+  bookmarks: PromptBookmark[]
+  /** パスを補完できた件数。 */
+  migrated: number
+}
+
+/**
+ * `sourcePath` を持たない旧ブクマへ、現在の ID から引いたパスを補完する（#147）。
+ *
+ * 1 回だけ走らせる想定。解決に失敗しても例外を投げず、その行は未補完のまま残す
+ * （次回起動で再試行できる）。既に `sourcePath` がある行には触らない。
+ */
+export function migratePromptBookmarks(
+  bookmarks: readonly PromptBookmark[],
+  pathForItemId: PromptSourcePathLookup,
+): PromptBookmarkMigration {
+  let migrated = 0
+  const next = bookmarks.map((bookmark) => {
+    if (bookmark.sourcePath || bookmark.sourceItemId === null) return bookmark
+
+    let path: string | null = null
+    try {
+      path = normalizePromptSourcePath(pathForItemId(bookmark.sourceItemId))
+    } catch {
+      path = null
+    }
+    if (!path) return bookmark
+
+    migrated += 1
+    return { ...bookmark, sourcePath: path }
+  })
+
+  return { bookmarks: migrated > 0 ? next : bookmarks.slice(), migrated }
+}
+
 function normalizeTimestamp(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
@@ -71,6 +193,7 @@ export function normalizePromptBookmark(value: unknown): PromptBookmark | null {
     name: normalizePromptBookmarkName(raw.name),
     composition: normalizePromptComposition(raw.composition),
     sourceItemId: normalizeSourceItemId(raw.sourceItemId),
+    sourcePath: normalizePromptSourcePath(raw.sourcePath),
     createdAt,
     updatedAt: normalizeTimestamp(raw.updatedAt, createdAt),
   }
@@ -140,6 +263,8 @@ export type NewPromptBookmark = {
   name?: unknown
   composition: PromptComposition
   sourceItemId?: number | null
+  /** 参照元の絶対パス（#147）。保存時に渡す。 */
+  sourcePath?: unknown
 }
 
 export type CreatePromptBookmarkOptions = {
@@ -168,6 +293,7 @@ export function createPromptBookmark(
     name: normalizePromptBookmarkName(input.name, nextPromptBookmarkName(bookmarks)),
     composition: clonePromptComposition(normalizePromptComposition(input.composition)),
     sourceItemId: normalizeSourceItemId(input.sourceItemId),
+    sourcePath: normalizePromptSourcePath(input.sourcePath),
     createdAt: now,
     updatedAt: now,
   }
