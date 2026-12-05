@@ -1218,7 +1218,7 @@ export function PromptLabView({
           className="min-h-0 flex-1"
           data-promptlab-pane-split="left"
         >
-        <section className="flex min-h-0 flex-col" aria-label="クリップ">
+        <section className="flex min-h-0 flex-1 flex-col" aria-label="クリップ">
           <PaneHeader
             title="クリップ"
             count={visibleClips.length}
@@ -1372,7 +1372,7 @@ export function PromptLabView({
           className="min-h-0 flex-1"
           data-promptlab-pane-split="right"
         >
-        <section className="flex min-h-0 flex-col" aria-label="プロンプトと生成">
+        <section className="flex min-h-0 flex-1 flex-col" aria-label="プロンプトと生成">
           {/* #189: 中央は「プロンプト / 生成」のタブ。縦に積まず、切り替えで広く使う。 */}
           <PaneTabs
             label="中央ペイン"
@@ -1477,7 +1477,7 @@ export function PromptLabView({
           </div>
         </section>
 
-        <section className="flex min-h-0 flex-col" aria-label="プレビューと生成結果">
+        <section className="flex min-h-0 flex-1 flex-col" aria-label="プレビューと生成結果">
           {/* #189: 右は「プレビュー / 結果 / 履歴」。クリップを選ぶとプレビューへ。 */}
           <PaneTabs
             label="右ペイン"
