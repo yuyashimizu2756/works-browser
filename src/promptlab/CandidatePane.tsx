@@ -26,6 +26,7 @@ import {
   RotateCcw,
   Search,
   Star,
+  Tags,
   Trash2,
   Upload,
   Wand2,
@@ -45,13 +46,14 @@ import {
   pickPromptUnitsFile,
 } from './importUnits'
 import {
+  CANDIDATE_CATEGORIES,
   CANDIDATE_KINDS,
   CANDIDATE_LANGUAGES,
-  CANDIDATE_ROLES,
   KIND_LABELS,
   LANGUAGE_LABELS,
   ROLE_COLORS,
   ROLE_LABELS,
+  candidateCategory,
   cleanCandidateText,
   countDeleted,
   filterCandidates,
@@ -61,6 +63,7 @@ import {
   normalizeForSearch,
   type AddCandidateResult,
   type CandidateBoard,
+  type CandidateCategory,
   type CandidateFilters,
   type CandidateKind,
   type CandidateLanguage,
@@ -96,6 +99,8 @@ export type CandidatePaneProps = {
    * 150ms 待ってから候補を引き直す。省略時は従来どおり一覧を手元で絞る。
    */
   onSearchQueryChange?: (query: string) => void
+  /** #205: 既存の候補をカテゴリ分類し直す。未指定ならメニューに出さない。 */
+  onReclassify?: () => void | Promise<void>
 }
 
 /** 画面の外（クリップやプロンプト）で選んだテキストを拾う。 */
@@ -143,6 +148,7 @@ export function CandidatePane({
   canExtractBatch = false,
   batchSiblingCount = 0,
   onSearchQueryChange,
+  onReclassify,
 }: CandidatePaneProps) {
   const [query, setQuery] = useState('')
   const [roles, setRoles] = useState<CandidateRole[]>([])
@@ -160,6 +166,7 @@ export function CandidatePane({
   const [dropActive, setDropActive] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [reclassifying, setReclassifying] = useState(false)
 
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -193,6 +200,17 @@ export function CandidatePane({
   const deleted = useMemo(() => filterCandidates(deletedPool, filters), [deletedPool, filters])
   const visible = showDeleted ? deleted : active
   const deletedCount = useMemo(() => countDeleted(board), [board])
+
+  // #205: カテゴリごとの件数。合計は activePool（削除済み・採用中を除く）と一致する。
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<CandidateCategory, number>()
+    for (const category of CANDIDATE_CATEGORIES) counts.set(category, 0)
+    for (const candidate of activePool) {
+      const category = candidateCategory(candidate.role)
+      counts.set(category, (counts.get(category) ?? 0) + 1)
+    }
+    return counts
+  }, [activePool])
 
   const filterKey = [
     query,
@@ -612,6 +630,29 @@ export function CandidatePane({
                   )}
                   インポート…
                 </button>
+                {onReclassify ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false)
+                      setReclassifying(true)
+                      void Promise.resolve(onReclassify())
+                        .then(() => setStatus('カテゴリを再分類しました'))
+                        .catch(() => setStatus('カテゴリを再分類できませんでした'))
+                        .finally(() => setReclassifying(false))
+                    }}
+                    disabled={reclassifying}
+                    className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-50"
+                  >
+                    {reclassifying ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Tags className="size-3.5" aria-hidden="true" />
+                    )}
+                    カテゴリを再分類
+                  </button>
+                ) : null}
               </div>
             </>
           ) : null}
@@ -684,13 +725,14 @@ export function CandidatePane({
         role="group"
         aria-label="候補の絞り込み"
       >
-        {CANDIDATE_ROLES.map((role) => (
+        {CANDIDATE_CATEGORIES.map((category) => (
           <FilterChip
-            key={role}
-            label={ROLE_LABELS[role]}
-            active={roles.includes(role)}
-            onClick={() => toggleRole(role)}
-            color={ROLE_COLORS[role]}
+            key={category}
+            label={ROLE_LABELS[category]}
+            count={categoryCounts.get(category) ?? 0}
+            active={roles.some((role) => candidateCategory(role) === category)}
+            onClick={() => toggleRole(category)}
+            color={ROLE_COLORS[category]}
           />
         ))}
         <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
@@ -878,7 +920,7 @@ export function CandidatePane({
                     )}
                   >
                     <span
-                      className="w-9 flex-none text-[9px] font-bold tracking-[0.06em]"
+                      className="w-12 flex-none text-[8px] font-bold tracking-[0.06em]"
                       style={{ color: ROLE_COLORS[candidate.role] }}
                     >
                       {ROLE_LABELS[candidate.role]}
@@ -1002,11 +1044,14 @@ export function CandidatePane({
 
 function FilterChip({
   label,
+  count,
   active,
   onClick,
   color,
 }: {
   label: string
+  /** 件数。読み上げ名には含めない（同じ系列のチップを名前で選びやすくする）。 */
+  count?: number
   active: boolean
   onClick: () => void
   color?: string
@@ -1031,6 +1076,12 @@ function FilterChip({
         />
       ) : null}
       {label}
+      {count === undefined ? null : (
+        <span className="tabular-nums opacity-70" aria-hidden="true">
+          {' '}
+          {count}
+        </span>
+      )}
     </button>
   )
 }

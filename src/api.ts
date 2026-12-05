@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { MediaProbe } from './lib/mediaCodec'
+import type { CandidateRole } from './promptlab/candidateModel'
 import type { PromptRole } from './promptlab/composition'
 
 export type { MediaProbe }
@@ -945,6 +946,16 @@ export type RetreatResult = {
 export type PromptChunk = {
   text: string
   role: PromptRole
+  /** #205: 候補カテゴリ。古い応答では無いことがある。 */
+  category?: CandidateRole
+}
+
+/** #205: `reclassify_units` の結果。 */
+export type ReclassifySummary = {
+  total: number
+  updated: number
+  unchanged: number
+  categories: Record<string, number>
 }
 
 /** #116: `scan_prompt_roots` の戻り値。 */
@@ -1285,6 +1296,8 @@ export const api = {
   scanPromptRoots: () => invoke<PromptScanSummary>('scan_prompt_roots'),
   /** #121: プロンプトを #117 の規則で文単位に分け、ロールを付けて返す。 */
   chunkPrompt: (text: string) => invoke<PromptChunk[]>('chunk_prompt', { text }),
+  /** #205: 既存の候補をカテゴリ分類し直す（role のみ更新・冪等）。 */
+  reclassifyUnits: () => invoke<ReclassifySummary>('reclassify_units'),
   /** #166: テイクの状態を `index.json` へ追記する。 */
   setTakeStatus: (batchPath: string, id: string, status: TakeStatus) =>
     invoke<TakeStatus>('set_take_status', { batchPath, id, status }),

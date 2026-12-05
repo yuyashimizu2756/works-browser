@@ -263,7 +263,7 @@ describe('#195 DB から候補を読む', () => {
     expect(calls.create[0]).toMatchObject({
       text: 'neon light',
       kind: 'phrase',
-      role: 'light',
+      role: 'lighting',
       language: 'en',
     })
   })

@@ -78,7 +78,9 @@ export function batchSiblingClips(
  * 分割済みチャンクを候補の入力へ変換する。
  *
  * 並びはクリップ順 → チャンク順。同じ本文は最初の 1 件だけを残す。
- * ロールは #117 の推定結果をそのまま使い、種類・言語は候補モデルが推定する。
+ * カテゴリは #205 の分類器（Rust が付ける `category`）を使い、
+ * 古い応答で `category` が無いときだけ #117 の `role` に倒す。
+ * 種類・言語は候補モデルが推定する。
  */
 export function collectUnusedChunks(
   chunked: readonly ChunkedClip[],
@@ -97,7 +99,7 @@ export function collectUnusedChunks(
       if (adoptedTexts.has(key) || existingTexts.has(key)) continue
 
       seen.add(key)
-      collected.push({ text, role: chunk.role })
+      collected.push({ text, role: chunk.category ?? chunk.role })
     }
   }
 

@@ -134,12 +134,32 @@ describe('#133 候補ペイン', () => {
     await waitFor(() => expect(screen.getByText('cinematic lighting')).toBeInTheDocument())
   })
 
+  it('#205 カテゴリ別の件数を出し、そのカテゴリで絞れる', () => {
+    renderPane()
+    const group = screen.getByRole('group', { name: '候補の絞り込み' })
+
+    // 4 件が lighting / style / identity / action に 1 件ずつ。
+    expect(within(group).getByRole('button', { name: 'LIGHT' })).toHaveTextContent('LIGHT 1')
+    expect(within(group).getByRole('button', { name: 'STYLE' })).toHaveTextContent('STYLE 1')
+    expect(within(group).getByRole('button', { name: 'ID' })).toHaveTextContent('ID 1')
+    expect(within(group).getByRole('button', { name: 'ACT' })).toHaveTextContent('ACT 1')
+    // 0 件のカテゴリも件数付きで出す（合計 = 4）。
+    expect(within(group).getByRole('button', { name: 'OUT' })).toHaveTextContent('OUT 0')
+    expect(within(group).getByRole('button', { name: 'PLACE' })).toHaveTextContent('PLACE 0')
+
+    fireEvent.click(within(group).getByRole('button', { name: 'STYLE' }))
+
+    expect(within(listbox()).getByText('ネオンに滲む雨の路地')).toBeInTheDocument()
+    expect(within(listbox()).queryByText('cinematic lighting')).not.toBeInTheDocument()
+    expect(within(listbox()).queryByText('1girl, silver hair, red eyes')).not.toBeInTheDocument()
+  })
+
   it('単語を入力して Enter で候補に追加できる', async () => {
     renderPane()
     const input = screen.getByLabelText('新しい候補のテキスト')
 
     fireEvent.change(input, { target: { value: 'neon sign' } })
-    expect(screen.getByTestId('candidate-infer')).toHaveTextContent('STYLE・フレーズ・英語')
+    expect(screen.getByTestId('candidate-infer')).toHaveTextContent('LIGHT・フレーズ・英語')
 
     fireEvent.submit(input.closest('form')!)
 

@@ -10,6 +10,7 @@ use crate::index::db::{
     self, Collection, PromptUnit, PromptUnitFilter, PromptUnitInput, PromptUnitPage,
     PromptUnitPatch, PromptUnitVersion,
 };
+use crate::promptlab::category::{self, ReclassifySummary};
 use crate::promptlab::importer::{self, ImportSummary};
 use crate::promptlab::takes::{self, RetreatResult, TakeStatus};
 use crate::AppState;
@@ -292,6 +293,15 @@ pub fn reorder_collection_items(
 #[tauri::command]
 pub fn chunk_prompt(text: String) -> Vec<crate::promptlab::Chunk> {
     crate::promptlab::chunk_prompt(&text)
+}
+
+/// #205: 既存の候補を分類し直す（role だけ更新、本文は変えない）。
+///
+/// 何度実行しても結果は同じ（2 回目以降は `updated = 0`）。
+#[tauri::command]
+pub fn reclassify_units(state: State<'_, AppState>) -> Result<ReclassifySummary, String> {
+    let conn = open(&state)?;
+    category::reclassify_units(&conn)
 }
 
 /// #166: `batch_path` が設定済みの `prompt_roots` の中にあることを確かめる。
