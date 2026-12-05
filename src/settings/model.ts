@@ -60,6 +60,17 @@ export function removePromptRoot(current: readonly string[], path: string): stri
 }
 
 /**
+ * #146: バッチが 1 件も見つからなかったときのヒント。
+ *
+ * ルートが存在し、かつバッチ 0 件のときだけ文言を返す（それ以外は `null`）。
+ * `batches` は 2 階層まで探すので「直下」ではなく「2 階層以内」と伝える。
+ */
+export function promptBatchHint(counts: { batches: number }): string | null {
+  if (counts.batches > 0) return null
+  return 'このフォルダから 2 階層以内に prompts/ か clips/ を持つバッチがありません。ai\\mio のような親フォルダを指定してください'
+}
+
+/**
  * テキストエリア（1 行 1 パターン）を配列にする。
  *
  * 空行と `#` 始まりのコメント行を落とし、大文字小文字を無視して重複を畳む。

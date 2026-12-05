@@ -692,6 +692,8 @@ export type PromptRootSummary = {
   exists: boolean
   error: string | null
   counts: PromptCounts
+  /** #146: 見つかったバッチフォルダのパス（先頭数件）。 */
+  batches: string[]
 }
 
 /** #116: 走査で見つかった 1 件（バッチ内の id）。 */
