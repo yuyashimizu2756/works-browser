@@ -1792,41 +1792,49 @@ function PaneTabs({
     <div
       role="tablist"
       aria-label={label}
-      className="@container flex h-9 flex-none items-center gap-1 overflow-x-auto border-b border-[var(--line)] px-2"
+      className="@container flex h-9 flex-none items-center gap-1 border-b border-[var(--line)] px-2"
     >
-      {tabs.map((tab) => (
-        <button
-          key={tab.id}
-          type="button"
-          role="tab"
-          id={`promptlab-tab-${tab.id}`}
-          aria-selected={active === tab.id}
-          aria-controls={`promptlab-panel-${tab.id}`}
-          aria-label={tab.label}
-          title={tab.label}
-          onClick={() => onChange(tab.id)}
-          className={cn(
-            'flex flex-none items-center gap-1 rounded-md px-1 py-1 text-xs font-semibold @[18rem]:px-2',
-            active === tab.id
-              ? 'bg-[var(--surface)] text-[var(--text-primary)]'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-          )}
-        >
-          {tab.icon ? (
-            <span className="flex flex-none" aria-hidden="true">
-              {tab.icon}
-            </span>
-          ) : null}
-          {/* #223: 狭いペインではラベルを畳み、アイコンだけにする。 */}
-          <span className="hidden whitespace-nowrap @[18rem]:inline">{tab.label}</span>
-          {tab.count !== undefined && (
-            <span className="hidden text-[11px] font-normal tabular-nums text-[var(--text-tertiary)] @[22rem]:inline">
-              {tab.count}
-            </span>
-          )}
-        </button>
-      ))}
-      {trailing}
+      {/* #223: タブだけをスクロールさせ、右端の操作は常に見せる。 */}
+      <div
+        data-promptlab-tab-scroll
+        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            id={`promptlab-tab-${tab.id}`}
+            aria-selected={active === tab.id}
+            aria-controls={`promptlab-panel-${tab.id}`}
+            aria-label={tab.label}
+            title={tab.label}
+            onClick={() => onChange(tab.id)}
+            className={cn(
+              'flex flex-none items-center gap-1 rounded-md px-1 py-1 text-xs font-semibold @[22rem]:px-2',
+              active === tab.id
+                ? 'bg-[var(--surface)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            {tab.icon ? (
+              <span className="flex flex-none" aria-hidden="true">
+                {tab.icon}
+              </span>
+            ) : null}
+            {/* #223: 狭いペインではラベルを畳み、アイコンだけにする。 */}
+            <span className="hidden whitespace-nowrap @[22rem]:inline">{tab.label}</span>
+            {tab.count !== undefined && (
+              <span className="hidden text-[11px] font-normal tabular-nums text-[var(--text-tertiary)] @[26rem]:inline">
+                {tab.count}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      {trailing ? (
+        <div className="ml-1 flex flex-none items-center">{trailing}</div>
+      ) : null}
     </div>
   )
 }
@@ -1847,10 +1855,10 @@ function PaneHeader({
   return (
     <div className="@container flex h-9 flex-none items-center gap-2 overflow-hidden border-b border-[var(--line)] px-2">
       {/* #223: 狭いペインでは見出しと件数を畳み、操作（開閉）を優先する。 */}
-      <h2 className="m-0 hidden shrink-0 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] @[9rem]:inline">
+      <h2 className="m-0 hidden shrink-0 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] @[12rem]:inline">
         {title}
       </h2>
-      <span className="hidden shrink-0 text-[11px] whitespace-nowrap tabular-nums text-[var(--text-tertiary)] @[11rem]:inline">
+      <span className="hidden shrink-0 text-[11px] whitespace-nowrap tabular-nums text-[var(--text-tertiary)] @[13rem]:inline">
         {total === undefined ? count : `${count} / ${total}`}
       </span>
       {action && (
