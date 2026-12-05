@@ -1,11 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  DragEvent,
-  KeyboardEvent as ReactKeyboardEvent,
-  PointerEvent as ReactPointerEvent,
-  ReactNode,
-  RefObject,
-} from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { DragEvent, ReactNode } from 'react'
 import {
   Bookmark,
   BookmarkPlus,
@@ -93,11 +87,19 @@ import {
   DEFAULT_ADOPT_RATIO,
   MAX_ADOPT_RATIO,
   MIN_ADOPT_RATIO,
-  clampAdoptRatio,
+  PROMPT_SPLIT_STORAGE_KEY,
   isSplitWidth,
-  readAdoptRatio,
-  saveAdoptRatio,
+  parseAdoptRatio,
+  serializeAdoptRatio,
 } from './splitLayout'
+import {
+  MAX_SPLIT_RATIO,
+  MIN_SPLIT_RATIO,
+  SPLIT_HANDLE_SIZE,
+  SplitPane,
+  splitStorageKey,
+  useSplitRatio,
+} from '../lib/SplitPane'
 import { resolvePromptBookmarkTarget } from './bookmarks'
 import { normalizePathForCompare } from './outputRoot'
 import { refreshPromptScan } from './promptScan'
@@ -133,6 +135,20 @@ const CANDIDATE_DRAG_TYPE = 'application/x-promptlab-candidate'
 
 /** #154: 一覧の見た目（リスト / グリッド）の保存キー。 */
 const LIST_VIEW_STORAGE_KEY = 'works-browser.promptlab-list-view'
+
+/** #204: 各境界の既定比率（%、先側の割合）。 */
+const LEFT_PANE_DEFAULT_RATIO = 20
+/** 中央 + 右のうち中央が占める割合。右ペインは 30%。 */
+const RIGHT_PANE_DEFAULT_RATIO = 70
+/** 「同時表示」タブの上（プレビュー）の割合。 */
+const PREVIEW_RESULTS_DEFAULT_RATIO = 40
+
+/** #204: 狭い幅でも潰さない最小サイズ（px）。 */
+const LEFT_PANE_MIN_PX = 200
+const CENTER_PANE_MIN_PX = 320
+const RIGHT_PANE_MIN_PX = 260
+const PREVIEW_PANE_MIN_PX = 120
+const RESULTS_PANE_MIN_PX = 160
 
 function readListViewMode(): PromptMediaVariant {
   if (typeof window === 'undefined') return 'list'
@@ -243,28 +259,38 @@ export function PromptLabView({
   }, [centerTab])
   // #189: プロンプトタブのエディタ折りたたみ（`Ctrl+E`）。セッション内だけ保持。
   const [editorCollapsed, setEditorCollapsed] = useState(false)
-  // #199: プロンプトタブの 2 カラム（左: 採用 / 右: 候補）の比率と、
-  // その比率で横に並べるか（狭い幅では上下）。比率は再起動後も復元する。
-  const [adoptRatio, setAdoptRatio] = useState(readAdoptRatio)
+  // #199 / #204: プロンプトタブの 2 カラム（左: 採用 / 右: 候補）の比率。
+  // 旧形式（`{ adopt }`）の保存値を引き継ぐ。
+  const [adoptRatio, setAdoptRatio] = useSplitRatio({
+    storageKey: PROMPT_SPLIT_STORAGE_KEY,
+    defaultRatio: DEFAULT_ADOPT_RATIO,
+    minRatio: MIN_ADOPT_RATIO,
+    maxRatio: MAX_ADOPT_RATIO,
+    parse: parseAdoptRatio,
+    serialize: serializeAdoptRatio,
+  })
   const [splitLayout, setSplitLayout] = useState(
     () => typeof window !== 'undefined' && isSplitWidth(window.innerWidth),
   )
-  const splitContainerRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const update = () => setSplitLayout(isSplitWidth(window.innerWidth))
     update()
     window.addEventListener('resize', update)
     return () => window.removeEventListener('resize', update)
   }, [])
-  useEffect(() => {
-    saveAdoptRatio(adoptRatio)
-  }, [adoptRatio])
-  const handleAdoptRatioChange = useCallback((next: number) => {
-    setAdoptRatio((current) => {
-      const clamped = clampAdoptRatio(next)
-      return clamped === current ? current : clamped
-    })
-  }, [])
+  // #204: 左クリップ / 中央 / 右の 2 境界と、右ペイン内の上下比率。
+  const [leftPaneRatio, setLeftPaneRatio] = useSplitRatio({
+    storageKey: splitStorageKey('lab-left'),
+    defaultRatio: LEFT_PANE_DEFAULT_RATIO,
+  })
+  const [rightPaneRatio, setRightPaneRatio] = useSplitRatio({
+    storageKey: splitStorageKey('lab-right'),
+    defaultRatio: RIGHT_PANE_DEFAULT_RATIO,
+  })
+  const [previewResultsRatio, setPreviewResultsRatio] = useSplitRatio({
+    storageKey: splitStorageKey('preview-results'),
+    defaultRatio: PREVIEW_RESULTS_DEFAULT_RATIO,
+  })
   // #189: 生成バー（中央 + 右ペインの下）を描く先。H3 パネルがここへ portal する。
   const [generationBarHost, setGenerationBarHost] = useState<HTMLDivElement | null>(null)
   // #170: クリップ一覧の検索・絞り込み・並び順（再起動後も復元）。
@@ -824,6 +850,168 @@ export function PromptLabView({
   // #152: 走査中は「まだ 0 件」ではなく読み込み中として見せる。
   const scanLoading = scanStatus === 'idle' || scanStatus === 'loading'
 
+  // #204: 「プレビュー + 結果」タブでも同じ中身を使う（同時に描画はしない）。
+  const clipPreviewPane = (
+    <ClipPreview
+      clip={selectedClip}
+      onStep={handleStepClip}
+      previewVisible={thumbnails.allVisible}
+      onTogglePreview={thumbnails.toggleAll}
+    />
+  )
+
+  const resultsPane =
+    resultCount === 0 ? (
+      <PaneEmpty
+        icon={<PlaySquare className="size-6" aria-hidden="true" />}
+        title="まだ生成していません"
+        detail="生成したテイクがここに積まれます。"
+      />
+    ) : (
+      <>
+        <div
+          data-promptlab-compare-bar
+          className="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--line)] px-2 py-1.5"
+        >
+          <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
+            比較 {selectedCompareTakes.length} / {MAX_COMPARE_TAKES}
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            aria-label="比較ビューを開く"
+            title="選んだ 2〜4 本を同じ位置で見比べる"
+            disabled={selectedCompareTakes.length < MIN_COMPARE_TAKES}
+            onClick={() => setCompareOpen(true)}
+          >
+            比較ビュー
+          </Button>
+          {selectedCompareTakes.length > 0 && (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label="比較の選択を解除"
+              onClick={() => setCompareKeys([])}
+            >
+              選択解除
+            </Button>
+          )}
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
+          {takes.length > 0 && (
+            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+              {takes.map((take) => (
+                <PromptMediaRow
+                  key={take.id}
+                  item={take}
+                  kind="テイク"
+                  thumbnails={thumbnails}
+                  compareSelected={compareKeys.includes(compareKeyForMedia(take))}
+                  compareDisabled={
+                    compareKeys.length >= MAX_COMPARE_TAKES &&
+                    !compareKeys.includes(compareKeyForMedia(take))
+                  }
+                  onToggleCompare={() => handleToggleCompare(compareKeyForMedia(take))}
+                />
+              ))}
+            </ul>
+          )}
+          {jobResults.length > 0 && (
+            <TakeList
+              results={jobResults}
+              focusPath={focusedTakePath}
+              onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
+              compareSelected={compareKeys}
+              onToggleCompare={(take) => handleToggleCompare(compareKeyForResult(take))}
+              compareLimitReached={compareKeys.length >= MAX_COMPARE_TAKES}
+              previewVisible={thumbnails.allVisible}
+              onTogglePreview={thumbnails.toggleAll}
+            />
+          )}
+        </div>
+      </>
+    )
+
+  // #199 / #204: 採用チップ側の中身（スプリット / 上下で共通）。
+  const adoptContent = editorCollapsed ? (
+    <div
+      data-promptlab-editor-collapsed
+      className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-1.5 text-[11px] text-[var(--text-tertiary)]"
+    >
+      <Inbox className="size-3.5 flex-none" aria-hidden="true" />
+      <span className="min-w-0 truncate">
+        エディタは折りたたみ中（採用 {composition.adopted.length} チップ）
+      </span>
+      <Button
+        size="xs"
+        variant="ghost"
+        className="ml-auto flex-none"
+        aria-label="エディタを表示（Ctrl+E）"
+        title="エディタを表示（Ctrl+E）"
+        onClick={() => setEditorCollapsed(false)}
+      >
+        <ChevronDown aria-hidden="true" />
+        エディタを表示
+      </Button>
+    </div>
+  ) : showEditor ? (
+    <div
+      className={cn(
+        'min-h-0 overflow-hidden',
+        splitLayout
+          ? 'flex-1'
+          : 'h-[44%] flex-none border-b border-[var(--line)]',
+        adoptDropActive
+          ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]'
+          : '',
+      )}
+    >
+      <PromptEditor
+        key={draftId}
+        adopted={composition.adopted}
+        negative={composition.negative}
+        original={clipOrigin ?? initial.adopted}
+        draftId={draftId}
+        chipLayout="wrap"
+        onCollapse={() => setEditorCollapsed(true)}
+        onAdoptedChange={(adopted) =>
+          setComposition((current) => ({ ...current, adopted }))
+        }
+        onDemote={handleDemoteChip}
+        onSaveBookmark={handleSave}
+        onStatus={setStatus}
+        lintChips={lintChips}
+      />
+    </div>
+  ) : (
+    <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
+      <Inbox className="size-3.5" aria-hidden="true" />
+      <span>
+        左のクリップを選ぶか、
+        {splitLayout ? '右' : '下'}
+        の候補をクリックするとここへ採用されます。
+      </span>
+    </div>
+  )
+
+  const candidateContent = (
+    <CandidatePane
+      board={candidates.board}
+      adoptedTexts={adoptedTexts}
+      onAdd={candidates.add}
+      onAdopt={handleAdoptCandidate}
+      onDemote={handleDemoteChip}
+      onDelete={candidates.softDelete}
+      onRestore={candidates.restore}
+      onToggleFavorite={candidates.toggleFavorite}
+      onExtractBatch={handleExtractBatch}
+      extracting={extracting}
+      canExtractBatch={Boolean(selectedClip) && batchSiblings.length > 0}
+      batchSiblingCount={batchSiblings.length}
+      onSearchQueryChange={candidates.setSearchQuery}
+    />
+  )
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <div className="flex h-11 flex-none items-center gap-3 border-b border-[var(--line)] px-4">
@@ -887,7 +1075,23 @@ export function PromptLabView({
       />
 
       <div className="flex min-h-0 flex-1 flex-col" data-promptlab-workspace>
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(200px,260px)_minmax(0,1fr)_minmax(260px,340px)] divide-x divide-[var(--line)]">
+        {/* #204: 左クリップ / 中央 / 右の境界をドラッグで調整する。 */}
+        <SplitPane
+          orientation="vertical"
+          ratio={leftPaneRatio}
+          onRatioChange={setLeftPaneRatio}
+          defaultRatio={LEFT_PANE_DEFAULT_RATIO}
+          minRatio={MIN_SPLIT_RATIO}
+          maxRatio={MAX_SPLIT_RATIO}
+          minPrimaryPx={LEFT_PANE_MIN_PX}
+          minSecondaryPx={
+            CENTER_PANE_MIN_PX + RIGHT_PANE_MIN_PX + SPLIT_HANDLE_SIZE
+          }
+          label="クリップと中央・右ペインの幅を調整"
+          valueText={(value) => `クリップ ${value}% / 中央と右 ${100 - value}%`}
+          className="min-h-0 flex-1"
+          data-promptlab-pane-split="left"
+        >
         <section className="flex min-h-0 flex-col" aria-label="クリップ">
           <PaneHeader
             title="クリップ"
@@ -1027,6 +1231,21 @@ export function PromptLabView({
           )}
         </section>
 
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-promptlab-main>
+        <SplitPane
+          orientation="vertical"
+          ratio={rightPaneRatio}
+          onRatioChange={setRightPaneRatio}
+          defaultRatio={RIGHT_PANE_DEFAULT_RATIO}
+          minRatio={MIN_SPLIT_RATIO}
+          maxRatio={MAX_SPLIT_RATIO}
+          minPrimaryPx={CENTER_PANE_MIN_PX}
+          minSecondaryPx={RIGHT_PANE_MIN_PX}
+          label="中央と右ペインの幅を調整"
+          valueText={(value) => `中央 ${value}% / 右 ${100 - value}%`}
+          className="min-h-0 flex-1"
+          data-promptlab-pane-split="right"
+        >
         <section className="flex min-h-0 flex-col" aria-label="プロンプトと生成">
           {/* #189: 中央は「プロンプト / 生成」のタブ。縦に積まず、切り替えで広く使う。 */}
           <PaneTabs
@@ -1052,129 +1271,45 @@ export function PromptLabView({
               #199: 左に採用チップ＋エディタ、右に候補を並べる。`SPLIT_MIN_WIDTH`
               未満では上下に積む（狭いウィンドウで横並びが潰れないように）。
             */}
-            <div
-              ref={splitContainerRef}
-              className={cn(
-                'flex min-h-0 flex-1',
-                splitLayout ? 'flex-row' : 'flex-col',
-              )}
+            <SplitPane
+              orientation="vertical"
+              disabled={!splitLayout}
+              ratio={adoptRatio}
+              onRatioChange={setAdoptRatio}
+              defaultRatio={DEFAULT_ADOPT_RATIO}
+              minRatio={MIN_ADOPT_RATIO}
+              maxRatio={MAX_ADOPT_RATIO}
+              label="採用と候補の幅を調整"
+              valueText={(value) => `採用 ${value}% / 候補 ${100 - value}%`}
+              className="min-h-0 flex-1"
               data-promptlab-chips-layout
               data-layout={splitLayout ? 'split' : 'stacked'}
-            >
-              <div
-                className={cn(
-                  'flex min-h-0 flex-col',
-                  splitLayout
-                    ? 'min-w-0 flex-none'
-                    : 'flex-none border-b border-[var(--line)]',
-                )}
-                style={
-                  splitLayout
-                    ? { flexBasis: `${adoptRatio}%`, flexGrow: 0, flexShrink: 0 }
-                    : undefined
-                }
-                data-promptlab-adopt-zone
-                onDragOver={handleAdoptDragOver}
-                onDragLeave={() => setAdoptDropActive(false)}
-                onDrop={handleAdoptDrop}
-              >
-                {editorCollapsed ? (
-                  <div
-                    data-promptlab-editor-collapsed
-                    className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-1.5 text-[11px] text-[var(--text-tertiary)]"
-                  >
-                    <Inbox className="size-3.5 flex-none" aria-hidden="true" />
-                    <span className="min-w-0 truncate">
-                      エディタは折りたたみ中（採用 {composition.adopted.length} チップ）
-                    </span>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      className="ml-auto flex-none"
-                      aria-label="エディタを表示（Ctrl+E）"
-                      title="エディタを表示（Ctrl+E）"
-                      onClick={() => setEditorCollapsed(false)}
-                    >
-                      <ChevronDown aria-hidden="true" />
-                      エディタを表示
-                    </Button>
-                  </div>
-                ) : showEditor ? (
-                  <div
-                    className={cn(
-                      'min-h-0 overflow-hidden',
-                      splitLayout
-                        ? 'flex-1'
-                        : 'h-[44%] flex-none border-b border-[var(--line)]',
-                      adoptDropActive
-                        ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]'
-                        : '',
-                    )}
-                  >
-                    <PromptEditor
-                      key={draftId}
-                      adopted={composition.adopted}
-                      negative={composition.negative}
-                      original={clipOrigin ?? initial.adopted}
-                      draftId={draftId}
-                      chipLayout="wrap"
-                      onCollapse={() => setEditorCollapsed(true)}
-                      onAdoptedChange={(adopted) =>
-                        setComposition((current) => ({ ...current, adopted }))
-                      }
-                      onDemote={handleDemoteChip}
-                      onSaveBookmark={handleSave}
-                      onStatus={setStatus}
-                      lintChips={lintChips}
-                    />
-                  </div>
-                ) : (
-                  <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
-                    <Inbox className="size-3.5" aria-hidden="true" />
-                    <span>
-                      左のクリップを選ぶか、
-                      {splitLayout ? '右' : '下'}
-                      の候補をクリックするとここへ採用されます。
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {splitLayout && (
-                <SplitHandle
-                  ratio={adoptRatio}
-                  onRatioChange={handleAdoptRatioChange}
-                  containerRef={splitContainerRef}
-                />
-              )}
-
-              <div
-                className={cn(
-                  'min-h-0 flex-1',
+              primaryProps={{
+                'data-promptlab-adopt-zone': '',
+                className: cn(
+                  !splitLayout && 'flex-none border-b border-[var(--line)]',
+                  adoptDropActive
+                    ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]'
+                    : '',
+                ),
+                onDragOver: handleAdoptDragOver,
+                onDragLeave: () => setAdoptDropActive(false),
+                onDrop: handleAdoptDrop,
+              }}
+              secondaryProps={{
+                'data-promptlab-adopt-list': '',
+                className: cn(
                   splitLayout
                     ? 'border-l border-[var(--line)]'
                     : 'border-t border-[var(--line)]',
                   adoptDropActive ? 'ring-1 ring-[var(--brand)] ring-inset' : '',
-                )}
-                data-promptlab-adopt-list
-              >
-                <CandidatePane
-                  board={candidates.board}
-                  adoptedTexts={adoptedTexts}
-                  onAdd={candidates.add}
-                  onAdopt={handleAdoptCandidate}
-                  onDemote={handleDemoteChip}
-                  onDelete={candidates.softDelete}
-                  onRestore={candidates.restore}
-                  onToggleFavorite={candidates.toggleFavorite}
-                  onExtractBatch={handleExtractBatch}
-                  extracting={extracting}
-                  canExtractBatch={Boolean(selectedClip) && batchSiblings.length > 0}
-                  batchSiblingCount={batchSiblings.length}
-                  onSearchQueryChange={candidates.setSearchQuery}
-                />
-              </div>
-            </div>
+                ),
+              }}
+              handleProps={{ 'data-promptlab-split-handle': '' }}
+            >
+              {adoptContent}
+              {candidateContent}
+            </SplitPane>
           </div>
           {/* #189: 生成タブ。設定だけを出し、生成 / 中止は下部の全幅バーへ移す。 */}
           <div
@@ -1224,7 +1359,14 @@ export function PromptLabView({
             onChange={(id) => setRightTab(id as RightTab)}
             tabs={RIGHT_TABS.map((id) => ({
               id,
-              label: id === 'preview' ? 'プレビュー' : id === 'results' ? '結果' : '履歴',
+              label:
+                id === 'preview'
+                  ? 'プレビュー'
+                  : id === 'results'
+                    ? '結果'
+                    : id === 'both'
+                      ? '同時表示'
+                      : '履歴',
               count: id === 'results' ? resultCount : undefined,
             }))}
             trailing={
@@ -1257,80 +1399,7 @@ export function PromptLabView({
               aria-labelledby="promptlab-tab-results"
               className="flex min-h-0 flex-1 flex-col"
             >
-              {resultCount === 0 ? (
-                <PaneEmpty
-                  icon={<PlaySquare className="size-6" aria-hidden="true" />}
-                  title="まだ生成していません"
-                  detail="生成したテイクがここに積まれます。"
-                />
-              ) : (
-                <>
-                  <div
-                    data-promptlab-compare-bar
-                    className="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--line)] px-2 py-1.5"
-                  >
-                    <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
-                      比較 {selectedCompareTakes.length} / {MAX_COMPARE_TAKES}
-                    </span>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      aria-label="比較ビューを開く"
-                      title="選んだ 2〜4 本を同じ位置で見比べる"
-                      disabled={selectedCompareTakes.length < MIN_COMPARE_TAKES}
-                      onClick={() => setCompareOpen(true)}
-                    >
-                      比較ビュー
-                    </Button>
-                    {selectedCompareTakes.length > 0 && (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        aria-label="比較の選択を解除"
-                        onClick={() => setCompareKeys([])}
-                      >
-                        選択解除
-                      </Button>
-                    )}
-                  </div>
-                  <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
-                    {takes.length > 0 && (
-                      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-                        {takes.map((take) => (
-                          <PromptMediaRow
-                            key={take.id}
-                            item={take}
-                            kind="テイク"
-                            thumbnails={thumbnails}
-                            compareSelected={compareKeys.includes(compareKeyForMedia(take))}
-                            compareDisabled={
-                              compareKeys.length >= MAX_COMPARE_TAKES &&
-                              !compareKeys.includes(compareKeyForMedia(take))
-                            }
-                            onToggleCompare={() =>
-                              handleToggleCompare(compareKeyForMedia(take))
-                            }
-                          />
-                        ))}
-                      </ul>
-                    )}
-                    {jobResults.length > 0 && (
-                      <TakeList
-                        results={jobResults}
-                        focusPath={focusedTakePath}
-                        onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
-                        compareSelected={compareKeys}
-                        onToggleCompare={(take) =>
-                          handleToggleCompare(compareKeyForResult(take))
-                        }
-                        compareLimitReached={compareKeys.length >= MAX_COMPARE_TAKES}
-                        previewVisible={thumbnails.allVisible}
-                        onTogglePreview={thumbnails.toggleAll}
-                      />
-                    )}
-                  </div>
-                </>
-              )}
+              {resultsPane}
             </div>
           )}
           {rightTab === 'preview' && (
@@ -1340,12 +1409,36 @@ export function PromptLabView({
               aria-labelledby="promptlab-tab-preview"
               className="flex min-h-0 flex-1 flex-col"
             >
-              <ClipPreview
-                clip={selectedClip}
-                onStep={handleStepClip}
-                previewVisible={thumbnails.allVisible}
-                onTogglePreview={thumbnails.toggleAll}
-              />
+              {clipPreviewPane}
+            </div>
+          )}
+          {rightTab === 'both' && (
+            <div
+              role="tabpanel"
+              id="promptlab-panel-both"
+              aria-labelledby="promptlab-tab-both"
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              {/* #204: プレビュー（上）と結果（下）を同時に見て、境界を動かせる。 */}
+              <SplitPane
+                orientation="horizontal"
+                ratio={previewResultsRatio}
+                onRatioChange={setPreviewResultsRatio}
+                defaultRatio={PREVIEW_RESULTS_DEFAULT_RATIO}
+                minRatio={MIN_SPLIT_RATIO}
+                maxRatio={MAX_SPLIT_RATIO}
+                minPrimaryPx={PREVIEW_PANE_MIN_PX}
+                minSecondaryPx={RESULTS_PANE_MIN_PX}
+                label="プレビューと結果の高さを調整"
+                valueText={(value) => `プレビュー ${value}% / 結果 ${100 - value}%`}
+                className="min-h-0 flex-1"
+                data-promptlab-preview-results
+              >
+                <div className="flex min-h-0 flex-1 flex-col">{clipPreviewPane}</div>
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {resultsPane}
+                </div>
+              </SplitPane>
             </div>
           )}
           {rightTab === 'history' && (
@@ -1377,23 +1470,23 @@ export function PromptLabView({
             </div>
           )}
         </section>
-        </div>
+        </SplitPane>
 
         {/*
-          #189: 生成バー。中央と右ペインの下にまたがる全幅で、左ペインは含めない。
-          中身は H3 パネルがここへ portal する（タブを切り替えても同じ位置に残る）。
+          #189 / #204: 生成バー。中央と右ペインの下にまたがる全幅で、
+          左ペインは含めない。中身は H3 パネルがここへ portal する
+          （タブを切り替えても同じ位置に残る）。
         */}
-        <div
-          data-promptlab-gen-bar-row
-          className="grid flex-none grid-cols-[minmax(200px,260px)_minmax(0,1fr)_minmax(260px,340px)]"
-        >
-          <div aria-hidden="true" />
+        <div data-promptlab-gen-bar-row className="grid flex-none grid-cols-2">
+          <div aria-hidden="true" className="hidden" />
           <div
             ref={setGenerationBarHost}
             data-promptlab-gen-bar
             className="col-span-2 min-w-0"
           />
         </div>
+        </div>
+        </SplitPane>
       </div>
 
       {compareOpen && selectedCompareTakes.length >= MIN_COMPARE_TAKES && (
@@ -1461,98 +1554,6 @@ function PaneTabs({
         </button>
       ))}
       {trailing}
-    </div>
-  )
-}
-
-/**
- * #199: 採用（左）と候補（右）の幅を動かす仕切り。
- *
- * ポインタのドラッグで比率を変え、`←` / `→`（Shift で 10%）と
- * ダブルクリックでも操作できる。値は `handleAdoptRatioChange` が保存する。
- */
-function SplitHandle({
-  ratio,
-  onRatioChange,
-  containerRef,
-}: {
-  ratio: number
-  onRatioChange: (next: number) => void
-  containerRef: RefObject<HTMLDivElement | null>
-}) {
-  // ドラッグ中だけ window に付けるリスナー。アンマウント時に必ず外す。
-  const detachRef = useRef<(() => void) | null>(null)
-  useEffect(() => () => detachRef.current?.(), [])
-
-  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    event.currentTarget.focus()
-    const pointerId = event.pointerId
-    const move = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId) return
-      const rect = containerRef.current?.getBoundingClientRect()
-      if (!rect || rect.width <= 0) return
-      onRatioChange(((moveEvent.clientX - rect.left) / rect.width) * 100)
-    }
-    const stop = (upEvent: PointerEvent) => {
-      if (upEvent.pointerId !== pointerId) return
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', stop)
-      window.removeEventListener('pointercancel', stop)
-      detachRef.current = null
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', stop)
-    window.addEventListener('pointercancel', stop)
-    detachRef.current = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', stop)
-      window.removeEventListener('pointercancel', stop)
-    }
-  }
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = event.shiftKey ? 10 : 2
-    switch (event.key) {
-      case 'ArrowLeft':
-        onRatioChange(ratio - step)
-        break
-      case 'ArrowRight':
-        onRatioChange(ratio + step)
-        break
-      case 'Home':
-        onRatioChange(DEFAULT_ADOPT_RATIO)
-        break
-      default:
-        return
-    }
-    event.preventDefault()
-  }
-
-  const rounded = Math.round(ratio)
-
-  return (
-    <div
-      role="separator"
-      aria-label="採用と候補の幅を調整"
-      aria-orientation="vertical"
-      aria-valuemin={MIN_ADOPT_RATIO}
-      aria-valuemax={MAX_ADOPT_RATIO}
-      aria-valuenow={rounded}
-      aria-valuetext={`採用 ${rounded}% / 候補 ${100 - rounded}%`}
-      tabIndex={0}
-      data-promptlab-split-handle
-      title="ドラッグで幅を調整（←→ / ダブルクリックで 55:45）"
-      onPointerDown={handlePointerDown}
-      onKeyDown={handleKeyDown}
-      onDoubleClick={() => onRatioChange(DEFAULT_ADOPT_RATIO)}
-      className="group relative flex w-1.5 flex-none cursor-col-resize touch-none select-none items-stretch justify-center outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-inset"
-    >
-      <span
-        className="my-2 w-px rounded-full bg-[var(--line-strong)] transition-colors group-hover:bg-[var(--brand)] group-focus-visible:bg-[var(--brand)]"
-        aria-hidden="true"
-      />
     </div>
   )
 }
