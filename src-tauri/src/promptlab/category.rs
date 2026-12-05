@@ -26,6 +26,7 @@ pub enum Category {
     Hair,
     Body,
     Outfit,
+    Nude,
     Pose,
     Action,
     Expression,
@@ -41,12 +42,13 @@ pub enum Category {
 
 impl Category {
     /// UI のフィルタと同じ並び（カテゴリ名の辞書順ではなく表示順）。
-    pub const ALL: [Category; 16] = [
+    pub const ALL: [Category; 17] = [
         Category::Identity,
         Category::Face,
         Category::Hair,
         Category::Body,
         Category::Outfit,
+        Category::Nude,
         Category::Pose,
         Category::Action,
         Category::Expression,
@@ -68,6 +70,7 @@ impl Category {
             Category::Hair => "hair",
             Category::Body => "body",
             Category::Outfit => "outfit",
+            Category::Nude => "nude",
             Category::Pose => "pose",
             Category::Action => "action",
             Category::Expression => "expression",
@@ -94,6 +97,7 @@ impl Category {
             "hair" => Some(Category::Hair),
             "body" => Some(Category::Body),
             "outfit" => Some(Category::Outfit),
+            "nude" => Some(Category::Nude),
             "pose" => Some(Category::Pose),
             "action" => Some(Category::Action),
             "expression" => Some(Category::Expression),
@@ -137,12 +141,13 @@ const AMBIENT_STYLE_NEEDLES: &[Needle] = &[
 
 /// 判定順がそのまま優先度。
 ///
-/// `camera > lighting > outfit > hair > body > face > pose > action > expression >
+/// `camera > lighting > nude > outfit > hair > body > face > pose > action > expression >
 /// place > props > style > quality > identity > negative > dialogue`。
 ///
 /// カメラ言語（`handheld` / `close-up` / `shot` など）が身体の部位に負けないよう
-/// `camera` を先頭に置く。`face` は依頼の一覧に無かったが、顔の記述を
-/// identity へ落とさないため body と pose の間に残している。
+/// `camera` を先頭に置く。裸の記述は衣装・髪・身体より先に `nude` で受ける
+/// （「黒い服を脱いで全裸」も裸の話として扱う）。`face` は依頼の一覧に無かったが、
+/// 顔の記述を identity へ落とさないため body と pose の間に残している。
 /// 否定文（`no ...` / `never ...`）は action / place へ流れないよう、
 /// action の手前で quality に倒す（[`is_negation_sentence`]）。
 const RULES: &[Rule] = &[
@@ -239,6 +244,22 @@ const RULES: &[Rule] = &[
             Needle::Plain("ネオン"),
             Needle::Plain("夕日"),
             Needle::Plain("朝日"),
+        ],
+    },
+    Rule {
+        // 裸は衣装・身体より先に見る。`bare` は単語境界なので `barefoot` は拾わない。
+        category: Category::Nude,
+        needles: &[
+            Needle::Word("nude"),
+            Needle::Word("naked"),
+            Needle::Word("topless"),
+            Needle::Word("bottomless"),
+            Needle::Word("bare"),
+            Needle::Word("undressed"),
+            Needle::Plain("completely nude"),
+            Needle::Plain("fully nude"),
+            Needle::Plain("全裸"),
+            Needle::Plain("裸"),
         ],
     },
     Rule {
@@ -1028,6 +1049,32 @@ mod tests {
     }
 
     #[test]
+    fn nude_text_is_its_own_category() {
+        assert_eq!(classify("nude"), Category::Nude);
+        assert_eq!(classify("completely nude"), Category::Nude);
+        assert_eq!(classify("fully nude, bare skin"), Category::Nude);
+        assert_eq!(classify("全裸で立っている"), Category::Nude);
+        assert_eq!(classify("naked and undressed"), Category::Nude);
+        // カメラ言語が最優先のまま。
+        assert_eq!(
+            classify("Handheld camera at chest height, completely nude"),
+            Category::Camera
+        );
+        // 否定文の扱いは変えない。
+        assert_eq!(
+            classify("Everything is dry: no running water, no splashing"),
+            Category::Quality
+        );
+    }
+
+    #[test]
+    fn nude_words_do_not_catch_barefoot() {
+        // 単語境界の `bare` は barefoot を拾わない。
+        assert_eq!(classify("barefoot on the wooden floor"), Category::Style);
+        assert_eq!(classify("barely visible in the dark"), Category::Style);
+    }
+
+    #[test]
     fn priority_prefers_specific_categories() {
         // camera > body（chest height でもカメラ言語を優先）
         assert_eq!(
@@ -1188,6 +1235,6 @@ mod tests {
         }
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 17);
     }
 }
