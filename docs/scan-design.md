@@ -352,6 +352,33 @@ CREATE TABLE favorite_path_folders (
 - ★解除で `favorite_paths` の行を消す。フォルダ削除は所属だけ外して未分類に残す
 - 監視のリネームは `move_favorite_path` でパスも追随させる
 
+### 生成ジョブの履歴（#169 / スキーマ v20）
+
+H3 の生成ジョブが終わるたびに 1 行を**追記**する。既存の表とは独立で、
+`UPDATE` / `DELETE` はトリガで拒否する（履歴は消さない）。
+
+```sql
+CREATE TABLE pl_generation_history (
+  id          INTEGER PRIMARY KEY,
+  job_id      TEXT NOT NULL,
+  started_at  INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL,
+  status      TEXT NOT NULL,        -- 'success' | 'error' | 'canceled'
+  duration_ms INTEGER NOT NULL,
+  prompt      TEXT NOT NULL,
+  negative    TEXT NOT NULL DEFAULT '',
+  params_json TEXT NOT NULL DEFAULT '{}',
+  output_path TEXT,                 -- 出力フォルダからの相対パス（DEMO / 失敗は NULL）
+  error       TEXT
+);
+```
+
+- `params_json` は幅・高さ・フレーム数・steps・seed・DEMO。失敗行の
+  「同じ設定で再試行」（`h3_retry`）はこの行から `h3_start` の入力を組み立て、
+  新しい `job_id` で投入する（元の行は書き換えない）
+- 一覧は `started_at DESC, id DESC`。状態フィルタとプロンプト / ネガティブの
+  LIKE 検索（`%` / `_` はエスケープ）を `h3_history` が行う
+
 ## 5. 書き込み手順
 
 1. `roots` を upsert

@@ -35,6 +35,12 @@ export function formatElapsed(seconds: number | null | undefined): string {
   return `${minutes}:${String(rest).padStart(2, '0')}`
 }
 
+/** #169: 履歴の所要時間（ミリ秒）を `m:ss` にする。 */
+export function formatDurationMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—'
+  return formatElapsed(Math.round(ms / 1000))
+}
+
 /** 入力欄の数値を範囲に丸める。空・NaN は既定値。 */
 export function clampInt(value: string | number, min: number, max: number, fallback: number): number {
   const parsed = typeof value === 'number' ? value : Number.parseInt(value, 10)

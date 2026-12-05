@@ -4,6 +4,7 @@ import {
   H3_DEFAULT_HEIGHT,
   H3_DEFAULT_WIDTH,
   clampInt,
+  formatDurationMs,
   formatElapsed,
   h3Percent,
   isH3Busy,
@@ -59,6 +60,14 @@ describe('H3 生成の表示（#123）', () => {
     expect(formatElapsed(3_725)).toBe('62:05')
     expect(formatElapsed(null)).toBe('—')
     expect(formatElapsed(-1)).toBe('—')
+  })
+
+  it('#169: 履歴の所要時間はミリ秒から m:ss にする', () => {
+    expect(formatDurationMs(0)).toBe('0:00')
+    expect(formatDurationMs(62_400)).toBe('1:02')
+    expect(formatDurationMs(125_000)).toBe('2:05')
+    expect(formatDurationMs(null)).toBe('—')
+    expect(formatDurationMs(-1)).toBe('—')
   })
 
   it('数値入力は範囲に丸め、空は既定値にする', () => {

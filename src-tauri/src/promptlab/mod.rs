@@ -4,6 +4,7 @@
 //! UI から使うときは [`chunk::chunk_prompt`] を呼ぶ。
 
 pub mod chunk;
+pub mod history;
 pub mod library;
 pub mod media;
 pub mod takes;

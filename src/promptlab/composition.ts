@@ -110,14 +110,25 @@ export function isEmptyPromptComposition(composition: PromptComposition): boolea
  *
  * 行単位で 1 チップにする（改行・空行は畳む）。生成時と同じ本文を
  * そのまま編集・再生成できるようにするのが目的で、ロールは推定しない。
+ *
+ * #169: 履歴からはネガティブも戻せる。保存時は `, ` で連結しているので、
+ * カンマ区切りの 1 行をネガティブのチップにする（本文は変えない）。
  */
-export function promptCompositionFromText(text: string): PromptComposition {
+export function promptCompositionFromText(
+  text: string,
+  negative = '',
+): PromptComposition {
   const adopted: PromptChip[] = text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => ({ text: line, role: 'action', weight: DEFAULT_PROMPT_WEIGHT }))
-  return { adopted, negative: [] }
+  const negativeChips: PromptChip[] = negative
+    .split(/[,\n]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => ({ text: part, role: 'action', weight: DEFAULT_PROMPT_WEIGHT }))
+  return { adopted, negative: negativeChips }
 }
 
 function chipsEqual(a: readonly PromptChip[], b: readonly PromptChip[]): boolean {

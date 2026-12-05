@@ -37,6 +37,7 @@ import {
 } from './composition'
 import { ClipPreview } from './ClipPreview'
 import { H3GenerationPanel } from './H3GenerationPanel'
+import { H3HistoryPanel, type HistoryFilter } from './H3HistoryPanel'
 import { lintComposition, lintHighlights } from './lint'
 import { PromptBookmarksPanel } from './PromptBookmarksPanel'
 import { PromptEditor } from './PromptEditor'
@@ -55,7 +56,7 @@ import { resolvePromptBookmarkTarget } from './bookmarks'
 import { normalizePathForCompare } from './outputRoot'
 import { refreshPromptScan } from './promptScan'
 import { describeError } from '../lib/format'
-import type { H3Result, TemplateEntry } from '../api'
+import type { H3HistoryEntry, H3Result, TemplateEntry } from '../api'
 import { api } from '../api'
 import type { PromptLabClip } from './clipModel'
 
@@ -149,7 +150,13 @@ export function PromptLabView({
   const [adoptDropActive, setAdoptDropActive] = useState(false)
   // #154: 一覧の見た目（リスト / グリッド）と、右ペインのタブ。
   const [listView, setListView] = useState<PromptMediaVariant>(readListViewMode)
-  const [rightTab, setRightTab] = useState<'results' | 'preview'>('results')
+  const [rightTab, setRightTab] = useState<'results' | 'preview' | 'history'>('results')
+  // #169: 生成履歴（追記のみ）の一覧・フィルタ・検索。
+  const [historyEntries, setHistoryEntries] = useState<H3HistoryEntry[]>([])
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all')
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
   // #154: 選んだクリップの元プロンプト（「元に戻す」の戻り先）。
   const [clipOrigin, setClipOrigin] = useState<PromptChip[] | null>(null)
   // #121: 同じバッチの他クリップからの候補抽出中。
@@ -241,6 +248,48 @@ export function PromptLabView({
     () => templateLabelForPath(templatePath, templateEntries),
     [templateEntries, templatePath],
   )
+
+  /**
+   * #169: 履歴を読み直す。履歴タブを開いたとき・フィルタ / 検索を変えたときだけ
+   * DB を読む（生成中に無駄な問い合わせをしない）。
+   */
+  const reloadHistory = useCallback(async () => {
+    setHistoryLoading(true)
+    try {
+      const entries = await api.h3History(
+        historyFilter === 'all' ? null : historyFilter,
+        historyQuery.trim() || null,
+      )
+      setHistoryEntries(entries)
+      setHistoryError(null)
+    } catch (cause) {
+      setHistoryError(describeError(cause))
+    } finally {
+      setHistoryLoading(false)
+    }
+  }, [historyFilter, historyQuery])
+
+  useEffect(() => {
+    if (rightTab !== 'history') return
+    void reloadHistory()
+  }, [rightTab, reloadHistory])
+
+  /** 履歴の行を押したとき、当時のプロンプト（採用・ネガティブ）を構成へ戻す。 */
+  const handleOpenHistoryPrompt = useCallback((entry: H3HistoryEntry) => {
+    setComposition(promptCompositionFromText(entry.prompt, entry.negative))
+    setStatus('履歴のプロンプトを開きました')
+  }, [])
+
+  /** 失敗した履歴を、同じプロンプト・パラメータで新しく生成する。 */
+  const handleRetryHistory = useCallback(async (entry: H3HistoryEntry) => {
+    try {
+      const job = await api.h3Retry(entry.id)
+      if (job.demo) setJobResults([])
+      setStatus(`同じ設定で再試行しました（${job.id}）`)
+    } catch (cause) {
+      setStatus(describeError(cause))
+    }
+  }, [])
 
   const handleTemplateSelected = (entry: TemplateEntry) => {
     setTemplatePath(entry.path)
@@ -846,8 +895,25 @@ export function PromptLabView({
             >
               プレビュー
             </button>
+            {/* #169: 生成履歴（追記のみ）。行を押すと当時のプロンプトを開く。 */}
+            <button
+              type="button"
+              role="tab"
+              id="promptlab-tab-history"
+              aria-selected={rightTab === 'history'}
+              aria-controls="promptlab-panel-history"
+              onClick={() => setRightTab('history')}
+              className={cn(
+                'flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
+                rightTab === 'history'
+                  ? 'bg-[var(--surface)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              履歴
+            </button>
           </div>
-          {rightTab === 'results' ? (
+          {rightTab === 'results' && (
             <div
               role="tabpanel"
               id="promptlab-panel-results"
@@ -883,7 +949,8 @@ export function PromptLabView({
                 </div>
               )}
             </div>
-          ) : (
+          )}
+          {rightTab === 'preview' && (
             <div
               role="tabpanel"
               id="promptlab-panel-preview"
@@ -891,6 +958,34 @@ export function PromptLabView({
               className="flex min-h-0 flex-1 flex-col"
             >
               <ClipPreview clip={selectedClip} onStep={handleStepClip} />
+            </div>
+          )}
+          {rightTab === 'history' && (
+            <div
+              role="tabpanel"
+              id="promptlab-panel-history"
+              aria-labelledby="promptlab-tab-history"
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              {historyError ? (
+                <p
+                  role="alert"
+                  className="m-0 border-b border-[var(--line)] px-3 py-2 text-[11px] text-destructive"
+                >
+                  {historyError}
+                </p>
+              ) : null}
+              <H3HistoryPanel
+                entries={historyEntries}
+                filter={historyFilter}
+                onFilterChange={setHistoryFilter}
+                query={historyQuery}
+                onQueryChange={setHistoryQuery}
+                onOpenPrompt={handleOpenHistoryPrompt}
+                onRetry={(entry) => void handleRetryHistory(entry)}
+                onRefresh={() => void reloadHistory()}
+                loading={historyLoading}
+              />
             </div>
           )}
         </section>
