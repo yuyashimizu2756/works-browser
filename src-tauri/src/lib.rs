@@ -232,6 +232,7 @@ pub fn run() {
             // #154: 工房のクリップ用（索引外も可）のサムネイルと尺・解像度
             commands::thumb_for_path,
             commands::probe_clip,
+            commands::clip_media_status,
             commands::retry_thumb,
             commands::cancel_thumbs,
             commands::update_thumb_settings,

@@ -9,6 +9,8 @@
 //! - `convertFileSrc` はパスを丸ごと URL エンコードするので、ここで戻す
 //! - 実際の配信（`Range` / CORS）は [`crate::media::respond_path`] に任せる
 //! - 許可ルートの外・存在しないファイルは 403 / 404。画像の配信は `thumb` のまま
+//! - #178: 再生に失敗したとき UI が理由を出せるよう、可否の判定を
+//!   [`inspect`] に切り出し、コマンド `clip_media_status` からも使う
 
 use std::path::{Path, PathBuf};
 
@@ -80,35 +82,117 @@ fn decode_request_path(token: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// 比較用にパスを正規化する（区切りは `/`、小文字、verbatim 接頭辞と末尾 `/` を落とす）。
+///
+/// `canonicalize` は Windows で `\\?\D:\...` を返し、8.3 短縮名も解決する。
+/// 存在しないパスでも比較できるよう、生の値と canonicalize した値の両方を使う。
+fn normalize_text(path: &Path) -> String {
+    let mut text = path.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = text.strip_prefix("//?/") {
+        text = rest.to_string();
+    }
+    while text.len() > 3 && text.ends_with('/') {
+        text.pop();
+    }
+    text.to_ascii_lowercase()
+}
+
+/// 生のパスと（可能なら）canonicalize したパスの比較用表現。
+fn path_variants(path: &Path) -> Vec<String> {
+    let mut variants = vec![normalize_text(path)];
+    if let Ok(resolved) = path.canonicalize() {
+        let resolved = normalize_text(&resolved);
+        if !variants.contains(&resolved) {
+            variants.push(resolved);
+        }
+    }
+    variants
+}
+
+/// `child` が `root` と同じか、その下にあるか（どちらも [`normalize_text`] 済み）。
+fn under(child: &str, root: &str) -> bool {
+    child == root
+        || child
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// `candidate` が `roots` のどれかの下（または同じ場所）にあるか。
 ///
-/// 実体を `canonicalize` してから比較する（シンボリックリンク・`..` を解決済み）。
+/// 実体があれば `canonicalize` で比較し（シンボリックリンク・8.3 短縮名を解決）、
+/// 実体が無くても生のパスで比較する（存在しないファイルを「ルート外」と
+/// 誤って案内しないため）。
 pub(crate) fn within_roots(roots: &[String], candidate: &Path) -> bool {
-    let Ok(candidate) = candidate.canonicalize() else {
-        return false;
-    };
-    let candidate_text = candidate.to_string_lossy().to_ascii_lowercase();
+    let candidates = path_variants(candidate);
     roots.iter().any(|root| {
-        let Ok(root) = Path::new(root).canonicalize() else {
-            return false;
-        };
-        let root_text = root.to_string_lossy().to_ascii_lowercase();
-        candidate_text == root_text
-            || candidate_text.starts_with(&format!("{root_text}\\"))
-            || candidate_text.starts_with(&format!("{root_text}/"))
+        let root_variants = path_variants(Path::new(root));
+        root_variants
+            .iter()
+            .any(|root| candidates.iter().any(|child| under(child, root)))
     })
+}
+
+/// `plclip` の配信可否。UI は再生に失敗したとき、これをそのまま理由として出す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipInspection {
+    /// 配信したときに返す HTTP ステータス（200 なら配信できる）。
+    pub status: u16,
+    /// そのまま UI に出せる日本語の理由。
+    pub message: String,
+    /// ファイルサイズ（不明なら 0）。
+    pub bytes: u64,
+    /// 配信時の Content-Type。
+    pub mime: &'static str,
+}
+
+impl ClipInspection {
+    fn new(status: u16, message: &str) -> Self {
+        Self {
+            status,
+            message: message.to_string(),
+            bytes: 0,
+            mime: "application/octet-stream",
+        }
+    }
+
+    /// 配信できるか。
+    pub fn playable(&self) -> bool {
+        self.status == 200
+    }
+}
+
+/// クリップを配信できるか判定する（実ファイルは読まない）。
+///
+/// - ルート未設定: 503
+/// - ルート外: 403
+/// - 存在しない / ファイルでない: 404
+///
+/// ルート判定を existence より先に行うのは、「ルート外だから拒否」と
+/// 「ファイルが無い」を取り違えないため。
+pub fn inspect(config_path: &Path, candidate: &Path) -> ClipInspection {
+    let config = config::load(config_path);
+    if config.prompt_roots.is_empty() {
+        return ClipInspection::new(503, "プロンプトのフォルダが未設定です");
+    }
+    if !within_roots(&config.prompt_roots, candidate) {
+        return ClipInspection::new(403, "プロンプトのフォルダの外は配信できません");
+    }
+    let Ok(meta) = std::fs::metadata(candidate) else {
+        return ClipInspection::new(404, "クリップが見つかりません");
+    };
+    if !meta.is_file() {
+        return ClipInspection::new(404, "クリップが見つかりません");
+    }
+    ClipInspection {
+        status: 200,
+        message: "再生できます".to_string(),
+        bytes: meta.len(),
+        mime: crate::media::mime_for(candidate),
+    }
 }
 
 /// `plclip://<absolute path>` を `prompt_roots` の中だけに限定して配信する。
 pub fn respond(config_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-    let config = config::load(config_path);
-    if config.prompt_roots.is_empty() {
-        return crate::media::respond_error(
-            request,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "プロンプトのフォルダが未設定です",
-        );
-    }
     let Some(candidate) = decode_request_path(request.uri().path()) else {
         return crate::media::respond_error(
             request,
@@ -116,19 +200,11 @@ pub fn respond(config_path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u
             "クリップのパスが不正です",
         );
     };
-    if !candidate.is_file() {
-        return crate::media::respond_error(
-            request,
-            StatusCode::NOT_FOUND,
-            "クリップが見つかりません",
-        );
-    }
-    if !within_roots(&config.prompt_roots, &candidate) {
-        return crate::media::respond_error(
-            request,
-            StatusCode::FORBIDDEN,
-            "プロンプトのフォルダの外は配信できません",
-        );
+    let inspection = inspect(config_path, &candidate);
+    if !inspection.playable() {
+        let status =
+            StatusCode::from_u16(inspection.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return crate::media::respond_error(request, status, &inspection.message);
     }
     crate::media::respond_path(request, &candidate)
 }
@@ -183,7 +259,10 @@ mod tests {
         assert!(within_roots(&roots, &inside));
         assert!(!within_roots(&roots, &outside_file));
         assert!(!within_roots(&[], &inside));
-        assert!(!within_roots(&roots, &root.path().join("missing.mp4")));
+        // 存在しないファイルでも、ルートの中なら「ルート内」と判定する
+        // （存在しないことを 403「ルート外」と取り違えない）。
+        assert!(within_roots(&roots, &root.path().join("missing.mp4")));
+        assert!(!within_roots(&roots, &outside.path().join("missing.mp4")));
     }
 
     #[test]
@@ -195,7 +274,8 @@ mod tests {
         // ルート未設定
         let config_dir = tempfile::tempdir().unwrap();
         let config_path = config_dir.path().join("config.json");
-        let response = respond(&config_path, &request("/inside.mp4"));
+        let encoded = percent_encode(&inside.to_string_lossy());
+        let response = respond(&config_path, &request(&format!("/{encoded}")));
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         // 許可ルート内の実在ファイルは配信できる
@@ -226,6 +306,102 @@ mod tests {
         let encoded = percent_encode(&outside_file.to_string_lossy());
         let response = respond(&config_path, &request(&format!("/{encoded}")));
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(
+            String::from_utf8_lossy(response.body()).contains("プロンプトのフォルダの外"),
+            "ルート外は理由を返す"
+        );
+    }
+
+    #[test]
+    fn responds_to_range_requests_with_partial_content_and_video_mime() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clip.mp4");
+        std::fs::write(&path, (0..100_u8).collect::<Vec<_>>()).unwrap();
+
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path = config_dir.path().join("config.json");
+        crate::config::save(
+            &config_path,
+            &crate::config::AppConfig {
+                prompt_roots: vec![root.path().to_string_lossy().to_string()],
+                ..crate::config::AppConfig::default()
+            },
+        )
+        .unwrap();
+
+        let encoded = percent_encode(&path.to_string_lossy());
+        let mut range_request = request(&format!("/{encoded}"));
+        range_request
+            .headers_mut()
+            .insert("range", "bytes=10-19".parse().unwrap());
+        let response = respond(&config_path, &range_request);
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.body().as_slice(), &(10..20_u8).collect::<Vec<_>>());
+        assert_eq!(
+            response.headers().get("content-range").unwrap(),
+            "bytes 10-19/100"
+        );
+        assert_eq!(response.headers().get("content-type").unwrap(), "video/mp4");
+        assert_eq!(response.headers().get("accept-ranges").unwrap(), "bytes");
+
+        // シーク（中間から末尾まで）
+        let mut range_request = request(&format!("/{encoded}"));
+        range_request
+            .headers_mut()
+            .insert("range", "bytes=50-".parse().unwrap());
+        let response = respond(&config_path, &range_request);
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.body().len(), 50);
+        assert_eq!(
+            response.headers().get("content-range").unwrap(),
+            "bytes 50-99/100"
+        );
+    }
+
+    #[test]
+    fn reports_playback_blockers_with_status_and_reason() {
+        let root = tempfile::tempdir().unwrap();
+        let inside = root.path().join("clip.mp4");
+        std::fs::write(&inside, b"video").unwrap();
+
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path = config_dir.path().join("config.json");
+
+        // ルート未設定
+        let inspection = inspect(&config_path, &inside);
+        assert_eq!(inspection.status, 503);
+        assert_eq!(inspection.message, "プロンプトのフォルダが未設定です");
+        assert!(!inspection.playable());
+
+        crate::config::save(
+            &config_path,
+            &crate::config::AppConfig {
+                prompt_roots: vec![root.path().to_string_lossy().to_string()],
+                ..crate::config::AppConfig::default()
+            },
+        )
+        .unwrap();
+
+        // 配信できる
+        let inspection = inspect(&config_path, &inside);
+        assert_eq!(inspection.status, 200);
+        assert_eq!(inspection.bytes, 5);
+        assert_eq!(inspection.mime, "video/mp4");
+        assert!(inspection.playable());
+
+        // ルート内だが存在しない → 404（ルート外と取り違えない）
+        let missing = root.path().join("missing.mp4");
+        let inspection = inspect(&config_path, &missing);
+        assert_eq!(inspection.status, 404);
+        assert_eq!(inspection.message, "クリップが見つかりません");
+
+        // ルート外 → 403
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("clip.mp4");
+        std::fs::write(&outside_file, b"video").unwrap();
+        let inspection = inspect(&config_path, &outside_file);
+        assert_eq!(inspection.status, 403);
+        assert!(inspection.message.contains("プロンプトのフォルダの外"));
     }
 
     /// `convertFileSrc` と同じエンコード（テスト用の最小実装）。
