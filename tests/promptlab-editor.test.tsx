@@ -59,6 +59,7 @@ function Harness({
   onSaveCandidate = () => {},
   onDropCandidate = () => {},
   onDropCandidateAsDialogue = () => {},
+  onBlocksChange,
 }: {
   initial: PromptBlock[]
   draftId?: string
@@ -70,6 +71,7 @@ function Harness({
   onSaveCandidate?: (text: string, role: PromptRole) => void
   onDropCandidate?: (index: number, candidateId: string) => void
   onDropCandidateAsDialogue?: (candidateId: string) => void
+  onBlocksChange?: (blocks: PromptBlock[]) => void
 }) {
   const [blocks, setBlocks] = useState<PromptBlock[]>(initial)
   const [lines, setLines] = useState<PromptDialogueLine[]>(dialogue)
@@ -81,7 +83,10 @@ function Harness({
       original={initial}
       originalDialogue={dialogue}
       draftId={draftId}
-      onBlocksChange={setBlocks}
+      onBlocksChange={(next) => {
+        setBlocks(next)
+        onBlocksChange?.(next)
+      }}
       onDialogueChange={setLines}
       onDemote={onDemote}
       onDemoteDialogue={onDemoteDialogue}
@@ -374,6 +379,53 @@ describe('#208 ブロック文書エディタ', () => {
       screen.getByText(/^ブロックがありません。/),
     ).toBeInTheDocument()
     expect(preview()).toBe('（有効なブロックがありません）')
+  })
+})
+
+describe('#222 行を追加', () => {
+  it('0 件から「＋ 行を追加」で空の行が 1 つ増え、フォーカスされる', () => {
+    const onBlocksChange = vi.fn()
+    render(<Harness initial={[]} onBlocksChange={onBlocksChange} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '＋ 行を追加' }))
+
+    expect(textBoxes()).toHaveLength(1)
+    expect(textBoxes()[0].textContent).toBe('')
+    expect(document.activeElement).toBe(textBoxes()[0])
+    expect(onBlocksChange).toHaveBeenCalledTimes(1)
+    const next = onBlocksChange.mock.calls[0][0] as PromptBlock[]
+    expect(next).toHaveLength(1)
+    expect(next[0]).toMatchObject({ text: '', role: 'action', enabled: true })
+  })
+
+  it('追加した空行は生成されるプロンプトに含まれない', () => {
+    render(<Harness initial={initialBlocks()} />)
+    const before = preview()
+
+    fireEvent.click(screen.getByRole('button', { name: '＋ 行を追加' }))
+
+    expect(textBoxes()).toHaveLength(4)
+    expect(textBoxes()[3].textContent).toBe('')
+    expect(preview()).toBe(before)
+  })
+
+  it('行メニューの「下に行を追加」でその行の直後に入り、フォーカスされる', () => {
+    render(<Harness initial={initialBlocks()} />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '「Soft daylight (left).」のメニュー' }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '下に行を追加' }))
+
+    expect(textBoxes().map((element) => element.textContent)).toEqual([
+      'Soft daylight (left).',
+      '',
+      'Medium shot.',
+      'No music.',
+    ])
+    expect(document.activeElement).toBe(textBoxes()[1])
+    expect(screen.queryByRole('dialog', { name: 'ブロックのメニュー' })).toBeNull()
+    expect(preview()).toBe('Soft daylight \\(left\\). Medium shot. No music.')
   })
 })
 
