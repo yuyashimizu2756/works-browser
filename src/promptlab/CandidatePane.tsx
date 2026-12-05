@@ -857,7 +857,7 @@ export function CandidatePane({
       ) : null}
 
       <div
-        className="flex flex-none flex-wrap items-center gap-1 px-3 py-2"
+        className="flex flex-none flex-nowrap items-center gap-1 overflow-x-auto px-3 py-2 [scrollbar-width:thin]"
         role="group"
         aria-label="候補の絞り込み"
       >

@@ -665,7 +665,7 @@ export function H3GenerationPanel({
     <div
       data-h3-actions
       className={cn(
-        'sticky bottom-0 z-10 border-t border-[var(--line)] bg-background',
+        '@container sticky bottom-0 z-10 border-t border-[var(--line)] bg-background',
         barHost ? 'px-4 py-2' : 'mt-2 px-0 py-2',
       )}
     >
@@ -783,17 +783,18 @@ export function H3GenerationPanel({
             disabled={busy ? !isH3Busy(job) || offline : offline || !positive.trim()}
             aria-keyshortcuts="Control+Enter"
             title={busy ? '生成を中止' : '生成（Ctrl+Enter）'}
+            aria-label={busy ? '中止' : '生成'}
             data-h3-generate
           >
             {busy ? (
               <>
                 <Loader2 className="animate-spin" aria-hidden="true" />
-                中止
+                <span className="hidden @[26rem]:inline">中止</span>
               </>
             ) : (
               <>
                 <Play aria-hidden="true" />
-                生成
+                <span className="hidden @[26rem]:inline">生成</span>
               </>
             )}
           </Button>

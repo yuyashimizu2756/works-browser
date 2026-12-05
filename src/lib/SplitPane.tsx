@@ -7,6 +7,8 @@
  *
  * - `orientation="vertical"`: 左右に並べる（仕切りは縦）
  * - `orientation="horizontal"`: 上下に積む（仕切りは横）
+ * - `collapsedPrimary` / `collapsedSecondary`: 片側を `display:none` で隠す
+ *   （DOM は残すので、エディタの未保存状態は消えない。仕切りも出さない）
  * - ダブルクリックで既定比率へ戻す
  * - `←` / `→`（上下なら `↑` / `↓`）で 2%、Shift で 10% 動かす
  * - 連続リサイズ中は requestAnimationFrame で再描画を間引く
@@ -25,8 +27,8 @@ export type SplitOrientation = 'vertical' | 'horizontal'
 
 /** 既定のスプリット比率（%）。 */
 export const DEFAULT_SPLIT_RATIO = 50
-/** ドラッグで動かせる下限（%）。 */
-export const MIN_SPLIT_RATIO = 20
+/** ドラッグで動かせる下限（%）。#223 で 20 → 10 に広げた。 */
+export const MIN_SPLIT_RATIO = 10
 /** ドラッグで動かせる上限（%）。 */
 export const MAX_SPLIT_RATIO = 80
 /** 仕切りの太さ（px）。 */
@@ -181,6 +183,12 @@ export type SplitPaneProps = {
    * `flex-col` へ切り替えるので、レイアウトの再マウントは起きない。
    */
   disabled?: boolean
+  /**
+   * #223: 先側 / 後側を隠す。`display:none`（`hidden`）で DOM は残すので、
+   * 中身の未保存状態は失われない。隠している間は仕切りも描画しない。
+   */
+  collapsedPrimary?: boolean
+  collapsedSecondary?: boolean
   /** 表示する比率（%、先側の割合）。 */
   ratio: number
   onRatioChange: (next: number) => void
@@ -210,6 +218,8 @@ export type SplitPaneProps = {
 export function SplitPane({
   orientation = 'vertical',
   disabled = false,
+  collapsedPrimary = false,
+  collapsedSecondary = false,
   ratio,
   onRatioChange,
   defaultRatio = DEFAULT_SPLIT_RATIO,
@@ -418,20 +428,33 @@ export function SplitPane({
   const rounded = Math.round(displayRatio)
   const roundedMin = Math.round(effectiveMin)
   const roundedMax = Math.round(effectiveMax)
-  const primaryStyle: CSSProperties | undefined = disabled
-    ? undefined
-    : {
-        flexBasis: `${displayRatio}%`,
-        flexGrow: 0,
-        flexShrink: 0,
-        ...(minPrimaryPx !== undefined
-          ? vertical
-            ? { minWidth: `${minPrimaryPx}px` }
-            : { minHeight: `${minPrimaryPx}px` }
-          : {}),
-      }
+  const primaryStyle: CSSProperties | undefined =
+    disabled || collapsedPrimary
+      ? undefined
+      : collapsedSecondary
+        ? {
+            // #223: 後側を隠したときは先側を残り全部へ広げる。
+            flexBasis: 0,
+            flexGrow: 1,
+            flexShrink: 1,
+            ...(minPrimaryPx !== undefined
+              ? vertical
+                ? { minWidth: `${minPrimaryPx}px` }
+                : { minHeight: `${minPrimaryPx}px` }
+              : {}),
+          }
+        : {
+            flexBasis: `${displayRatio}%`,
+            flexGrow: 0,
+            flexShrink: 0,
+            ...(minPrimaryPx !== undefined
+              ? vertical
+                ? { minWidth: `${minPrimaryPx}px` }
+                : { minHeight: `${minPrimaryPx}px` }
+              : {}),
+          }
   const secondaryStyle: CSSProperties | undefined =
-    disabled
+    disabled || collapsedSecondary
       ? undefined
       : minSecondaryPx !== undefined
         ? vertical
@@ -451,9 +474,12 @@ export function SplitPane({
     >
       <div
         {...primaryProps}
+        data-collapsed={collapsedPrimary ? 'true' : undefined}
         className={cn(
           'flex min-h-0 min-w-0 flex-col',
           disabled && 'flex-none',
+          collapsedSecondary && 'flex-1',
+          collapsedPrimary && 'hidden',
           primaryClassName,
           primaryProps?.className,
         )}
@@ -461,7 +487,7 @@ export function SplitPane({
       >
         {children[0]}
       </div>
-      {!disabled && (
+      {!disabled && !collapsedPrimary && !collapsedSecondary && (
       <div
         {...handleProps}
         role="separator"
@@ -502,8 +528,10 @@ export function SplitPane({
       )}
       <div
         {...secondaryProps}
+        data-collapsed={collapsedSecondary ? 'true' : undefined}
         className={cn(
           'flex min-h-0 min-w-0 flex-1 flex-col',
+          collapsedSecondary && 'hidden',
           secondaryClassName,
           secondaryProps?.className,
         )}
