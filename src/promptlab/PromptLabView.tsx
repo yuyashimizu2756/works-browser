@@ -1392,7 +1392,6 @@ export function PromptLabView({
               centerTab === 'prompt' ? 'flex' : 'hidden',
             )}
           >
-            <PromptLintBar findings={lintFindings} />
             {/*
               #199: 左に採用チップ＋エディタ、右に候補を並べる。`SPLIT_MIN_WIDTH`
               未満では上下に積む（狭いウィンドウで横並びが潰れないように）。
@@ -1413,6 +1412,8 @@ export function PromptLabView({
               primaryProps={{
                 'data-promptlab-adopt-zone': '',
                 className: cn(
+                  // #219: バッジを採用ペインの左下へ浮かせる基準。
+                  'relative',
                   !splitLayout && 'flex-none border-b border-[var(--line)]',
                   adoptDropActive
                     ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]'
@@ -1433,7 +1434,11 @@ export function PromptLabView({
               }}
               handleProps={{ 'data-promptlab-split-handle': '' }}
             >
-              {adoptContent}
+              <>
+                {adoptContent}
+                {/* #219: 高さを取らない浮いたバッジ。採用ペインの中に置く。 */}
+                <PromptLintBar findings={lintFindings} draftId={draftId} />
+              </>
               {candidateContent}
             </SplitPane>
           </div>
