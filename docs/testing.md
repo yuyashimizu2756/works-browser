@@ -97,6 +97,8 @@ npm run test:watch  # 変更を監視
 | `src/promptlab/PromptLintBar.tsx` | 警告バー・チップのハイライト・生成前の確認ダイアログ（#164） | `tests/promptlab-lint-ui.test.tsx` |
 | `src/promptlab/clipFilters.ts` | クリップの絞り込み・並べ替え・検索・保存/復元（#170） | `tests/promptlab-clip-filters.test.ts` |
 | `src/promptlab/ClipFilterBar.tsx` | 検索・バッチ・並び順・条件パネルと件数表示（#170） | `tests/promptlab-clip-filters-ui.test.tsx` |
+| `src/promptlab/candidateFilterMode.ts` | 候補フィルタの単独 / 複数モード・再クリック解除・保存（#207） | `tests/promptlab-candidate-filter-mode.test.ts` |
+| `src/promptlab/CandidatePane.tsx` | チップの単独選択・複数モード・モード維持・検索との併用（#207） | `tests/promptlab-candidate-filter-mode-ui.test.tsx` |
 
 ライトボックスの回帰（#16）は、純粋関数と実配線の両方を確認します。
 
