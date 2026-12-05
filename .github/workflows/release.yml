@@ -22,13 +22,24 @@ env:
   # URL はバージョン固定のものだけを使う（ffmpeg-release-essentials.zip のような
   # 「常に最新」を指す可変 URL は、配布元の差し替えを検知できないので不可）。
   #
-  # 更新時は URL・SHA-256・サイズの 3 点を同時に更新する（docs/release.md 参照）。
+  # #197: 取得は最大 3 回（5s / 15s / 45s）リトライし、それでも失敗したときだけ
+  # 代替ミラーへ切り替える。検証（SHA-256 / サイズ）は取得元にもキャッシュにも
+  # 関係なく毎回行い、ハッシュ不一致はその場でビルドを止める。
+  #
+  # 更新時は URL・SHA-256・サイズの 3 点を取得元ごとに同時に更新する
+  # （docs/release.md 参照）。
   # SHA-256 の出所: 配布元の公開 checksum
   #   https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip.sha256
   # サイズの出所: 同じ URL の Content-Length（119467219 B）。
   FFMPEG_URL: https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip
   FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
   FFMPEG_SIZE: '119467219'
+  # 代替ミラー（BtbN の autobuild。リリースタグでバージョン固定。'latest' タグは使わない）。
+  # SHA-256 の出所: 同じリリースタグの checksums.sha256（実ファイルでも照合済み）。
+  # サイズの出所: 同アセットの Content-Length。
+  FFMPEG_MIRROR_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip
+  FFMPEG_MIRROR_SHA256: 9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14
+  FFMPEG_MIRROR_SIZE: '204967991'
   FFMPEG_SIDECAR: src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe
 
 # タグ名は `inputs.tag || github.ref_name` で決める（workflow_dispatch では inputs.tag、
@@ -69,38 +80,26 @@ jobs:
           workspaces: src-tauri -> target
           key: release-${{ runner.os }}
 
-      # bundle.externalBin はビルド時にファイルの存在を要求するため、ここで用意する
+      # #197: 検証済み zip をキャッシュする。キーに SHA-256 を含めるので、URL/SHA を
+      # 更新すると自動的に別キーになり、古い zip は復元されない。restore-keys は
+      # 意図的に置かない（別バージョンの zip を拾わない）。キャッシュが当たっても
+      # ハッシュとサイズの検証は毎回やり直す（script 側）。
+      - name: Cache ffmpeg zip
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ffmpeg.zip
+          key: ffmpeg-${{ env.FFMPEG_SHA256 }}-${{ env.FFMPEG_MIRROR_SHA256 }}
+
+      # bundle.externalBin はビルド時にファイルの存在を要求するため、ここで用意する。
+      # 取得（リトライ・ミラー切り替え・キャッシュ再利用）と検証は script 側にあり、
+      # 失敗理由は 1 行ずつログに残る（Invoke-WebRequest の長文ダンプは出さない）。
       - name: Prepare ffmpeg sidecar
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
-          $dir = Join-Path $env:RUNNER_TEMP 'ffmpeg'
-          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $zip -UseBasicParsing
-
-          # #110: 取得した zip が期待どおりかを検証する。不一致は警告で続行せず、
-          # throw してビルドごと失敗させる（差し替えられたバイナリを同梱しない）。
-          $expected = $env:FFMPEG_SHA256.Trim().ToLowerInvariant()
-          if ($expected -notmatch '^[0-9a-f]{64}$') {
-            throw "FFMPEG_SHA256 is not a 64-character hex digest: '$env:FFMPEG_SHA256'"
-          }
-          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) {
-            throw "ffmpeg SHA-256 mismatch: expected=$expected actual=$actual url=$env:FFMPEG_URL"
-          }
-          $expectedSize = [long]$env:FFMPEG_SIZE
-          $actualSize = (Get-Item -LiteralPath $zip).Length
-          if ($actualSize -ne $expectedSize) {
-            throw "ffmpeg size mismatch: expected=$expectedSize actual=$actualSize url=$env:FFMPEG_URL"
-          }
-          "ffmpeg zip verified: sha256=$actual size=$actualSize B"
-
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $exe = Get-ChildItem $dir -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
-          if (-not $exe) { throw 'ffmpeg.exe not found in archive' }
-          New-Item -ItemType Directory -Force -Path (Split-Path $env:FFMPEG_SIDECAR) | Out-Null
-          Copy-Item $exe.FullName $env:FFMPEG_SIDECAR -Force
-          & $env:FFMPEG_SIDECAR -version | Select-Object -First 1
+          ./scripts/fetch-ffmpeg.ps1 `
+            -Url $env:FFMPEG_URL -Sha256 $env:FFMPEG_SHA256 -Size $env:FFMPEG_SIZE `
+            -MirrorUrl $env:FFMPEG_MIRROR_URL -MirrorSha256 $env:FFMPEG_MIRROR_SHA256 -MirrorSize $env:FFMPEG_MIRROR_SIZE `
+            -ZipCachePath (Join-Path $env:RUNNER_TEMP 'ffmpeg.zip')
           "sidecar: {0:N1} MB" -f ((Get-Item $env:FFMPEG_SIDECAR).Length / 1MB)
 
       - name: Build and release

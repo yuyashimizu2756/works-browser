@@ -29,19 +29,33 @@
 リリース（`npm ci` の後・`tauri build` の前）で走り、解釈できない指定（`latest` / `workspace:*`
 など）も含めて不整合はビルド前に止まる。
 
-## ffmpeg sidecar の更新手順（URL・SHA-256・サイズの3点を同時に更新）
+## ffmpeg sidecar の更新手順（取得元ごとに URL・SHA-256・サイズの3点を同時に更新）
 
-リリースビルドは gyan.dev の **バージョン固定 ZIP** を取得し、公開 SHA-256 と照合してから
-sidecar に同梱する。`ffmpeg-release-essentials.zip` のような「常に最新」を指す可変 URL は、
-配布元での差し替えを検知できないため使わない。
+リリースビルドは gyan.dev の **バージョン固定 ZIP** を取得し、公開 SHA-256 とサイズを
+照合してから sidecar に同梱する。`ffmpeg-release-essentials.zip` のような「常に最新」を
+指す可変 URL は、配布元での差し替えを検知できないため使わない。
 
-現在の値（`ffmpeg 9.1-essentials_build`）:
+取得は最大 3 回まで（5s / 15s / 45s のバックオフ）再試行し、それでも失敗したときだけ
+代替ミラーへ切り替える（#197）。ミラーも**バージョン固定 URL** のみ許可し、`/latest/` を
+含む URL は `scripts/fetch-ffmpeg.ps1` が受け付けない。検証（SHA-256 / サイズ）は取得元に
+関係なく毎回行い、ハッシュ不一致はミラーへ逃げずその場でビルドを止める（別物をサイレントに
+入れない）。
 
-| 項目 | 値 | 出所 |
-|---|---|---|
-| URL | `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip` | gyan.dev の packages 一覧 |
-| SHA-256 | `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd` | 同 URL + `.sha256`（公開 checksum） |
-| サイズ | `119467219` B（約 113.9 MiB） | 同 URL の `Content-Length` |
+検証済み ZIP は `actions/cache` に保存される（キーは
+`ffmpeg-<プライマリの SHA-256>-<ミラーの SHA-256>`）。2 回目以降はダウンロードせず
+キャッシュを使うが、復元した ZIP も同じ検証を通ってから展開する。
+
+現在の値:
+
+| 取得元 | URL | SHA-256 | サイズ |
+|---|---|---|---|
+| gyan.dev（プライマリ） | `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip` | `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd` | `119467219` B（約 113.9 MiB） |
+| BtbN autobuild（ミラー） | `https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip` | `9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14` | `204967991` B（約 195.5 MiB） |
+
+- gyan.dev の SHA-256 の出所: 同 URL + `.sha256`（公開 checksum）。サイズの出所: 同 URL の `Content-Length`。
+- BtbN の SHA-256 の出所: 同じリリースタグの `checksums.sha256`（実ファイルでも照合済み）。サイズの出所: 同アセットの `Content-Length`。
+- BtbN の URL はリリースタグ `autobuild-<日時>` で固定する。`releases/download/latest/...` は
+  内容が毎日変わるので使わない。
 
 更新するとき:
 
@@ -59,16 +73,24 @@ sidecar に同梱する。`ffmpeg-release-essentials.zip` のような「常に�
    curl.exe -sS -I https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-<version>-essentials_build.zip
    ```
 
-4. `.github/workflows/release.yml` の `FFMPEG_URL` / `FFMPEG_SHA256` / `FFMPEG_SIZE` の
-   **3 点を同時に**更新する。
-5. `scripts/fetch-ffmpeg.ps1` の `-Url` / `-Sha256` / `-Size` の既定値も同じ値に更新する。
-6. 実際に取得して検証を通す。
+4. ミラーも更新する場合は、**リリースタグ付き URL** とその `checksums.sha256`、サイズを
+   同じように確認する（`/latest/` は不可）。
+
+5. `.github/workflows/release.yml` の `FFMPEG_URL` / `FFMPEG_SHA256` / `FFMPEG_SIZE`（と
+   ミラーを使うなら `FFMPEG_MIRROR_URL` / `FFMPEG_MIRROR_SHA256` / `FFMPEG_MIRROR_SIZE`）を
+   取得元ごとに**3 点同時に**更新する。
+6. `scripts/fetch-ffmpeg.ps1` の `-Url` / `-Sha256` / `-Size`（と `-MirrorUrl` /
+   `-MirrorSha256` / `-MirrorSize`）の既定値も同じ値に更新する。
+7. 実際に取得して検証を通す。
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1
    ```
 
-7. 失敗経路も確認する。ダミーのハッシュを渡すと `throw` して終了コードが非 0 になること。
+   同じコマンドをもう一度実行すると、キャッシュ（`-ZipCachePath` を渡した場合）または
+   再ダウンロード後に `ffmpeg cache hit` / `ffmpeg zip verified` が出ることを確認する。
+
+8. 失敗経路も確認する。ダミーのハッシュを渡すと `throw` して終了コードが非 0 になること。
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1 `
@@ -76,8 +98,15 @@ sidecar に同梱する。`ffmpeg-release-essentials.zip` のような「常に�
    ```
 
    期待するログ（要約）:
-   `ffmpeg zip の SHA-256 が一致しません: expected=0000... actual=b9bb...`
+   `ffmpeg SHA-256 mismatch: source=primary expected=0000... actual=b9bb...`
 
-`release.yml` の「Prepare ffmpeg sidecar」は、ハッシュ不一致・サイズ不一致のどちらでも
+9. 取得失敗のログは 1 行で出る（URL・試行回数・HTTP ステータス・理由）。
+
+   ```text
+   ffmpeg fetch failed: source=primary attempt=1/4 status=503 url=https://... error=Response status code does not indicate success: 503 (Service Unavailable).
+   ```
+
+`release.yml` の「Prepare ffmpeg sidecar」は、ハッシュ不一致・全取得元の失敗のどちらでも
 `throw` してワークフローを失敗させる（警告で続行しない）。CI (`ci.yml`) は ffmpeg を
 ダウンロードせず空の stub を置くだけなので、検証対象はリリース側のみ。
+
