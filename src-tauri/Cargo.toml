@@ -28,6 +28,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# #193: 候補の重複判定。全角 / 半角を同じキーに畳むため NFKC 正規化を使う。
+unicode-normalization = "0.1"
 # 邏｢蠑・DB縲Ｃundled 縺ｧ SQLite 譛ｬ菴薙ｒ蜷梧｢ｱ縺吶ｋ・・TS5 繧よ怏蜉ｹ・峨・
 rusqlite = { version = "0.43", features = ["bundled"] }
 # 繝・ぅ繝ｬ繧ｯ繝医Μ襍ｰ譟ｻ・・ollow_links(false)・・
@@ -102,3 +104,9 @@ required-features = ["dev-tools"]
 name = "smoke"
 path = "src/bin/smoke.rs"
 required-features = ["dev-tools"]
+
+# #193: アプリを起動せずに候補の JSON を取り込む CLI。
+# `cargo run --bin import_units -- <path>` で使う（dev-tools では絞らない）。
+[[bin]]
+name = "import_units"
+path = "src/bin/import_units.rs"

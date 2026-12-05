@@ -7,6 +7,7 @@
  * - 候補 → 採用（クリック / Enter / ドラッグ）、採用 → 候補（採用チップの
  *   クリック / Enter / 候補一覧へのドラッグ。採用側は #122 の composition が持つ）
  * - 削除は論理削除で「削除済み」から復元
+ * - JSON の一括インポート（#193。重複は正規化テキストでスキップ）
  * - 1,000 件でも滑らかなように一覧は `@tanstack/react-virtual` で仮想化
  *
  * 候補の保存先は #132 が入るまで `useCandidateBoard`（localStorage）のモック。
@@ -20,14 +21,21 @@ import {
   CornerDownLeft,
   Layers,
   Loader2,
+  MoreHorizontal,
   Plus,
   RotateCcw,
   Search,
   Star,
   Trash2,
+  Upload,
   Wand2,
   X,
 } from 'lucide-react'
+import {
+  formatImportResult,
+  importPromptUnits,
+  pickPromptUnitsFile,
+} from './importUnits'
 import {
   CANDIDATE_KINDS,
   CANDIDATE_LANGUAGES,
@@ -140,6 +148,8 @@ export function CandidatePane({
   const [status, setStatus] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const [dropActive, setDropActive] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -207,6 +217,15 @@ export function CandidatePane({
   }, [])
 
   useEffect(() => {
+    if (!menuOpen) return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [menuOpen])
+
+  useEffect(() => {
     const update = () => setSelectedText(readSelectionText())
     document.addEventListener('selectionchange', update)
     return () => document.removeEventListener('selectionchange', update)
@@ -231,6 +250,28 @@ export function CandidatePane({
   }, [activeIndex, visible.length, virtualizer])
 
   /* ---------------------------------------------------------- mutations */
+
+  /** #193: JSON を選んでまとめて取り込む（件数はステータス行に出す）。 */
+  const handleImport = useCallback(async () => {
+    setMenuOpen(false)
+    if (importing) return
+    setImporting(true)
+    setStatus('インポートする JSON を選んでください…')
+    try {
+      const path = await pickPromptUnitsFile()
+      if (!path) {
+        setStatus('インポートをキャンセルしました')
+        return
+      }
+      setStatus('インポートしています…')
+      const result = await importPromptUnits(path)
+      setStatus(formatImportResult(result))
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error))
+    } finally {
+      setImporting(false)
+    }
+  }, [importing])
 
   const applyAdd = useCallback(
     (raw: string) => {
@@ -457,6 +498,53 @@ export function CandidatePane({
           削除済み
           <span className="tabular-nums">{deletedCount}</span>
         </button>
+        <div className="relative ml-1 flex-none">
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label="候補メニュー"
+            title="候補メニュー"
+            onClick={() => setMenuOpen((current) => !current)}
+            className={cn(
+              'grid size-6 place-items-center rounded border transition-colors',
+              menuOpen
+                ? 'border-[var(--brand)] text-[var(--text-primary)]'
+                : 'border-transparent text-[var(--text-tertiary)] hover:border-[var(--line-strong)] hover:text-[var(--text-secondary)]',
+            )}
+          >
+            <MoreHorizontal className="size-3.5" aria-hidden="true" />
+          </button>
+          {menuOpen ? (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                aria-hidden="true"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div
+                role="menu"
+                aria-label="候補メニュー"
+                className="absolute top-7 left-0 z-40 min-w-40 rounded-md border border-[var(--line-strong)] bg-[var(--surface)] p-1 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleImport()}
+                  disabled={importing}
+                  className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-50"
+                >
+                  {importing ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Upload className="size-3.5" aria-hidden="true" />
+                  )}
+                  インポート…
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
         <kbd className="ml-auto rounded border border-[var(--line)] px-1 font-mono text-[10px] text-[var(--text-tertiary)]">
           ⌘K / Ctrl+K
         </kbd>

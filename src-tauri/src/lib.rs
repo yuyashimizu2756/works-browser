@@ -178,6 +178,7 @@ pub fn run() {
             commands::prompt::search_prompt_units,
             commands::prompt::get_prompt_unit,
             commands::prompt::create_prompt_unit,
+            commands::prompt::import_prompt_units,
             commands::prompt::update_prompt_unit,
             commands::prompt::delete_prompt_unit,
             commands::prompt::restore_prompt_unit,

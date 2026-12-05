@@ -1585,6 +1585,20 @@ pub struct PromptUnitInput {
     pub favorite: Option<bool>,
 }
 
+/// #193: 一括インポート 1 行分。検証済みの値をそのまま入れる。
+///
+/// `usage_count` を持つのは取り込みだけ（画面から 1 件ずつ作るときは 0 から）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportedPromptUnit {
+    pub kind: String,
+    pub text: String,
+    pub lang: String,
+    pub role: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub usage_count: i64,
+}
+
 /// 更新時の入力。指定した項目だけ変える。本文を変えたときだけ版を追記する。
 #[derive(Debug, Clone, Default)]
 pub struct PromptUnitPatch {
@@ -4701,7 +4715,7 @@ fn map_prompt_unit(row: &Row<'_>) -> rusqlite::Result<PromptUnit> {
     })
 }
 
-fn normalize_kind(raw: &str) -> Result<String> {
+pub(crate) fn normalize_kind(raw: &str) -> Result<String> {
     let kind = raw.trim().to_ascii_lowercase();
     if PROMPT_UNIT_KINDS.contains(&kind.as_str()) {
         Ok(kind)
@@ -4713,7 +4727,7 @@ fn normalize_kind(raw: &str) -> Result<String> {
     }
 }
 
-fn normalize_text(raw: &str) -> Result<String> {
+pub(crate) fn normalize_text(raw: &str) -> Result<String> {
     let text = raw.trim().to_string();
     if text.is_empty() {
         return Err(IndexError::InvalidPromptUnit("本文が空です".to_string()));
@@ -4730,7 +4744,7 @@ fn normalize_optional(raw: Option<&str>) -> String {
     raw.map(str::trim).unwrap_or_default().to_string()
 }
 
-fn normalize_tags(raw: Option<&[String]>) -> Result<Vec<String>> {
+pub(crate) fn normalize_tags(raw: Option<&[String]>) -> Result<Vec<String>> {
     let mut tags: Vec<String> = Vec::new();
     for tag in raw.unwrap_or_default() {
         let tag = tag.trim();
@@ -4791,6 +4805,62 @@ pub fn create_prompt_unit(conn: &Connection, input: &PromptUnitInput) -> Result<
     transaction.commit()?;
 
     prompt_unit_by_id(conn, id)
+}
+
+/// #193: 重複判定のために、**論理削除済みも含めた**全候補の本文を返す。
+///
+/// 削除済みを除いて照合すると、取り込みで同じ本文が復活してしまう。
+pub fn prompt_unit_texts(conn: &Connection) -> Result<Vec<String>> {
+    let mut statement = conn.prepare("SELECT text FROM prompt_units")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut texts = Vec::new();
+    for text in rows {
+        texts.push(text?);
+    }
+    Ok(texts)
+}
+
+/// #193: 一括インポート用に、検証済みの行をまとめて 1 トランザクションで入れる。
+///
+/// 1 行ごとに `prompt_unit_versions` へ初版も追記する。既存行には触れない。
+/// 途中で失敗したら全部戻す（中途半端に増やさない）。
+pub fn insert_imported_prompt_units(
+    conn: &Connection,
+    units: &[ImportedPromptUnit],
+) -> Result<usize> {
+    if units.is_empty() {
+        return Ok(0);
+    }
+
+    let transaction = conn.unchecked_transaction()?;
+    // 取り込みは 1 回の操作なので、同じ時刻でそろえる（一覧は id 順で安定する）。
+    let created_at = now_ms();
+    {
+        let mut insert_unit = transaction.prepare(
+            "INSERT INTO prompt_units(kind, text, lang, role, tags, favorite, usage_count, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        let mut insert_version = transaction.prepare(
+            "INSERT INTO prompt_unit_versions(unit_id, text, created_at) VALUES (?1, ?2, ?3)",
+        )?;
+        for unit in units {
+            let tags = tags_json(&unit.tags)?;
+            insert_unit.execute(params![
+                unit.kind,
+                unit.text,
+                unit.lang,
+                unit.role,
+                tags,
+                i64::from(unit.favorite),
+                unit.usage_count,
+                created_at,
+            ])?;
+            let id = transaction.last_insert_rowid();
+            insert_version.execute(params![id, unit.text, created_at])?;
+        }
+    }
+    transaction.commit()?;
+    Ok(units.len())
 }
 
 /// 候補を更新する。**本文が変わったときだけ**新しい版を追記する。
