@@ -930,6 +930,15 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 ))}
               </ul>
             )}
+
+            {confirmDeleteRoot !== null && (
+              <p
+                className="m-0 rounded-lg border border-warning/45 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                role="alert"
+              >
+                お気に入りはパス基準で保持されます（同じパスのルートを追加し直すと自動で復元されます）。もう一度「本当に削除」を押すと索引を削除します。
+              </p>
+            )}
           </section>
 
           <Separator />

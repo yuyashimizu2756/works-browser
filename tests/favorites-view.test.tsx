@@ -128,6 +128,7 @@ beforeEach(() => {
     uncategorized: files.filter((file) => (fileFolders.get(file.id) ?? []).length === 0)
       .length,
   }))
+  vi.spyOn(api, 'listMissingFavoritePaths').mockResolvedValue([])
   vi.spyOn(api, 'listFileFolders').mockImplementation(
     async (fileId) => fileFolders.get(fileId) ?? [],
   )
@@ -632,5 +633,22 @@ describe('#67 名前変更・メニューを見つけやすくする', () => {
     // ツールバーの「全選択」ボタンも同じ処理を呼ぶ
     fireEvent.click(screen.getByRole('button', { name: '全選択' }))
     await waitFor(() => expect(screen.getByText(`${files.length} 件選択`)).toBeInTheDocument())
+  })
+})
+
+describe('#149 見つからないお気に入り', () => {
+  it('索引から消えたお気に入りを「見つかりません」として表示する', async () => {
+    vi.mocked(api.listMissingFavoritePaths).mockResolvedValue([
+      { path: 'C:/Synthetic/root/missing.png', folder_id: null, created_at: 1 },
+    ])
+
+    renderView()
+
+    await waitFor(() => {
+      const banner = document.querySelector('[data-favorite-missing-paths]')
+      expect(banner).not.toBeNull()
+      expect(banner).toHaveTextContent('見つかりません')
+      expect(banner).toHaveTextContent('C:/Synthetic/root/missing.png')
+    })
   })
 })

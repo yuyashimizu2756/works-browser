@@ -726,7 +726,7 @@ export function LibraryView({
       const target = roots.find((info) => info.root.id === id)
       const label = target?.root.label ?? 'このルート'
       const ok = window.confirm(
-        `「${label}」を一覧から削除しますか？\n（ファイルは削除されません。索引だけ消します）`,
+        `「${label}」を一覧から削除しますか？\n（ファイルは削除されません。索引だけ消します）\nお気に入りはパス基準で保持されます。同じパスのルートを追加し直すと復元されます。`,
       )
       if (!ok) return
       try {

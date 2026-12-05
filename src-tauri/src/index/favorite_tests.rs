@@ -7,9 +7,12 @@
 //! - `set_file_favorite` の 1 クリック互換（追加 / 解除）
 //! - 既存のお気に入り（v15 以前）は未分類のまま
 
+use std::sync::atomic::AtomicBool;
+
 use rusqlite::Connection;
 
 use super::db;
+use super::scan::{self, ScanConfig};
 use super::IndexError;
 
 /// ルート 1 件・作品 1 件・ファイル 3 件の索引。
@@ -463,4 +466,102 @@ fn find_files_searches_inside_a_favorite_folder() {
     .unwrap();
     assert_eq!(found.total, 1);
     assert_eq!(found.files[0].name, "b.png");
+}
+
+/// #149: パスの正規化は 1 か所（`db::normalize_path_text` / `normalize_path_key`）に
+/// まとめ、区切り・大文字小文字・重複した区切りを同じキーにする。
+#[test]
+fn path_keys_are_normalized_for_favorite_matching() {
+    let display = db::normalize_path_text(r"C:\Synthetic\Root\work\A.PNG");
+    assert_eq!(display, "C:/Synthetic/Root/work/A.PNG");
+    assert_eq!(
+        db::normalize_path_key(&display),
+        db::normalize_path_key("c:/synthetic//root/work/a.png/"),
+    );
+    assert_eq!(
+        db::normalize_path_text(r"\\?\C:\Synthetic\Root\a.png"),
+        "C:/Synthetic/Root/a.png",
+    );
+    assert_eq!(
+        db::normalize_path_text(r"\\?\UNC\synthetic\share\a.png"),
+        "//synthetic/share/a.png",
+    );
+}
+
+/// #149: ルートを消して同じパスを追加し直して走査しても、お気に入り（と
+/// ブックマークフォルダの所属）がパスで復元される。パスが見つからない間も
+/// `favorite_paths` の記録は消えず、「見つかりません」として残る。
+#[test]
+fn favorites_survive_root_removal_and_rescan_by_path() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root_path = dir.path().join("library");
+    let work_dir = root_path.join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(work_dir.join("a.png"), b"synthetic").unwrap();
+
+    let mut conn = db::open_in_memory().unwrap();
+    let root = db::add_root(&conn, root_path.to_str().unwrap(), 1).unwrap();
+    scan::scan_root(
+        &mut conn,
+        &root,
+        &AtomicBool::new(false),
+        &ScanConfig::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+
+    let file_id: i64 = conn
+        .query_row("SELECT id FROM files WHERE name = 'a.png'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let folder = db::create_favorite_folder(&conn, None, "mio").unwrap();
+    db::set_file_favorite(&conn, file_id, true, Some(folder.id)).unwrap();
+
+    // ルート削除 = `files` 行は消えるが、パス基準のお気に入りは残る。
+    db::delete_root(&conn, root.id).unwrap();
+    let (paths, linked): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COUNT(file_id) FROM favorite_paths",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(paths, 1, "お気に入りの記録はルート削除で消えない");
+    assert_eq!(linked, 0, "索引から消えたので「見つかりません」になる");
+
+    let missing = db::list_missing_favorite_paths(&conn).unwrap();
+    assert_eq!(missing.len(), 1);
+
+    // 同じパスを追加し直して走査すると、ファイル行が作り直されても復元される。
+    let root = db::add_root(&conn, root_path.to_str().unwrap(), 1).unwrap();
+    scan::scan_root(
+        &mut conn,
+        &root,
+        &AtomicBool::new(false),
+        &ScanConfig::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+
+    let new_file_id: i64 = conn
+        .query_row("SELECT id FROM files WHERE name = 'a.png'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let (favorite, mirror): (i64, Option<i64>) = conn
+        .query_row(
+            "SELECT favorite, favorite_folder_id FROM files WHERE id = ?1",
+            [new_file_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(favorite, 1, "★が復元される");
+    assert_eq!(mirror, Some(folder.id), "旧列にも代表フォルダを復元する");
+    assert_eq!(
+        db::list_file_folders(&conn, new_file_id).unwrap(),
+        vec![folder.id],
+        "ブックマークフォルダの所属も復元される"
+    );
+    assert!(db::list_missing_favorite_paths(&conn).unwrap().is_empty());
 }
