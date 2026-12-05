@@ -36,8 +36,10 @@ import {
 } from './composition'
 import { ClipPreview } from './ClipPreview'
 import { H3GenerationPanel } from './H3GenerationPanel'
+import { lintComposition, lintHighlights } from './lint'
 import { PromptBookmarksPanel } from './PromptBookmarksPanel'
 import { PromptEditor } from './PromptEditor'
+import { PromptLintBar } from './PromptLintBar'
 import { hasPromptDraft } from './editing'
 import { PromptMediaRow, type PromptMediaItem, type PromptMediaVariant } from './PromptMediaRow'
 import { TemplatePickerDialog } from './TemplatePickerDialog'
@@ -152,6 +154,16 @@ export function PromptLabView({
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
+  // #164: 選んだクリップの参照画像（`index.json` の `ref`）を lint に渡す。
+  const lintRefs = useMemo(
+    () => (selectedClip?.reference ? [selectedClip.reference] : []),
+    [selectedClip],
+  )
+  const lintFindings = useMemo(
+    () => lintComposition(composition, lintRefs),
+    [composition, lintRefs],
+  )
+  const lintChips = useMemo(() => lintHighlights(lintFindings), [lintFindings])
   // #147: ブクマの参照先はパス優先で探す。移動・再スキャンで ID が変わっても追える。
   const bookmarkTargets = useMemo(() => [...clips, ...takes], [clips, takes])
   const unresolvedBookmarkIds = useMemo(() => {
@@ -595,6 +607,7 @@ export function PromptLabView({
 
         <section className="flex min-h-0 flex-col" aria-label="プロンプト">
           <PaneHeader title="採用プロンプト" count={composition.adopted.length} />
+          <PromptLintBar findings={lintFindings} />
           <div
             className="flex min-h-0 flex-1 flex-col"
             data-promptlab-adopt-zone
@@ -621,6 +634,7 @@ export function PromptLabView({
                   onDemote={handleDemoteChip}
                   onSaveBookmark={handleSave}
                   onStatus={setStatus}
+                  lintChips={lintChips}
                 />
               </div>
             ) : (
@@ -659,6 +673,7 @@ export function PromptLabView({
             composition={composition}
             onResults={setJobResults}
             templatePath={templatePath}
+            lintFindings={lintFindings}
             templateButton={
               <Button
                 variant="outline"

@@ -35,6 +35,7 @@ import {
   type EditableChip,
   type EditableDraft,
 } from './editing'
+import type { LintHighlight, LintLevel } from './lint'
 import { ROLE_COLORS, roleLabel } from './roleStyle'
 import { buildPositivePrompt } from './weight'
 
@@ -54,6 +55,8 @@ export type PromptEditorProps = {
   onSaveBookmark: () => void
   /** 画面ヘッダーの status 表示に出す短い通知。 */
   onStatus?: (message: string) => void
+  /** #164: lint の指摘があるチップ（本文とレベル）。 */
+  lintChips?: readonly LintHighlight[]
 }
 
 type OpenChip = {
@@ -70,6 +73,7 @@ export function PromptEditor({
   onDemote,
   onSaveBookmark,
   onStatus,
+  lintChips = [],
 }: PromptEditorProps) {
   const storageKey = draftId ?? 'composition'
   const initialDraft = useRef<EditableDraft | null>(null)
@@ -93,6 +97,8 @@ export function PromptEditor({
 
   const dirty = !isPromptDraftPristine(original, draft)
   const positive = buildPositivePrompt(draft.adopted)
+  // #164: 指摘のあるチップを本文で引く（テキストは編集されないので完全一致でよい）。
+  const lintByText = new Map(lintChips.map((entry) => [entry.text, entry.level]))
 
   // 保存済みの下書き（前回の並び・weight）があれば、親の構成へ 1 回だけ反映する。
   useEffect(() => {
@@ -311,6 +317,7 @@ export function PromptEditor({
                 <ChipButton
                   chip={chip}
                   index={index}
+                  lintLevel={lintByText.get(chip.text)}
                   dragging={draggingId === chip.id}
                   dropTarget={dropTarget?.id === chip.id ? dropTarget.after : null}
                   buttonRef={(element) => {
@@ -417,6 +424,8 @@ export function PromptEditor({
 type ChipButtonProps = {
   chip: EditableChip
   index: number
+  /** #164: lint の指摘レベル（無ければハイライトしない）。 */
+  lintLevel?: LintLevel
   dragging: boolean
   dropTarget: boolean | null
   buttonRef: ((element: HTMLButtonElement | null) => void) | undefined
@@ -433,6 +442,7 @@ type ChipButtonProps = {
 function ChipButton({
   chip,
   index,
+  lintLevel,
   dragging,
   dropTarget,
   buttonRef,
@@ -455,11 +465,19 @@ function ChipButton({
       : dropTarget
         ? 'shadow-[inset_0_-2px_0_var(--brand)]'
         : 'shadow-[inset_0_2px_0_var(--brand)]'
+  // #164: 警告バーと同じ色でチップを縁取る（error=赤 / warn=黄）。
+  const lintClass =
+    lintLevel === 'error'
+      ? 'border-destructive/60 bg-destructive/10 ring-1 ring-destructive/40'
+      : lintLevel === 'warn'
+        ? 'border-warning/60 bg-warning/10 ring-1 ring-warning/40'
+        : ''
 
   return (
     <div
       draggable
       data-promptlab-chip={chip.id}
+      data-lint-level={lintLevel}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -468,6 +486,7 @@ function ChipButton({
       style={style}
       className={[
         'flex w-full min-w-0 cursor-grab items-start gap-1 rounded-md border border-[var(--line)] border-l-2 bg-[var(--raised)] transition-colors hover:border-[var(--line-strong)]',
+        lintClass,
         dragging ? 'opacity-40' : '',
         dropClass,
       ].join(' ')}
