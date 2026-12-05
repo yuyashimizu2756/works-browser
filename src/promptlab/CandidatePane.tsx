@@ -83,6 +83,11 @@ export type CandidatePaneProps = {
   canExtractBatch?: boolean
   /** #121: 抽出対象になる他クリップの数（ボタンの補足表示）。 */
   batchSiblingCount?: number
+  /**
+   * #195: 検索語が変わったことを知らせる。指定すると親（DB）が
+   * 150ms 待ってから候補を引き直す。省略時は従来どおり一覧を手元で絞る。
+   */
+  onSearchQueryChange?: (query: string) => void
 }
 
 /** 画面の外（クリップやプロンプト）で選んだテキストを拾う。 */
@@ -135,6 +140,7 @@ export function CandidatePane({
   extracting = false,
   canExtractBatch = false,
   batchSiblingCount = 0,
+  onSearchQueryChange,
 }: CandidatePaneProps) {
   const [query, setQuery] = useState('')
   const [roles, setRoles] = useState<CandidateRole[]>([])
@@ -224,6 +230,11 @@ export function CandidatePane({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [menuOpen])
+
+  // #195: DB が保存先のときは、検索語を親へ渡して FTS5 で引き直してもらう。
+  useEffect(() => {
+    onSearchQueryChange?.(query)
+  }, [onSearchQueryChange, query])
 
   useEffect(() => {
     const update = () => setSelectedText(readSelectionText())

@@ -1094,6 +1094,7 @@ export function PromptLabView({
                   extracting={extracting}
                   canExtractBatch={Boolean(selectedClip) && batchSiblings.length > 0}
                   batchSiblingCount={batchSiblings.length}
+                  onSearchQueryChange={candidates.setSearchQuery}
                 />
               </div>
             </div>
