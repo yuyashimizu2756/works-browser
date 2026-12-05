@@ -8,7 +8,7 @@
  *
  * 検索・分類・論理削除は React に依存しない純粋関数にしてテストで固定する。
  *
- * 候補のカテゴリは #205 の 16 種類。Rust の `promptlab::category` が唯一の
+ * 候補のカテゴリは #205 / #221 の 17 種類。Rust の `promptlab::category` が唯一の
  * 分類器で、このファイルの `inferRole` はブラウザ単体（`npm run dev`）と
  * 入力中のプレビュー用に同じ規則を写したフォールバック。
  */
@@ -21,6 +21,7 @@ export const CANDIDATE_CATEGORIES = [
   'hair',
   'body',
   'outfit',
+  'nude',
   'pose',
   'action',
   'expression',
@@ -53,6 +54,7 @@ export const ROLE_LABELS: Record<CandidateRole, string> = {
   hair: 'HAIR',
   body: 'BODY',
   outfit: 'OUT',
+  nude: 'NUDE',
   pose: 'POSE',
   action: 'ACT',
   expression: 'EXPR',
@@ -75,6 +77,7 @@ export const ROLE_COLORS: Record<CandidateRole, string> = {
   hair: '#c7a3ff',
   body: '#e0b07a',
   outfit: '#7fd1a8',
+  nude: '#e08fb0',
   pose: '#8ec6ff',
   action: '#86d98c',
   expression: '#ff9ec4',
@@ -97,6 +100,7 @@ const ROLE_SEARCH_TERMS: Record<CandidateRole, string> = {
   hair: '髪 前髪 ヘアスタイル ポニーテール',
   body: '体 身体 肌 胸 腰 脚 シルエット',
   outfit: '服 衣装 服装 コート シャツ 靴 アクセサリー',
+  nude: '裸 全裸 ヌード 露出 はだか',
   pose: 'ポーズ 立ち姿 座り 振り返り 構え',
   action: '動作 動き 歩く 走る 開ける 持つ',
   expression: '表情 笑顔 泣く 怒る 驚く',
@@ -123,6 +127,7 @@ export function candidateChipRole(role: CandidateRole): PromptRole {
     case 'hair':
     case 'body':
     case 'outfit':
+    case 'nude':
       return 'identity'
     case 'pose':
     case 'action':
@@ -293,6 +298,7 @@ const CATEGORY_PATTERNS: Readonly<Record<CandidateCategory, RegExp>> = {
     /\b(?:lighting|light|lit|neon|lamp|lantern|glow|shadow|shadows|flash|daylight|sunlight|moonlight|sun|midday|overcast|dusk|twilight|dawn|candle|candlelight|fluorescent)\b|window light|natural light|ambient light|rim light|backlight|backlit|golden hour|blue hour|studio light|softbox|ハイキー|ローキー|光|照明|ライティング|逆光|影|ネオン|夕日|朝日/i,
   outfit:
     /\b(?:wearing|dressed|outfit|clothes|clothing|shirt|t-shirt|coat|jacket|skirt|dress|pants|jeans|trousers|shorts|sweater|hoodie|uniform|suit|tie|necktie|hat|cap|glasses|sunglasses|scarf|gloves|boots|shoes|sneakers|heels|lingerie|swimsuit|bikini|armor|costume|jewelry|necklace|earrings)\b|buttoned|opaque|服|衣装|着て|着た|コート|シャツ|スカート|ドレス|制服|帽子|眼鏡|靴/i,
+  nude: /\b(?:nude|naked|topless|bottomless|bare|undressed)\b|completely nude|fully nude|全裸|裸/i,
   hair: /\b(?:hair|hairstyle|bob|bangs|ponytail|braid|braids|bun|curls|curly|wavy|blonde|brunette|redhead)\b|long hair|short hair|silver hair|white hair|black hair|髪|前髪|ポニーテール|三つ編み|お団子|金髪|銀髪|黒髪/i,
   body: /\b(?:body|skin|breast|breasts|chest|waist|thighs|legs|curves|slim|slender|muscular|athletic|pregnant|tattoo)\b|pale skin|matte skin|肌|身体|体|胸|腰|脚|太もも/i,
   face: /\b(?:face|facial|eyes|eye|lips|mouth|nose|cheeks|eyebrows|eyelashes|freckles|dimples|jawline|gaze)\b|exact face|顔|瞳|目|唇|鼻|頬|眉毛|そばかす/i,
@@ -319,12 +325,13 @@ const CATEGORY_PATTERNS: Readonly<Record<CandidateCategory, RegExp>> = {
 
 /**
  * Rust `promptlab::category::RULES` と同じ判定順。
- * `camera > lighting > outfit > hair > body > face > pose > action > expression >
+ * `camera > lighting > nude > outfit > hair > body > face > pose > action > expression >
  * place > props > style > quality > identity > negative > dialogue`。
  */
 const CATEGORY_PRIORITY: readonly CandidateCategory[] = [
   'camera',
   'lighting',
+  'nude',
   'outfit',
   'hair',
   'body',

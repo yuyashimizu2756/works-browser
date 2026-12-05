@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CANDIDATE_CATEGORIES,
   EMPTY_FILTERS,
+  ROLE_LABELS,
   addCandidate,
   addCandidates,
   cleanCandidateText,
@@ -105,6 +107,17 @@ describe('#133 候補の分類・フィルタ', () => {
     expect(inferRole('Handheld medium close-up from her right side')).toBe('camera')
     expect(inferRole('bright midday sun')).toBe('lighting')
     expect(inferRole('Everything is dry: no running water, no steam')).toBe('quality')
+  })
+
+  it('裸は専用カテゴリ nude になる（#221）', () => {
+    expect(inferRole('nude')).toBe('nude')
+    expect(inferRole('completely nude')).toBe('nude')
+    expect(inferRole('barefoot on the wooden floor')).toBe('style')
+    // カメラ言語が最優先のまま。
+    expect(inferRole('Handheld camera at chest height, completely nude')).toBe('camera')
+    // 表示側のカテゴリ・ラベルにも NUDE がある。
+    expect(CANDIDATE_CATEGORIES).toContain('nude')
+    expect(ROLE_LABELS.nude).toBe('NUDE')
   })
 
   it('役割・種類・言語・お気に入り・未使用を組み合わせて絞る', () => {
