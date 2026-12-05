@@ -218,6 +218,52 @@ export type H3Phase =
   | 'error'
   | 'cancelled'
 
+/** #181: 自動検出で見つかった ComfyUI。 */
+export type ComfyFoundPort = {
+  port: number
+  /** `http://127.0.0.1:<port>`（設定にそのまま入れられる形）。 */
+  url: string
+  version: string | null
+}
+
+/** #181: 自動検出（`127.0.0.1:8188`〜`8199`）の結果。 */
+export type ComfyDetect = {
+  host: string
+  port_start: number
+  port_end: number
+  /** 見つかったポート（昇順）。 */
+  ports: ComfyFoundPort[]
+  message: string
+}
+
+/** #181: 「起動」の結果の種類。 */
+export type ComfyLaunchKind =
+  | 'already_running'
+  | 'missing_command'
+  | 'spawn_failed'
+  | 'started'
+  | 'timeout'
+
+/** #181: 「起動」の結果。 */
+export type ComfyLaunch = {
+  kind: ComfyLaunchKind
+  /** この操作でプロセスを起動したか。 */
+  started: boolean
+  /** 既に ComfyUI が応答していた（二重起動しなかった）。 */
+  already_running: boolean
+  pid: number | null
+  command: string
+  status: ComfyStatus
+  message: string
+}
+
+/** #181: 「停止」の結果。 */
+export type ComfyStop = {
+  stopped: boolean
+  pid: number | null
+  message: string
+}
+
 /** #123: 生成ジョブの状態（`h3://progress` / `h3://done` のペイロード）。 */
 export type H3Job = {
   id: string
@@ -778,6 +824,10 @@ export type AppConfig = {
   comfy_input_dir?: string
   /** #123: DEMO 生成（進捗だけ動く）を使うか。 */
   comfy_demo: boolean
+  /** #181: ComfyUI の起動コマンド（空 = 未設定。既定値にローカルパスは埋めない）。 */
+  comfy_launch_command?: string
+  /** #181: 起動コマンドの作業ディレクトリ（空 = カレント）。 */
+  comfy_launch_dir?: string
   /** #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。null は未分類。 */
   last_favorite_folder: number | null
   /** #116: プロンプト工房のライブラリとして走査するフォルダ（索引の roots とは独立）。 */
@@ -962,6 +1012,10 @@ export type SettingsPatch = {
   /** #168: ComfyUI の input フォルダ（空 = workflows から推定）。 */
   comfy_input_dir?: string
   comfy_demo?: boolean
+  /** #181: ComfyUI の起動コマンド（空 = 未設定）。 */
+  comfy_launch_command?: string
+  /** #181: 起動コマンドの作業ディレクトリ（空 = カレント）。 */
+  comfy_launch_dir?: string
   /** #46: 中間ファイル（`segments/`）も一覧に出すか。 */
   show_intermediate_files?: boolean
   /** #116: プロンプト工房のライブラリとして走査するフォルダ。 */
@@ -1299,6 +1353,14 @@ export const api = {
    */
   comfyStatus: (url?: string) =>
     invoke<ComfyStatus>('comfy_status', { url: url ?? null }),
+  /** #181: `127.0.0.1:8188`〜`8199` を自動検出する（設定は書き換えない）。 */
+  comfyDetect: () => invoke<ComfyDetect>('comfy_detect'),
+  /** #181: 設定の起動コマンドで ComfyUI をバックグラウンド起動する（最大 60 秒確認）。 */
+  comfyLaunch: () => invoke<ComfyLaunch>('comfy_launch'),
+  /** #181: このアプリから起動した ComfyUI を停止する。 */
+  comfyStop: () => invoke<ComfyStop>('comfy_stop'),
+  /** #181: このアプリから起動した ComfyUI の PID（無ければ null）。 */
+  comfyLaunchPid: () => invoke<number | null>('comfy_launch_pid'),
   /** #123: H3 の生成を開始する（REAL / DEMO は request.demo か設定で決まる）。 */
   h3Start: (request: H3JobRequest) => invoke<H3Job>('h3_start', { request }),
   /** #123: 実行中の生成を中止する。 */

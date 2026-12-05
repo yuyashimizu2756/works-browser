@@ -91,6 +91,10 @@ pub struct SettingsPatch {
     pub comfy_input_dir: Option<String>,
     /// #123: DEMO 生成（進捗だけ動く）を使うか。
     pub comfy_demo: Option<bool>,
+    /// #181: ComfyUI の起動コマンド（空 = 未設定）。
+    pub comfy_launch_command: Option<String>,
+    /// #181: 起動コマンドの作業ディレクトリ（空 = カレント）。
+    pub comfy_launch_dir: Option<String>,
     /// #46: 中間ファイル（`segments/`）も一覧に出すか（既定 OFF）。
     pub show_intermediate_files: Option<bool>,
     /// #116: プロンプト工房のライブラリとして走査するフォルダ（索引 DB とは独立）。
@@ -199,6 +203,12 @@ pub fn update(
     }
     if let Some(value) = patch.comfy_demo {
         app.comfy_demo = value;
+    }
+    if let Some(value) = &patch.comfy_launch_command {
+        app.comfy_launch_command = value.clone();
+    }
+    if let Some(value) = &patch.comfy_launch_dir {
+        app.comfy_launch_dir = value.clone();
     }
     if let Some(value) = patch.show_intermediate_files {
         app.show_intermediate_files = value;
@@ -392,6 +402,8 @@ mod tests {
                 comfy_ref_image: Some("ref1.png".to_string()),
                 comfy_ref_image2: Some("ref2.png".to_string()),
                 comfy_demo: Some(false),
+                comfy_launch_command: Some("  python main.py --port 8188  ".to_string()),
+                comfy_launch_dir: Some(r"  X:\ComfyUI  ".to_string()),
                 show_intermediate_files: Some(true),
                 prompt_roots: Some(vec![r"D:\work\prompts".to_string()]),
                 gen_presets: Some(vec![config::GenPreset {
@@ -434,6 +446,11 @@ mod tests {
         assert_eq!(settings.config.comfy_ref_image, "ref1.png");
         assert_eq!(settings.config.comfy_ref_image2, "ref2.png");
         assert!(!settings.config.comfy_demo);
+        assert_eq!(
+            settings.config.comfy_launch_command,
+            "python main.py --port 8188"
+        );
+        assert_eq!(settings.config.comfy_launch_dir, r"X:\ComfyUI");
         assert!(
             settings.config.show_intermediate_files,
             "#46: 中間ファイルの表示設定も保存する"

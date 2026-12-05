@@ -13,10 +13,13 @@ import {
   HardDrive,
   Info,
   LayoutTemplate,
+  Play,
   RefreshCw,
+  Search,
   Settings2,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   Wand2,
 } from 'lucide-react'
@@ -36,6 +39,7 @@ import { Separator } from '@/components/ui/separator'
 import { api } from '../api'
 import type {
   AppSettings,
+  ComfyDetect,
   ComfyStatus,
   FfmpegProbe,
   MetaIndexSummary,
@@ -48,11 +52,15 @@ import type {
 } from '../api'
 import { describeError, formatBytes, formatCount, formatDate } from '../lib/format'
 import {
+  comfyLaunchBlockedReason,
   comfySettingsPatch,
+  comfyShouldAutoDetect,
   comfyStatusLabel,
   comfyStatusReason,
+  COMFY_RETRY_ATTEMPTS,
   COMFY_STATUS_DEBOUNCE_MS,
   lastComfyStatus,
+  recheckComfy,
   rememberComfyStatus,
 } from '../library/comfy'
 import { pickFolders } from '../library/rootPicker'
@@ -108,6 +116,8 @@ const FALLBACK_SETTINGS: AppSettings = {
     comfy_ref_image2: '',
     comfy_input_dir: '',
     comfy_demo: true,
+    comfy_launch_command: '',
+    comfy_launch_dir: '',
     last_favorite_folder: null,
     prompt_roots: [],
     gen_presets: [...DEFAULT_GEN_PRESETS],
@@ -216,6 +226,14 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   // #168: ComfyUI の input フォルダ（参照スロットの差し替え先）。
   const [comfyInputDir, setComfyInputDir] = useState('')
   const [comfyDemo, setComfyDemo] = useState(true)
+  // #181: ComfyUI の起動コマンド・作業フォルダ・起動した PID・自動検出
+  const [comfyLaunchCommand, setComfyLaunchCommand] = useState('')
+  const [comfyLaunchDir, setComfyLaunchDir] = useState('')
+  const [comfyLaunchBusy, setComfyLaunchBusy] = useState(false)
+  const [comfyLaunchPid, setComfyLaunchPid] = useState<number | null>(null)
+  const [comfyLaunchNote, setComfyLaunchNote] = useState<string | null>(null)
+  const [comfyDetect, setComfyDetect] = useState<ComfyDetect | null>(null)
+  const [comfyDetecting, setComfyDetecting] = useState(false)
   // #60: 生成情報の索引と付与率
   const [metaReport, setMetaReport] = useState<MetaReport | null>(null)
   const [metaProgress, setMetaProgress] = useState<MetaProgress | null>(null)
@@ -258,6 +276,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setComfyRefImage2(next.config.comfy_ref_image2)
     setComfyInputDir(next.config.comfy_input_dir ?? '')
     setComfyDemo(next.config.comfy_demo)
+    setComfyLaunchCommand(next.config.comfy_launch_command ?? '')
+    setComfyLaunchDir(next.config.comfy_launch_dir ?? '')
     // 保存済みの音量設定を次回の再生に効かせる
     persistRememberVolume(next.config.remember_volume)
   }, [])
@@ -308,6 +328,11 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         .catch(() => undefined)
       // #116: 開いた時点の件数を出す（ルート未設定なら走査しない）
       void refreshPromptScan(next.config.prompt_roots ?? [])
+      // #181: このアプリから起動した ComfyUI が残っていれば「停止」できる
+      void api
+        .comfyLaunchPid()
+        .then((pid) => setComfyLaunchPid(pid ?? null))
+        .catch(() => undefined)
     } catch (cause) {
       // Tauri 未接続（headless / ブラウザ単体）でも画面は表示する。
       // 接続できないこと自体は上の案内文で伝えるので、生のエラーは出さない。
@@ -345,11 +370,15 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       comfyRefImage.trim() !== config.comfy_ref_image ||
       comfyRefImage2.trim() !== config.comfy_ref_image2 ||
       comfyInputDir.trim() !== (config.comfy_input_dir ?? '') ||
-      comfyDemo !== config.comfy_demo
+      comfyDemo !== config.comfy_demo ||
+      comfyLaunchCommand.trim() !== (config.comfy_launch_command ?? '') ||
+      comfyLaunchDir.trim() !== (config.comfy_launch_dir ?? '')
     )
   }, [
     cacheLimit,
     comfyDemo,
+    comfyLaunchCommand,
+    comfyLaunchDir,
     comfyOutputDir,
     comfyBatchName,
     outputLayout,
@@ -398,6 +427,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         comfy_ref_image2: comfyRefImage2.trim(),
         comfy_input_dir: comfyInputDir.trim(),
         comfy_demo: comfyDemo,
+        comfy_launch_command: comfyLaunchCommand.trim(),
+        comfy_launch_dir: comfyLaunchDir.trim(),
       }
       const next = await api.updateSettings(patch)
       applySettings(next)
@@ -427,6 +458,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     backgroundThumbs,
     cacheLimit,
     comfyDemo,
+    comfyLaunchCommand,
+    comfyLaunchDir,
     comfyOutputDir,
     comfyBatchName,
     outputLayout,
@@ -681,37 +714,152 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     }
   }, [ffmpegPath])
 
-  // #136: ComfyUI の接続確認。入力中の URL を渡して確認だけ行う（保存はしない）。
-  // ネットワークは Rust 側の別スレッドで走るので、UI はブロックしない。
-  const checkComfy = useCallback(async () => {
-    const seq = ++comfyStatusSeq.current
-    const url = comfyUrl.trim()
-    setComfyChecking(true)
+  // #181: `127.0.0.1:8188`〜`8199` を調べて、見つかったポートを提示する。
+  // 設定は書き換えない（クリックされたときだけ `applyDetectedPort` で反映する）。
+  const detectComfy = useCallback(async (seq = comfyStatusSeq.current) => {
+    setComfyDetecting(true)
     try {
-      const status = await api.comfyStatus(url)
-      rememberComfyStatus(status)
-      if (seq === comfyStatusSeq.current) setComfyStatus(status)
+      const result = await api.comfyDetect()
+      if (seq === comfyStatusSeq.current) setComfyDetect(result)
     } catch (cause) {
-      if (seq === comfyStatusSeq.current) {
-        setComfyStatus({
-          ok: false,
-          kind: 'error',
-          url,
-          version: null,
-          message: describeError(cause),
-        })
-      }
+      if (seq === comfyStatusSeq.current) setError(describeError(cause))
     } finally {
-      if (seq === comfyStatusSeq.current) setComfyChecking(false)
+      setComfyDetecting(false)
     }
-  }, [comfyUrl])
+  }, [])
 
-  // 設定画面を開いたとき / URL を変えたときは、デバウンスして 1 回だけ確認する
-  // （ポーリングはしない）。
+  // #136 / #181: ComfyUI の接続確認。入力中の URL を渡して確認だけ行う（保存はしない）。
+  // 失敗したときだけ 5 秒間隔で数回まで自動再確認し、それでも駄目なら自動検出する
+  // （無限ポーリングはしない）。手動の「再接続」も同じ経路を通る。
+  const checkComfy = useCallback(
+    async (retry = false) => {
+      const seq = ++comfyStatusSeq.current
+      const url = comfyUrl.trim()
+      setComfyChecking(true)
+      setComfyDetect(null)
+      let final: ComfyStatus | null = null
+      try {
+        final = await recheckComfy(() => api.comfyStatus(url), {
+          attempts: retry ? COMFY_RETRY_ATTEMPTS : 1,
+          isCancelled: () => seq !== comfyStatusSeq.current,
+          onStatus: (status) => {
+            rememberComfyStatus(status)
+            if (seq === comfyStatusSeq.current) setComfyStatus(status)
+          },
+        })
+      } catch (cause) {
+        if (seq === comfyStatusSeq.current) {
+          final = {
+            ok: false,
+            kind: 'error',
+            url,
+            version: null,
+            message: describeError(cause),
+          }
+          setComfyStatus(final)
+        }
+      } finally {
+        if (seq === comfyStatusSeq.current) setComfyChecking(false)
+      }
+      if (seq === comfyStatusSeq.current && comfyShouldAutoDetect(final)) {
+        void detectComfy(seq)
+      }
+    },
+    [comfyUrl, detectComfy],
+  )
+
+  // #181: 見つかったポートを設定に反映する（クリックしたときだけ。勝手に書き換えない）。
+  const applyDetectedPort = useCallback(async (url: string) => {
+    setError(null)
+    setNotice(null)
+    setComfyDetect(null)
+    setComfyStatus(null)
+    try {
+      const next = await api.updateSettings({ comfy_url: url })
+      setSettings((previous) => ({ ...previous, config: next.config }))
+      setComfyUrl(next.config.comfy_url)
+      setNotice(`ComfyUI の URL を ${next.config.comfy_url} に設定しました`)
+      const seq = ++comfyStatusSeq.current
+      setComfyChecking(true)
+      try {
+        const status = await api.comfyStatus(next.config.comfy_url)
+        rememberComfyStatus(status)
+        if (seq === comfyStatusSeq.current) setComfyStatus(status)
+      } finally {
+        if (seq === comfyStatusSeq.current) setComfyChecking(false)
+      }
+    } catch (cause) {
+      setError(describeError(cause))
+    }
+  }, [])
+
+  // #181: 起動コマンドで ComfyUI をバックグラウンド起動する（最大 60 秒接続確認）。
+  // 入力中のコマンド・作業フォルダ・URL を保存してから起動する。
+  const launchComfy = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    setComfyDetect(null)
+    setComfyLaunchBusy(true)
+    setComfyLaunchNote('起動中…（最大 60 秒接続を確認します）')
+    const seq = ++comfyStatusSeq.current
+    try {
+      const next = await api.updateSettings({
+        comfy_url: comfyUrl.trim(),
+        comfy_launch_command: comfyLaunchCommand.trim(),
+        comfy_launch_dir: comfyLaunchDir.trim(),
+      })
+      setSettings((previous) => ({ ...previous, config: next.config }))
+      setComfyLaunchCommand(next.config.comfy_launch_command ?? '')
+      setComfyLaunchDir(next.config.comfy_launch_dir ?? '')
+      setComfyUrl(next.config.comfy_url)
+
+      if (comfyLaunchBlockedReason(next.config.comfy_launch_command)) {
+        setComfyLaunchNote(
+          '起動コマンドが未設定です（「起動コマンド」に python main.py --port 8188 などを入力してください）',
+        )
+        return
+      }
+
+      const result = await api.comfyLaunch()
+      if (seq === comfyStatusSeq.current) {
+        setComfyLaunchNote(result.message)
+        setComfyLaunchPid(result.pid)
+        rememberComfyStatus(result.status)
+        setComfyStatus(result.status)
+      }
+      if (result.kind === 'timeout' || result.kind === 'spawn_failed') {
+        // 別ポートで起動しているかもしれないので自動検出を試す。
+        void detectComfy(seq)
+      }
+    } catch (cause) {
+      if (seq === comfyStatusSeq.current) setComfyLaunchNote(describeError(cause))
+    } finally {
+      setComfyLaunchBusy(false)
+    }
+  }, [comfyLaunchCommand, comfyLaunchDir, comfyUrl, detectComfy])
+
+  // #181: このアプリから起動した ComfyUI を止める（アプリ終了時には止めない）。
+  const stopComfy = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    setComfyLaunchBusy(true)
+    try {
+      const result = await api.comfyStop()
+      setComfyLaunchPid(null)
+      setComfyLaunchNote(result.message)
+    } catch (cause) {
+      setError(describeError(cause))
+    } finally {
+      setComfyLaunchBusy(false)
+    }
+  }, [])
+
+  // 設定画面を開いたとき / URL を変えたときは、デバウンスして確認する。
+  // 失敗したときは 5 秒間隔で数回だけ自動再確認する（無限には叩かない）。
   useEffect(() => {
     if (!open || loading || offline) return
     const timer = window.setTimeout(() => {
-      void checkComfy()
+      void checkComfy(true)
     }, COMFY_STATUS_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
   }, [open, loading, offline, comfyUrl, checkComfy])
@@ -1478,6 +1626,137 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 )
               )}
             </div>
+            {/* #181: 接続失敗時に自動検出した結果（クリックで URL に反映） */}
+            {(comfyDetecting || comfyDetect) && (
+              <div
+                className="rounded-md border border-border/60 bg-muted/25 px-2.5 py-2 text-xs"
+                aria-live="polite"
+              >
+                {comfyDetecting && !comfyDetect ? (
+                  <p className="m-0 flex items-center gap-1 text-muted-foreground">
+                    <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
+                    127.0.0.1:8188〜8199 を自動検出しています…
+                  </p>
+                ) : (
+                  comfyDetect && (
+                    <>
+                      <p
+                        className={`m-0 ${
+                          comfyDetect.ports.length > 0
+                            ? 'text-[var(--success)]'
+                            : 'text-muted-foreground'
+                        }`}
+                      >
+                        {comfyDetect.message}
+                      </p>
+                      {comfyDetect.ports.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {comfyDetect.ports.map((item) => (
+                            <Button
+                              key={item.port}
+                              variant="outline"
+                              size="sm"
+                              className="h-6 px-2 text-xs tabular-nums"
+                              title={`${item.url} を設定に反映します`}
+                              onClick={() => void applyDetectedPort(item.url)}
+                              disabled={offline}
+                            >
+                              {item.port}
+                              {item.version ? ` (${item.version})` : ''}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )
+                )}
+              </div>
+            )}
+            {/* #136 / #181: 接続状態と操作（再接続・自動検出・起動・停止）を 1 か所にまとめる */}
+            <div className="mt-1 flex flex-col gap-1.5 rounded-md border border-border/60 p-2">
+              <p className="m-0 text-xs font-medium text-foreground">接続と起動</p>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">起動コマンド</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyLaunchCommand}
+                  placeholder="例: python main.py --port 8188"
+                  aria-label="ComfyUI の起動コマンド"
+                  spellCheck={false}
+                  onChange={(event) => setComfyLaunchCommand(event.target.value)}
+                />
+              </label>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">作業フォルダ</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyLaunchDir}
+                  placeholder="例: ComfyUI を入れたフォルダ（空ならカレント）"
+                  aria-label="ComfyUI の起動コマンドの作業フォルダ"
+                  spellCheck={false}
+                  onChange={(event) => setComfyLaunchDir(event.target.value)}
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void checkComfy(true)}
+                  disabled={comfyChecking || offline}
+                  title="入力中の URL に GET /system_stats で再接続します（失敗時は 5 秒間隔で数回まで自動で再確認します）"
+                >
+                  <RefreshCw data-icon="inline-start" />
+                  {comfyChecking ? '確認しています…' : '再接続'}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void detectComfy()}
+                  disabled={comfyDetecting || offline}
+                  title="127.0.0.1:8188〜8199 を 300ms で調べ、見つかったポートを提示します（設定は書き換えません）"
+                >
+                  <Search data-icon="inline-start" />
+                  {comfyDetecting ? '検出しています…' : '自動検出'}
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => void launchComfy()}
+                  disabled={comfyLaunchBusy || offline}
+                  title={
+                    comfyLaunchBlockedReason(comfyLaunchCommand) ??
+                    '起動コマンドを実行し、最大 60 秒接続を確認します'
+                  }
+                >
+                  <Play data-icon="inline-start" />
+                  {comfyLaunchBusy ? '起動しています…' : '起動'}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void stopComfy()}
+                  disabled={comfyLaunchBusy || offline}
+                  title="このアプリから起動した ComfyUI を停止します"
+                >
+                  <Square data-icon="inline-start" />
+                  停止
+                </Button>
+                {comfyLaunchPid !== null && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    PID {comfyLaunchPid}
+                  </span>
+                )}
+              </div>
+              {comfyLaunchNote && (
+                <p className="m-0 text-xs text-muted-foreground" role="status">
+                  {comfyLaunchNote}
+                </p>
+              )}
+              <p className="m-0 text-[11px] leading-relaxed text-muted-foreground">
+                アプリを閉じても ComfyUI は止まりません（止めるときは「停止」）。既に起動していれば
+                二重起動せず、検出に任せます。起動コマンドはユーザー設定です（公開リポジトリのため
+                ローカルパスは既定値に入れていません）。
+              </p>
+            </div>
             <div className="mt-1 flex flex-col gap-1.5 rounded-md border border-border/60 p-2">
               <p className="m-0 text-xs font-medium text-foreground">H3 生成（プロンプト工房）</p>
               <label className="flex flex-wrap items-center gap-2 text-xs">
@@ -1660,18 +1939,6 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   ここから復元できます。
                 </p>
               </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void checkComfy()}
-                disabled={comfyChecking || offline}
-                title="入力中の URL に GET /system_stats で確認します（保存はしません）"
-              >
-                <RefreshCw data-icon="inline-start" />
-                {comfyChecking ? '確認しています…' : '再確認'}
-              </Button>
             </div>
           </section>
 
