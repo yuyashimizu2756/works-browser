@@ -5,10 +5,13 @@ import {
   BookmarkPlus,
   Boxes,
   ChevronDown,
+  CircleAlert,
   FlaskConical,
   Inbox,
   LayoutTemplate,
+  Loader2,
   PlaySquare,
+  RotateCw,
 } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
@@ -36,13 +39,20 @@ import { usePromptLabThumbnails } from './usePromptLabThumbnails'
 import { resolvePromptBookmarkTarget } from './bookmarks'
 import type { H3Result, TemplateEntry } from '../api'
 import { api } from '../api'
+import type { PromptLabClip } from './clipModel'
 
-export type PromptLabClip = PromptMediaItem
+export type { PromptLabClip } from './clipModel'
 export type PromptLabTake = PromptMediaItem
 
 export type PromptLabViewProps = {
   /** #116 / #119 が用意するクリップ一覧。未指定なら空の案内を出す。 */
   clips?: readonly PromptLabClip[]
+  /** #152: 走査の状態。読み込み中・失敗を空の案内と分けて出す。 */
+  scanStatus?: 'idle' | 'loading' | 'ready' | 'error'
+  /** #152: 走査に失敗したときの理由。 */
+  scanError?: string | null
+  /** #152: クリップペインの「再走査」。未指定ならボタンを出さない。 */
+  onRescan?: () => void
   /** #123 が積む生成結果。未指定なら空の案内を出す。 */
   takes?: readonly PromptLabTake[]
   /**
@@ -78,6 +88,9 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
  */
 export function PromptLabView({
   clips = [],
+  scanStatus = 'ready',
+  scanError = null,
+  onRescan,
   takes = [],
   initialComposition = EMPTY_PROMPT_COMPOSITION,
   initialCandidates,
@@ -255,6 +268,8 @@ export function PromptLabView({
   }
 
   const resultCount = takes.length + jobResults.length
+  // #152: 走査中は「まだ 0 件」ではなく読み込み中として見せる。
+  const scanLoading = scanStatus === 'idle' || scanStatus === 'loading'
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -320,8 +335,37 @@ export function PromptLabView({
 
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(200px,260px)_minmax(0,1fr)_minmax(260px,340px)] divide-x divide-[var(--line)]">
         <section className="flex min-h-0 flex-col" aria-label="クリップ">
-          <PaneHeader title="クリップ" count={clips.length} />
-          {clips.length === 0 ? (
+          <PaneHeader
+            title="クリップ"
+            count={clips.length}
+            action={
+              onRescan ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label="プロンプトを再走査"
+                  title="プロンプトのフォルダを走査し直す"
+                  disabled={scanLoading}
+                  onClick={onRescan}
+                >
+                  <RotateCw
+                    className={scanStatus === 'loading' ? 'animate-spin' : undefined}
+                    aria-hidden="true"
+                  />
+                  再走査
+                </Button>
+              ) : undefined
+            }
+          />
+          {scanStatus === 'error' && clips.length === 0 ? (
+            <PaneEmpty
+              icon={<CircleAlert className="size-6" aria-hidden="true" />}
+              title="クリップを読み込めませんでした"
+              detail={scanError ?? '再走査でやり直してください。'}
+            />
+          ) : scanLoading && clips.length === 0 ? (
+            <PaneLoading />
+          ) : clips.length === 0 ? (
             <PaneEmpty
               icon={<Boxes className="size-6" aria-hidden="true" />}
               title="クリップがまだありません"
@@ -463,12 +507,35 @@ export function PromptLabView({
   )
 }
 
-/** 各ペインの見出し（タイトル + 件数）。 */
-function PaneHeader({ title, count }: { title: string; count: number }) {
+/** 各ペインの見出し（タイトル + 件数 + 任意の操作）。 */
+function PaneHeader({
+  title,
+  count,
+  action,
+}: {
+  title: string
+  count: number
+  action?: ReactNode
+}) {
   return (
     <div className="flex h-9 flex-none items-center gap-2 border-b border-[var(--line)] px-3">
       <h2 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">{title}</h2>
       <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{count}</span>
+      {action && <div className="ml-auto flex flex-none items-center">{action}</div>}
+    </div>
+  )
+}
+
+/** #152: 走査中のクリップペイン。 */
+function PaneLoading() {
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+      role="status"
+      aria-live="polite"
+    >
+      <Loader2 className="size-5 animate-spin text-[var(--text-tertiary)]" aria-hidden="true" />
+      <p className="m-0 text-xs text-[var(--text-secondary)]">クリップを読み込んでいます…</p>
     </div>
   )
 }

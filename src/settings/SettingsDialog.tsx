@@ -56,6 +56,7 @@ import {
   rememberComfyStatus,
 } from '../library/comfy'
 import { pickFolders } from '../library/rootPicker'
+import { applyPromptScan, failPromptScan } from '../promptlab/promptScan'
 import { TemplatePickerDialog } from '../promptlab/TemplatePickerDialog'
 import { templateStemFromPath } from '../promptlab/templates'
 import {
@@ -251,20 +252,24 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
    *
    * Rust は `config.json` の `prompt_roots` を読むので、設定を保存した後に呼ぶ。
    * 走査はワーカースレッドなので、ここで UI が固まることはない。
+   * #152: 結果は工房と共有する（`promptScan` ストアへも渡す）。
    */
   const refreshPromptScan = useCallback(
     async (roots: readonly string[]): Promise<PromptScanSummary | null> => {
       if (roots.length === 0) {
         setPromptScan(null)
+        applyPromptScan(null)
         return null
       }
       setPromptScanning(true)
       try {
         const summary = await api.scanPromptRoots()
         setPromptScan(summary)
+        applyPromptScan(summary)
         return summary
       } catch (cause) {
         setPromptScan(null)
+        failPromptScan(cause)
         if (isTauri()) setError(describeError(cause))
         return null
       } finally {
