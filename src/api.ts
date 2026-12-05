@@ -637,6 +637,24 @@ export type WatchPending = {
   removed: number
 }
 
+/** #167: 生成プリセット 1 件（Rust 側 `config::GenPreset`）。 */
+export type GenPreset = {
+  /** 表示名（一意）。 */
+  name: string
+  width: number
+  height: number
+  frames: number
+  steps: number
+  /** 表示用の LoRA 名（空 = 指定なし）。 */
+  lora: string
+  /** 参照画像（ComfyUI の `input` 内の名前）。先頭 2 枚を使う。 */
+  refs: string[]
+  /** テンプレート名（拡張子なし）。空ならテンプレを切り替えない。 */
+  template: string
+  /** 論理削除。一覧から外すだけで設定には残る。 */
+  deleted: boolean
+}
+
 /** 表示設定（Rust 側 `config::AppConfig` と対応）。 */
 export type AppConfig = {
   /** #81: `timeline` は更新日のローカル日付ごとにまとめるタイムライン。 */
@@ -700,6 +718,10 @@ export type AppConfig = {
   last_favorite_folder: number | null
   /** #116: プロンプト工房のライブラリとして走査するフォルダ（索引の roots とは独立）。 */
   prompt_roots: string[]
+  /** #167: 生成プリセット（未設定なら初期 2 件）。 */
+  gen_presets: GenPreset[]
+  /** #167: 最後に使った生成プリセット名。null は未選択。 */
+  last_gen_preset: string | null
 }
 
 /** #116: プロンプト工房の走査件数（Rust 側 `prompt_lab::PromptCounts`）。 */
@@ -853,6 +875,10 @@ export type SettingsPatch = {
   show_intermediate_files?: boolean
   /** #116: プロンプト工房のライブラリとして走査するフォルダ。 */
   prompt_roots?: string[]
+  /** #167: 生成プリセット（丸めは Rust 側で行う）。 */
+  gen_presets?: GenPreset[]
+  /** #167: 最後に使った生成プリセット名（空文字で未選択）。 */
+  last_gen_preset?: string | null
 }
 
 /** `clear_thumb_cache` の結果（#8）。 */

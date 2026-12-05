@@ -832,6 +832,8 @@ export function PromptLabView({
             composition={composition}
             onResults={setJobResults}
             templatePath={templatePath}
+            templateEntries={templateEntries}
+            onTemplateSelected={handleTemplateSelected}
             lintFindings={lintFindings}
             templateButton={
               <Button
