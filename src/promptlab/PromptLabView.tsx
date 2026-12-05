@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { DragEvent, ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  DragEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+  RefObject,
+} from 'react'
 import {
   Bookmark,
   BookmarkPlus,
@@ -83,6 +89,15 @@ import {
   type CenterTab,
   type RightTab,
 } from './viewLayout'
+import {
+  DEFAULT_ADOPT_RATIO,
+  MAX_ADOPT_RATIO,
+  MIN_ADOPT_RATIO,
+  clampAdoptRatio,
+  isSplitWidth,
+  readAdoptRatio,
+  saveAdoptRatio,
+} from './splitLayout'
 import { resolvePromptBookmarkTarget } from './bookmarks'
 import { normalizePathForCompare } from './outputRoot'
 import { refreshPromptScan } from './promptScan'
@@ -228,6 +243,28 @@ export function PromptLabView({
   }, [centerTab])
   // #189: プロンプトタブのエディタ折りたたみ（`Ctrl+E`）。セッション内だけ保持。
   const [editorCollapsed, setEditorCollapsed] = useState(false)
+  // #199: プロンプトタブの 2 カラム（左: 採用 / 右: 候補）の比率と、
+  // その比率で横に並べるか（狭い幅では上下）。比率は再起動後も復元する。
+  const [adoptRatio, setAdoptRatio] = useState(readAdoptRatio)
+  const [splitLayout, setSplitLayout] = useState(
+    () => typeof window !== 'undefined' && isSplitWidth(window.innerWidth),
+  )
+  const splitContainerRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const update = () => setSplitLayout(isSplitWidth(window.innerWidth))
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+  useEffect(() => {
+    saveAdoptRatio(adoptRatio)
+  }, [adoptRatio])
+  const handleAdoptRatioChange = useCallback((next: number) => {
+    setAdoptRatio((current) => {
+      const clamped = clampAdoptRatio(next)
+      return clamped === current ? current : clamped
+    })
+  }, [])
   // #189: 生成バー（中央 + 右ペインの下）を描く先。H3 パネルがここへ portal する。
   const [generationBarHost, setGenerationBarHost] = useState<HTMLDivElement | null>(null)
   // #170: クリップ一覧の検索・絞り込み・並び順（再起動後も復元）。
@@ -1011,72 +1048,112 @@ export function PromptLabView({
             )}
           >
             <PromptLintBar findings={lintFindings} />
+            {/*
+              #199: 左に採用チップ＋エディタ、右に候補を並べる。`SPLIT_MIN_WIDTH`
+              未満では上下に積む（狭いウィンドウで横並びが潰れないように）。
+            */}
             <div
-              className="flex min-h-0 flex-1 flex-col"
-              data-promptlab-adopt-zone
-              onDragOver={handleAdoptDragOver}
-              onDragLeave={() => setAdoptDropActive(false)}
-              onDrop={handleAdoptDrop}
+              ref={splitContainerRef}
+              className={cn(
+                'flex min-h-0 flex-1',
+                splitLayout ? 'flex-row' : 'flex-col',
+              )}
+              data-promptlab-chips-layout
+              data-layout={splitLayout ? 'split' : 'stacked'}
             >
-              {editorCollapsed ? (
-                <div
-                  data-promptlab-editor-collapsed
-                  className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-1.5 text-[11px] text-[var(--text-tertiary)]"
-                >
-                  <Inbox className="size-3.5 flex-none" aria-hidden="true" />
-                  <span className="min-w-0 truncate">
-                    エディタは折りたたみ中（採用 {composition.adopted.length} チップ）
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    className="ml-auto flex-none"
-                    aria-label="エディタを表示（Ctrl+E）"
-                    title="エディタを表示（Ctrl+E）"
-                    onClick={() => setEditorCollapsed(false)}
+              <div
+                className={cn(
+                  'flex min-h-0 flex-col',
+                  splitLayout
+                    ? 'min-w-0 flex-none'
+                    : 'flex-none border-b border-[var(--line)]',
+                )}
+                style={
+                  splitLayout
+                    ? { flexBasis: `${adoptRatio}%`, flexGrow: 0, flexShrink: 0 }
+                    : undefined
+                }
+                data-promptlab-adopt-zone
+                onDragOver={handleAdoptDragOver}
+                onDragLeave={() => setAdoptDropActive(false)}
+                onDrop={handleAdoptDrop}
+              >
+                {editorCollapsed ? (
+                  <div
+                    data-promptlab-editor-collapsed
+                    className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-1.5 text-[11px] text-[var(--text-tertiary)]"
                   >
-                    <ChevronDown aria-hidden="true" />
-                    エディタを表示
-                  </Button>
-                </div>
-              ) : showEditor ? (
-                <div
-                  className={cn(
-                    'h-[44%] min-h-0 flex-none overflow-hidden border-b border-[var(--line)]',
-                    adoptDropActive
-                      ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]'
-                      : '',
-                  )}
-                >
-                  <PromptEditor
-                    key={draftId}
-                    adopted={composition.adopted}
-                    negative={composition.negative}
-                    original={clipOrigin ?? initial.adopted}
-                    draftId={draftId}
-                    chipLayout="wrap"
-                    onCollapse={() => setEditorCollapsed(true)}
-                    onAdoptedChange={(adopted) =>
-                      setComposition((current) => ({ ...current, adopted }))
-                    }
-                    onDemote={handleDemoteChip}
-                    onSaveBookmark={handleSave}
-                    onStatus={setStatus}
-                    lintChips={lintChips}
-                  />
-                </div>
-              ) : (
-                <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
-                  <Inbox className="size-3.5" aria-hidden="true" />
-                  <span>
-                    左のクリップを選ぶか、下の候補をクリックするとここへ採用されます。
-                  </span>
-                </div>
+                    <Inbox className="size-3.5 flex-none" aria-hidden="true" />
+                    <span className="min-w-0 truncate">
+                      エディタは折りたたみ中（採用 {composition.adopted.length} チップ）
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="ml-auto flex-none"
+                      aria-label="エディタを表示（Ctrl+E）"
+                      title="エディタを表示（Ctrl+E）"
+                      onClick={() => setEditorCollapsed(false)}
+                    >
+                      <ChevronDown aria-hidden="true" />
+                      エディタを表示
+                    </Button>
+                  </div>
+                ) : showEditor ? (
+                  <div
+                    className={cn(
+                      'min-h-0 overflow-hidden',
+                      splitLayout
+                        ? 'flex-1'
+                        : 'h-[44%] flex-none border-b border-[var(--line)]',
+                      adoptDropActive
+                        ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]'
+                        : '',
+                    )}
+                  >
+                    <PromptEditor
+                      key={draftId}
+                      adopted={composition.adopted}
+                      negative={composition.negative}
+                      original={clipOrigin ?? initial.adopted}
+                      draftId={draftId}
+                      chipLayout="wrap"
+                      onCollapse={() => setEditorCollapsed(true)}
+                      onAdoptedChange={(adopted) =>
+                        setComposition((current) => ({ ...current, adopted }))
+                      }
+                      onDemote={handleDemoteChip}
+                      onSaveBookmark={handleSave}
+                      onStatus={setStatus}
+                      lintChips={lintChips}
+                    />
+                  </div>
+                ) : (
+                  <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
+                    <Inbox className="size-3.5" aria-hidden="true" />
+                    <span>
+                      左のクリップを選ぶか、
+                      {splitLayout ? '右' : '下'}
+                      の候補をクリックするとここへ採用されます。
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {splitLayout && (
+                <SplitHandle
+                  ratio={adoptRatio}
+                  onRatioChange={handleAdoptRatioChange}
+                  containerRef={splitContainerRef}
+                />
               )}
 
               <div
                 className={cn(
-                  'min-h-0 flex-1 border-t border-[var(--line)]',
+                  'min-h-0 flex-1',
+                  splitLayout
+                    ? 'border-l border-[var(--line)]'
+                    : 'border-t border-[var(--line)]',
                   adoptDropActive ? 'ring-1 ring-[var(--brand)] ring-inset' : '',
                 )}
                 data-promptlab-adopt-list
@@ -1384,6 +1461,98 @@ function PaneTabs({
         </button>
       ))}
       {trailing}
+    </div>
+  )
+}
+
+/**
+ * #199: 採用（左）と候補（右）の幅を動かす仕切り。
+ *
+ * ポインタのドラッグで比率を変え、`←` / `→`（Shift で 10%）と
+ * ダブルクリックでも操作できる。値は `handleAdoptRatioChange` が保存する。
+ */
+function SplitHandle({
+  ratio,
+  onRatioChange,
+  containerRef,
+}: {
+  ratio: number
+  onRatioChange: (next: number) => void
+  containerRef: RefObject<HTMLDivElement | null>
+}) {
+  // ドラッグ中だけ window に付けるリスナー。アンマウント時に必ず外す。
+  const detachRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => detachRef.current?.(), [])
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.focus()
+    const pointerId = event.pointerId
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      const rect = containerRef.current?.getBoundingClientRect()
+      if (!rect || rect.width <= 0) return
+      onRatioChange(((moveEvent.clientX - rect.left) / rect.width) * 100)
+    }
+    const stop = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+      detachRef.current = null
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+    detachRef.current = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+    }
+  }
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 10 : 2
+    switch (event.key) {
+      case 'ArrowLeft':
+        onRatioChange(ratio - step)
+        break
+      case 'ArrowRight':
+        onRatioChange(ratio + step)
+        break
+      case 'Home':
+        onRatioChange(DEFAULT_ADOPT_RATIO)
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+  }
+
+  const rounded = Math.round(ratio)
+
+  return (
+    <div
+      role="separator"
+      aria-label="採用と候補の幅を調整"
+      aria-orientation="vertical"
+      aria-valuemin={MIN_ADOPT_RATIO}
+      aria-valuemax={MAX_ADOPT_RATIO}
+      aria-valuenow={rounded}
+      aria-valuetext={`採用 ${rounded}% / 候補 ${100 - rounded}%`}
+      tabIndex={0}
+      data-promptlab-split-handle
+      title="ドラッグで幅を調整（←→ / ダブルクリックで 55:45）"
+      onPointerDown={handlePointerDown}
+      onKeyDown={handleKeyDown}
+      onDoubleClick={() => onRatioChange(DEFAULT_ADOPT_RATIO)}
+      className="group relative flex w-1.5 flex-none cursor-col-resize touch-none select-none items-stretch justify-center outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-inset"
+    >
+      <span
+        className="my-2 w-px rounded-full bg-[var(--line-strong)] transition-colors group-hover:bg-[var(--brand)] group-focus-visible:bg-[var(--brand)]"
+        aria-hidden="true"
+      />
     </div>
   )
 }
