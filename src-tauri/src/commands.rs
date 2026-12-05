@@ -1098,6 +1098,69 @@ fn run_thumbs(
     Ok(summary)
 }
 
+/// #154: 任意のパス（プロンプト工房のクリップなど索引外を含む）のサムネイル。
+///
+/// 索引済みならライブラリと同じキャッシュを使い、無ければパス基準で 1 枚だけ
+/// 作る。生成できなくても `None` を返すだけでエラーにしない（一覧は
+/// プレースホルダのまま）。表示 ON のときだけ UI から呼ぶ。
+#[tauri::command]
+pub async fn thumb_for_path(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<String>, String> {
+    let db_path = state.db_path.clone();
+    let config_path = state.config_path.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        let conn = db::open(&db_path).ok()?;
+        // #8: 品質・長辺・ffmpeg は設定画面と同じ実効値に揃える。
+        let app_config = config::load(&config_path);
+        let config = settings::effective_thumb_config(&conn, &app_config).ok()?;
+        let target = thumbs::thumb_for_path(&conn, &config, &path)?;
+        Some(db::display_path(&target))
+    })
+    .await;
+    Ok(result.ok().flatten())
+}
+
+/// #154: クリップの尺・解像度（一覧の行に出す小さな情報）。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ClipProbe {
+    pub duration_ms: Option<i64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// #154: 任意のパスの動画情報を ffmpeg で調べる。
+///
+/// 失敗（ffmpeg が無い・動画でない・読めない）は `None`。一覧は情報なしで出す。
+#[tauri::command]
+pub async fn probe_clip(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<ClipProbe>, String> {
+    let db_path = state.db_path.clone();
+    let config_path = state.config_path.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            return None;
+        }
+        let conn = db::open(&db_path).ok()?;
+        let app_config = config::load(&config_path);
+        let config = settings::effective_thumb_config(&conn, &app_config).ok()?;
+        let ffmpeg = config.ffmpeg?;
+        let probe = media_probe::probe(&ffmpeg, &path).ok()?;
+        Some(ClipProbe {
+            duration_ms: probe.duration_ms,
+            width: probe.width,
+            height: probe.height,
+        })
+    })
+    .await;
+    Ok(result.ok().flatten())
+}
+
 /// サムネイル生成待ちの件数。
 #[tauri::command]
 pub fn thumb_queue_size(state: State<'_, AppState>) -> Result<u64, String> {

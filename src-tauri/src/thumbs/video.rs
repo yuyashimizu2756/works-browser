@@ -143,7 +143,21 @@ fn offsets(duration_ms: Option<i64>) -> Vec<f64> {
     }
     candidates.push(VIDEO_FALLBACK_SECS);
     candidates.push(0.0);
+    normalize_offsets(candidates, duration_ms)
+}
 
+/// #154: 工房クリップのサムネイル位置（秒）。
+///
+/// 短いクリップでも顔が入るよう、尺の 10% ではなく固定 1.2 秒を狙う。
+/// 失敗したら 1 秒 → 先頭へ落とす。duration を超える位置は捨てる。
+pub const CLIP_FRAME_SECS: f64 = 1.2;
+
+fn clip_offsets(duration_ms: Option<i64>) -> Vec<f64> {
+    normalize_offsets(vec![CLIP_FRAME_SECS, VIDEO_FALLBACK_SECS, 0.0], duration_ms)
+}
+
+/// 候補位置を検証する（重複除去・尺の上限で足切り）。
+fn normalize_offsets(candidates: Vec<f64>, duration_ms: Option<i64>) -> Vec<f64> {
     let max = duration_ms
         .filter(|ms| *ms > 0)
         .map(|ms| (ms as f64 / 1000.0 - 0.05).max(0.0));
@@ -166,6 +180,32 @@ fn offsets(duration_ms: Option<i64>) -> Vec<f64> {
         unique.push(0.0);
     }
     unique
+}
+
+/// 動画から固定位置（[`CLIP_FRAME_SECS`]）のフレームを抜き、WebP のバイト列を返す。
+///
+/// 工房のクリップ（#154）用。索引済みのライブラリは [`thumbnail`]（10% 地点）を使う。
+pub fn thumbnail_clip(
+    ffmpeg: &Path,
+    input: &Path,
+    max_edge: u32,
+    quality: f32,
+    scratch_dir: &Path,
+) -> (Result<Vec<u8>, ThumbError>, Option<i64>) {
+    let duration = probe_duration_ms(ffmpeg, input);
+
+    let mut last_error = None;
+    for seconds in clip_offsets(duration) {
+        match extract_webp(ffmpeg, input, seconds, max_edge, quality, scratch_dir) {
+            Ok(bytes) => return (Ok(bytes), duration),
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    (
+        Err(last_error.unwrap_or_else(|| ThumbError::VideoFrame("フレームを取得できません".into()))),
+        duration,
+    )
 }
 
 fn extract_webp(
@@ -271,6 +311,15 @@ mod tests {
         assert_eq!(offsets(Some(60_000)), vec![6.0, 1.0, 0.0]);
         // 短い動画では 10% と 1 秒が別位置になる
         assert_eq!(offsets(Some(2_000)), vec![0.2, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn clip_offsets_prefer_one_point_two_seconds() {
+        assert_eq!(clip_offsets(None), vec![1.2, 1.0, 0.0]);
+        assert_eq!(clip_offsets(Some(10_000)), vec![1.2, 1.0, 0.0]);
+        // 1.2 秒が尺を超える短いクリップは 1 秒 → 先頭へ落とす
+        assert_eq!(clip_offsets(Some(1_000)), vec![0.0]);
+        assert_eq!(clip_offsets(Some(2_000)), vec![1.2, 1.0, 0.0]);
     }
 
     #[test]
