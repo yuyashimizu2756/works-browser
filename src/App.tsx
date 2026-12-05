@@ -58,6 +58,7 @@ import type { PendingRoots } from './library/rootPicker'
 import { useFolderDrop } from './library/useFolderDrop'
 import { useLibraryShortcuts } from './library/useLibraryShortcuts'
 import { ShortcutsHelp } from './library/ShortcutsHelp'
+import { ensurePromptScan, refreshPromptScan, usePromptScan } from './promptlab/promptScan'
 import { SettingsLauncher } from './settings/SettingsLauncher'
 import {
   RevealedFilesContext,
@@ -457,6 +458,15 @@ export default function App() {
         // 未起動でも起動は止めない（設定画面の「再確認」でやり直せる）
       })
   }, [bench])
+
+  // #152: 工房タブを開いたら、未取得ならプロンプトルートを 1 回走査する。
+  // 走査結果は `promptScan` ストアで共有し、一覧と設定ダイアログの両方が使う。
+  const promptScan = usePromptScan()
+  const promptTabOpen = route.kind === 'prompt'
+  useEffect(() => {
+    if (!promptTabOpen) return
+    void ensurePromptScan()
+  }, [promptTabOpen])
 
   // 実行中のサムネイル生成も止める（購読は effectiveThumbnailsVisible で外れる）
   useEffect(() => {
@@ -1488,7 +1498,12 @@ export default function App() {
           ) : route.kind === 'prompt' ? (
             /* #115: プロンプト工房タブ（骨格）。 */
             <Suspense fallback={null}>
-              <PromptLabView />
+              <PromptLabView
+                clips={promptScan.clips}
+                scanStatus={promptScan.status}
+                scanError={promptScan.error}
+                onRescan={() => void refreshPromptScan()}
+              />
             </Suspense>
           ) : route.kind === 'bookmarks' ? (
             /* #62: 旧 FavoritesView をそのまま最上位タブの中身として使う。 */
