@@ -6,6 +6,7 @@
 pub mod chunk;
 pub mod clipmeta;
 pub mod history;
+pub mod importer;
 pub mod library;
 pub mod media;
 pub mod takes;

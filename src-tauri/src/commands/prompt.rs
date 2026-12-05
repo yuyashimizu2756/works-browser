@@ -10,6 +10,7 @@ use crate::index::db::{
     self, Collection, PromptUnit, PromptUnitFilter, PromptUnitInput, PromptUnitPage,
     PromptUnitPatch, PromptUnitVersion,
 };
+use crate::promptlab::importer::{self, ImportSummary};
 use crate::promptlab::takes::{self, RetreatResult, TakeStatus};
 use crate::AppState;
 
@@ -125,6 +126,20 @@ pub fn create_prompt_unit(
         favorite,
     };
     db::create_prompt_unit(&conn, &input).map_err(|error| error.to_string())
+}
+
+/// #193: 候補の JSON をまとめて取り込む。
+///
+/// 正規化テキストが同じ行（論理削除済みを含む）はスキップする。
+/// 戻り値は `{added, skipped, failed}` の件数だけ。
+#[tauri::command]
+pub fn import_prompt_units(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ImportSummary, String> {
+    let conn = open(&state)?;
+    let outcome = importer::import_file(&conn, std::path::Path::new(&path))?;
+    Ok(outcome.summary)
 }
 
 /// 候補を更新する。本文が変わったときだけ新しい版を追記する。
