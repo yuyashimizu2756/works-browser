@@ -263,6 +263,35 @@ export type H3JobRequest = {
   demo?: boolean
 }
 
+/** #169: 生成履歴の状態。 */
+export type H3HistoryStatus = 'success' | 'error' | 'canceled'
+
+/** #169: 履歴に残す生成パラメータ（再試行に使う）。 */
+export type H3HistoryParams = {
+  width: number
+  height: number
+  frames: number
+  steps: number
+  seed: number
+  demo: boolean
+}
+
+/** #169: 生成履歴 1 行（`h3_history` の要素）。 */
+export type H3HistoryEntry = {
+  id: number
+  job_id: string
+  started_at: number
+  finished_at: number
+  status: H3HistoryStatus
+  duration_ms: number
+  prompt: string
+  negative: string
+  params: H3HistoryParams
+  /** 出力フォルダからの相対パス。DEMO・失敗は null。 */
+  output_path: string | null
+  error: string | null
+}
+
 /** #139: テンプレートのサンプル 1 件（Rust 側 `templates::TemplateSample`）。 */
 export type TemplateSample = {
   /** テンプレ置き場からの相対パス。 */
@@ -1159,6 +1188,15 @@ export const api = {
   h3Status: () => invoke<H3Job | null>('h3_status'),
   /** #123: 保存済みのテイク一覧（新しい順）。 */
   h3Results: () => invoke<H3Result[]>('h3_results'),
+  /** #169: 生成履歴（新しい順）。`filter` は success / error / canceled。 */
+  h3History: (filter?: string | null, query?: string | null, limit?: number) =>
+    invoke<H3HistoryEntry[]>('h3_history', {
+      filter: filter ?? null,
+      query: query ?? null,
+      limit: limit ?? null,
+    }),
+  /** #169: 履歴 1 行と同じプロンプト・パラメータで新しいジョブを始める。 */
+  h3Retry: (id: number) => invoke<H3Job>('h3_retry', { id }),
   /** #139: テンプレ置き場の一覧（meta 付き）。 */
   comfyTemplateList: () => invoke<TemplateList>('comfy_template_list'),
   /** #139: サンプル 1 枚を data URL で受け取る（非表示の間は呼ばない）。 */

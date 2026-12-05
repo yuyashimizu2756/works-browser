@@ -25,6 +25,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::comfy::{self, HttpFailure, POLL_TIMEOUT};
 use crate::commands::AppState;
 use crate::config::{self, AppConfig};
+use crate::index::db;
+use crate::promptlab::history::{self, HistoryEntry, HistoryParams, NewHistoryEntry};
 
 /// 進捗（ステージ・経過・中止可否）を UI に流すイベント。
 pub const PROGRESS_EVENT: &str = "h3://progress";
@@ -1409,20 +1411,69 @@ fn emit_job(app: &AppHandle, event: &str, job: &H3Job) {
     let _ = app.emit(event, job);
 }
 
-fn finish_with(app: &AppHandle, job_id: &str, update: impl FnOnce(&mut H3Job), stage_event: bool) {
-    if let Some(job) = with_job(app, job_id, |job| {
+fn finish_with(
+    app: &AppHandle,
+    job_id: &str,
+    update: impl FnOnce(&mut H3Job),
+    stage_event: bool,
+) -> Option<H3Job> {
+    let mut newly_finished = false;
+    let finished = with_job(app, job_id, |job| {
+        if job.finished_at.is_none() {
+            newly_finished = true;
+            job.finished_at = Some(now_millis());
+        }
         update(job);
-        job.finished_at = Some(now_millis());
-    }) {
-        emit_job(app, PROGRESS_EVENT, &job);
+    });
+    if let Some(job) = &finished {
+        emit_job(app, PROGRESS_EVENT, job);
         if stage_event {
-            emit_job(app, DONE_EVENT, &job);
+            emit_job(app, DONE_EVENT, job);
+        }
+        // #169: 終わった瞬間に 1 回だけ追記する（中止の直後にワーカーが
+        // もう一度 finish_with を呼んでも二重に記録しない）。
+        if newly_finished {
+            record_history(app, job);
         }
     }
     let state = app.state::<H3State>();
     if let Ok(mut inner) = state.inner.lock() {
         inner.cancel = None;
     };
+    finished
+}
+
+/// #169: 終わったジョブを履歴へ追記する。DB の失敗でジョブ自体は失敗させない。
+fn record_history(app: &AppHandle, job: &H3Job) {
+    let Some(status) = NewHistoryEntry::status_for(&job.state) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let finished_at = job.finished_at.unwrap_or_else(now_millis) as i64;
+    let started_at = job.created_at as i64;
+    let entry = NewHistoryEntry {
+        job_id: job.id.clone(),
+        started_at,
+        finished_at,
+        status: status.to_string(),
+        duration_ms: finished_at.saturating_sub(started_at),
+        prompt: job.positive.clone(),
+        negative: job.negative.clone(),
+        params: HistoryParams {
+            width: job.width,
+            height: job.height,
+            frames: job.frames,
+            steps: job.steps,
+            seed: job.seed,
+            demo: job.demo,
+        },
+        // 複数テイクは先頭だけを持つ（出力フォルダからの相対パス）。
+        output_path: job.results.first().map(|result| result.rel_path.clone()),
+        error: job.error.clone(),
+    };
+    if let Ok(conn) = db::open(&state.db_path) {
+        let _ = history::insert(&conn, &entry);
+    }
 }
 
 fn fail(app: &AppHandle, job_id: &str, message: String) {
@@ -1458,26 +1509,29 @@ fn run_demo(app: &AppHandle, job_id: &str, cancel: &AtomicBool) {
 
         let elapsed = started.elapsed().as_secs_f64();
         let step = demo_step(elapsed);
-        let done = step.percent >= 100;
+        if step.percent >= 100 {
+            finish_with(
+                app,
+                job_id,
+                |job| {
+                    job.state = "done".to_string();
+                    job.progress = 100;
+                    job.stage = step.stage.to_string();
+                    job.elapsed_secs = elapsed as u64;
+                    job.eta_secs = Some(0);
+                },
+                true,
+            );
+            return;
+        }
         if let Some(job) = with_job(app, job_id, |job| {
-            job.state = (if done { "done" } else { "running" }).to_string();
+            job.state = "running".to_string();
             job.progress = step.percent;
             job.stage = step.stage.to_string();
             job.elapsed_secs = elapsed as u64;
             job.eta_secs = Some(step.eta_secs);
-            if done {
-                job.finished_at = Some(now_millis());
-            }
         }) {
             emit_job(app, PROGRESS_EVENT, &job);
-            if done {
-                emit_job(app, DONE_EVENT, &job);
-                let state = app.state::<H3State>();
-                if let Ok(mut inner) = state.inner.lock() {
-                    inner.cancel = None;
-                }
-                return;
-            }
         }
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -1676,6 +1730,16 @@ pub fn h3_start(
     h3: State<'_, H3State>,
     request: H3JobRequest,
 ) -> Result<H3Job, String> {
+    start_job(&app, &state, &h3, request)
+}
+
+/// `h3_start` と `h3_retry` の共通処理。
+fn start_job(
+    app: &AppHandle,
+    state: &AppState,
+    h3: &H3State,
+    request: H3JobRequest,
+) -> Result<H3Job, String> {
     let config = config::load(&state.config_path);
     let params = H3Params::from_request(&config, &request)?;
     let job_id = new_job_id();
@@ -1704,8 +1768,8 @@ pub fn h3_start(
         inner.cancel = Some(cancel.clone());
     }
 
-    emit_job(&app, PROGRESS_EVENT, &job);
-    spawn_worker(app, config, params, template, job_id, cancel);
+    emit_job(app, PROGRESS_EVENT, &job);
+    spawn_worker(app.clone(), config, params, template, job_id, cancel);
     Ok(job)
 }
 
@@ -1716,13 +1780,13 @@ pub fn h3_cancel(
     _state: State<'_, AppState>,
     h3: State<'_, H3State>,
 ) -> Result<H3Job, String> {
-    let job = {
-        let mut inner = h3
+    let job_id = {
+        let inner = h3
             .inner
             .lock()
             .map_err(|_| "生成ジョブの状態を読めません".to_string())?;
         let flag = inner.cancel.clone();
-        let Some(job) = inner.job.as_mut() else {
+        let Some(job) = inner.job.as_ref() else {
             return Err("中止できる生成ジョブがありません".to_string());
         };
         if !matches!(job.state.as_str(), "queued" | "running") {
@@ -1731,13 +1795,75 @@ pub fn h3_cancel(
         if let Some(flag) = flag {
             flag.store(true, Ordering::SeqCst);
         }
-        job.state = "cancelled".to_string();
-        job.stage = "キャンセル".to_string();
-        job.eta_secs = Some(0);
-        job.clone()
+        job.id.clone()
     };
-    emit_job(&app, PROGRESS_EVENT, &job);
-    Ok(job)
+    // #169: ここで終了扱いにして履歴へ残す（ワーカーが後から同じ状態で
+    // finish_with を呼んでも二重記録しない）。
+    finish_with(
+        &app,
+        &job_id,
+        |job| {
+            job.state = "cancelled".to_string();
+            job.stage = "キャンセル".to_string();
+            job.eta_secs = Some(0);
+        },
+        true,
+    )
+    .ok_or_else(|| "中止できる生成ジョブがありません".to_string())
+}
+
+/// #169: 履歴から同じプロンプト・パラメータのジョブを新しく始める。
+#[tauri::command]
+pub fn h3_retry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    h3: State<'_, H3State>,
+    id: i64,
+) -> Result<H3Job, String> {
+    let conn = db::open(&state.db_path).map_err(|error| error.to_string())?;
+    let entry = history::get(&conn, id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("履歴 {id} が見つかりません"))?;
+    drop(conn);
+    start_job(&app, &state, &h3, retry_request(&entry))
+}
+
+/// 履歴 1 行を `h3_start` の入力へ戻す。
+fn retry_request(entry: &HistoryEntry) -> H3JobRequest {
+    H3JobRequest {
+        positive: entry.prompt.clone(),
+        negative: entry.negative.clone(),
+        width: Some(entry.params.width),
+        height: Some(entry.params.height),
+        frames: Some(entry.params.frames),
+        steps: Some(entry.params.steps),
+        seed: Some(entry.params.seed),
+        demo: Some(entry.params.demo),
+    }
+}
+
+/// #169: 生成履歴の一覧（新しい順）。
+#[tauri::command]
+pub fn h3_history(
+    state: State<'_, AppState>,
+    filter: Option<String>,
+    query: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<HistoryEntry>, String> {
+    let conn = db::open(&state.db_path).map_err(|error| error.to_string())?;
+    let status = match filter.as_deref() {
+        None | Some("") | Some("all") => None,
+        Some(value) => Some(value),
+    };
+    history::list(
+        &conn,
+        status,
+        query.as_deref(),
+        limit
+            .map(|value| value as usize)
+            .unwrap_or(history::DEFAULT_LIMIT),
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// 直近のジョブ（なければ `None`）。UI の再接続用。
@@ -2010,6 +2136,41 @@ mod tests {
             panic!("出力なしはエラー");
         };
         assert!(message.contains("出力ファイル"), "{message}");
+    }
+
+    #[test]
+    fn retry_reuses_the_history_prompt_and_params() {
+        // #169: 「同じ設定で再試行」は履歴 1 行から元の入力を組み立てる。
+        let entry = HistoryEntry {
+            id: 7,
+            job_id: "job_old".to_string(),
+            started_at: 1_000,
+            finished_at: 2_000,
+            status: "error".to_string(),
+            duration_ms: 1_000,
+            prompt: "a woman walks".to_string(),
+            negative: "blurry".to_string(),
+            params: HistoryParams {
+                width: 720,
+                height: 1_280,
+                frames: 64,
+                steps: 6,
+                seed: 123,
+                demo: false,
+            },
+            output_path: None,
+            error: Some("ComfyUI に接続できません".to_string()),
+        };
+
+        let request = retry_request(&entry);
+        assert_eq!(request.positive, "a woman walks");
+        assert_eq!(request.negative, "blurry");
+        assert_eq!(request.width, Some(720));
+        assert_eq!(request.height, Some(1_280));
+        assert_eq!(request.frames, Some(64));
+        assert_eq!(request.steps, Some(6));
+        assert_eq!(request.seed, Some(123));
+        assert_eq!(request.demo, Some(false));
     }
 
     #[test]

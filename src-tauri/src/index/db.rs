@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -597,6 +597,43 @@ CREATE INDEX IF NOT EXISTS idx_favorite_path_folders_folder
   ON favorite_path_folders(folder_id);
 "#;
 
+/// 生成ジョブの履歴（#169、スキーマ v20）。
+///
+/// 終わったジョブだけを 1 行ずつ追記する（`success` / `error` / `canceled`）。
+/// 履歴は **追記のみ** なので、`UPDATE` / `DELETE` はトリガで拒否する。
+/// `params_json` は生成時の幅・高さ・フレーム数・steps・seed・DEMO を持つ
+/// （`promptlab::history::HistoryParams`）。
+const SCHEMA_V20: &str = r#"
+CREATE TABLE IF NOT EXISTS pl_generation_history (
+  id          INTEGER PRIMARY KEY,
+  job_id      TEXT NOT NULL,
+  started_at  INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL,
+  status      TEXT NOT NULL,                 -- 'success' | 'error' | 'canceled'
+  duration_ms INTEGER NOT NULL,
+  prompt      TEXT NOT NULL,
+  negative    TEXT NOT NULL DEFAULT '',
+  params_json TEXT NOT NULL DEFAULT '{}',
+  output_path TEXT,
+  error       TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pl_generation_history_time
+  ON pl_generation_history(started_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_pl_generation_history_status
+  ON pl_generation_history(status, started_at DESC);
+
+CREATE TRIGGER IF NOT EXISTS pl_generation_history_no_update
+BEFORE UPDATE ON pl_generation_history BEGIN
+  SELECT RAISE(ABORT, 'generation history is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS pl_generation_history_no_delete
+BEFORE DELETE ON pl_generation_history BEGIN
+  SELECT RAISE(ABORT, 'generation history is append-only');
+END;
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -853,6 +890,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     if current < 19 {
         conn.execute_batch(SCHEMA_V19)?;
         backfill_favorite_paths(conn)?;
+    }
+
+    if current < 20 {
+        conn.execute_batch(SCHEMA_V20)?;
     }
 
     if current < SCHEMA_VERSION {
@@ -5520,8 +5561,8 @@ mod migration_tests {
     fn new_database_is_created_at_latest_version() {
         let conn = open_in_memory().unwrap();
 
-        assert_eq!(SCHEMA_VERSION, 19);
-        assert_eq!(schema_version(&conn).unwrap(), 19);
+        assert_eq!(SCHEMA_VERSION, 20);
+        assert_eq!(schema_version(&conn).unwrap(), 20);
 
         for table in [
             "pl_batches",
@@ -5529,6 +5570,7 @@ mod migration_tests {
             "pl_chunks",
             "pl_bookmarks",
             "pl_jobs",
+            "pl_generation_history",
         ] {
             let found: i64 = conn
                 .query_row(
@@ -5988,5 +6030,60 @@ mod migration_tests {
             .query_row("SELECT COUNT(*) FROM favorite_paths", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    /// #169: v19 の DB を開くと履歴テーブルだけが足され、既存の行は消えない。
+    #[test]
+    fn v19_database_gains_generation_history() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '19')", [])
+            .unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+               VALUES ('C:\Synthetic\Root', 'C:\Synthetic\Root', 'root', 1, 1, 0);
+               INSERT INTO works(root_id, rel_path, title, kind, cover_file_id,
+                                 file_count, total_bytes, mtime, created_at, updated_at)
+               VALUES (1, 'w', 'w', 'image', NULL, 1, 1, 0, 0, 0);
+               INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime)
+               VALUES (1, 'w/a.png', 'a.png', 'image', 1, 0);"#,
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        let files: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(files, 1, "既存の索引は消えない");
+        let history: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pl_generation_history", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(history, 0, "履歴は空で始まる");
+
+        // 履歴は追記のみ（UPDATE / DELETE はトリガで拒否）。
+        conn.execute(
+            "INSERT INTO pl_generation_history(
+               job_id, started_at, finished_at, status, duration_ms, prompt)
+             VALUES ('job_1', 1, 2, 'success', 1, 'p')",
+            [],
+        )
+        .unwrap();
+        assert!(conn
+            .execute("UPDATE pl_generation_history SET status = 'error'", [])
+            .is_err());
+        assert!(conn
+            .execute("DELETE FROM pl_generation_history", [])
+            .is_err());
     }
 }

@@ -215,6 +215,9 @@ pub fn run() {
             h3::h3_cancel,
             h3::h3_status,
             h3::h3_results,
+            // #169: 生成履歴の一覧と、同じ設定での再試行
+            h3::h3_history,
+            h3::h3_retry,
             // #139: テンプレート一覧とサンプル（テンプレ置き場配下のみ）
             templates::comfy_template_list,
             templates::comfy_template_sample,
