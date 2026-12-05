@@ -132,7 +132,12 @@ describe('#122 工房のブクマ', () => {
     expect(read.map((bookmark) => bookmark.id)).toEqual(['ok', 'no-composition', 'dup'])
     expect(read[0].sourceItemId).toBeNull()
     expect(read[0].sourcePath).toBeNull()
-    expect(read[1].composition).toEqual({ adopted: [], negative: [] })
+    expect(read[1].composition).toEqual({
+      adopted: [],
+      negative: [],
+      manual: false,
+      raw: '',
+    })
   })
 
   it('壊れた JSON は空配列（画面を止めない）', () => {

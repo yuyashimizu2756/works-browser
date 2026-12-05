@@ -35,9 +35,23 @@ import {
   type EditableChip,
   type EditableDraft,
 } from './editing'
+import {
+  composeChipsPrompt,
+  estimatePromptTokens,
+  regenerateRawFromChips,
+} from './effectivePrompt'
 import type { LintHighlight, LintLevel } from './lint'
 import { ROLE_COLORS, roleLabel } from './roleStyle'
 import { buildPositivePrompt } from './weight'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
 
 export type PromptEditorProps = {
   /** 現在の採用チップ（#122 の構成）。 */
@@ -48,7 +62,18 @@ export type PromptEditorProps = {
   original: readonly PromptChip[]
   /** 下書きの保存キー。未指定は構成全体の 1 本。 */
   draftId?: string
+  /**
+   * #203: 直接編集モードか。`true` のとき生成には `raw` が使われる。
+   * 省略時はチップモード。
+   */
+  manual?: boolean
+  /** #203: 直接編集した本文（改行・空行をそのまま保持）。 */
+  raw?: string
   onAdoptedChange: (adopted: PromptChip[]) => void
+  /** #203: 本文を編集したとき（親の構成へ反映する）。 */
+  onManualChange?: (raw: string) => void
+  /** #203: 「チップ / 直接編集」の切替。 */
+  onManualModeChange?: (manual: boolean) => void
   /** 採用チップを候補へ戻す（#133 の候補ボードが受け取る）。 */
   onDemote: (index: number) => void
   /** 現在の構成をブクマへ保存する（#122）。 */
@@ -76,7 +101,11 @@ export function PromptEditor({
   negative = [],
   original,
   draftId,
+  manual = false,
+  raw = '',
   onAdoptedChange,
+  onManualChange,
+  onManualModeChange,
   onDemote,
   onSaveBookmark,
   onStatus,
@@ -87,7 +116,7 @@ export function PromptEditor({
   const storageKey = draftId ?? 'composition'
   const initialDraft = useRef<EditableDraft | null>(null)
   if (initialDraft.current === null) {
-    initialDraft.current = loadPromptDraft(storageKey, adopted)
+    initialDraft.current = loadPromptDraft(storageKey, adopted, { manual, raw })
   }
 
   const [draft, setDraft] = useState<EditableDraft>(() => initialDraft.current!)
@@ -103,19 +132,48 @@ export function PromptEditor({
   const onStatusRef = useRef(onStatus)
   onAdoptedChangeRef.current = onAdoptedChange
   onStatusRef.current = onStatus
+  // #203: 直接編集モードでチップを触ったときの確認（1 モードにつき 1 回）。
+  const manualAck = useRef(false)
+  const [confirm, setConfirm] = useState<{
+    title: string
+    body: string
+    action: () => void
+  } | null>(null)
 
   const dirty = !isPromptDraftPristine(original, draft)
   const positive = buildPositivePrompt(draft.adopted)
   // #164: 指摘のあるチップを本文で引く（テキストは編集されないので完全一致でよい）。
   const lintByText = new Map(lintChips.map((entry) => [entry.text, entry.level]))
 
-  // 保存済みの下書き（前回の並び・weight）があれば、親の構成へ 1 回だけ反映する。
+  // #203: チップモードへ戻ったら、次の直接編集でもう一度確認する。
   useEffect(() => {
-    if (chipSignature(draft.adopted) === chipSignature(adopted)) return
-    onAdoptedChangeRef.current(toPromptChips(draft.adopted))
+    if (!manual) manualAck.current = false
+  }, [manual])
+
+  // 保存済みの下書き（前回の並び・weight・本文）があれば、親の構成へ 1 回だけ反映する。
+  useEffect(() => {
+    if (chipSignature(draft.adopted) !== chipSignature(adopted)) {
+      onAdoptedChangeRef.current(toPromptChips(draft.adopted))
+    }
+    // #203: 再起動後に直接編集の下書きが残っていれば、モードと本文も戻す。
+    if (draft.manual === true && !manual) onManualModeChange?.(true)
+    if (typeof draft.raw === 'string' && draft.raw !== raw) onManualChange?.(draft.raw)
     // マウント時だけ。以後は prop の変化を下の effect で拾う。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // #203: 本文・モードの変更も下書きへ保存する（チップ操作を待たない）。
+  const lastMode = useRef({ manual, raw })
+  useEffect(() => {
+    if (lastMode.current.manual === manual && lastMode.current.raw === raw) return
+    lastMode.current = { manual, raw }
+    if (!manual && raw === '' && !hasLocalEdit.current) return
+    savePromptDraft(storageKey, original, {
+      adopted: draft.adopted,
+      manual,
+      raw,
+    })
+  }, [draft.adopted, manual, original, raw, storageKey])
 
   // ブクマ復元など、外から構成が変わったら編集状態も差し替える。
   // マウント時の prop は下書き復元前の値なので、最初の 1 回だけ無視する。
@@ -140,16 +198,43 @@ export function PromptEditor({
     setFocusRequest(null)
   }, [focusRequest, draft.adopted])
 
-  const commit = useCallback(
+  /**
+   * #203: 直接編集モードでチップを触る前に一度だけ確認する。
+   * 手動の本文は消さず、下書きとして残す（`raw` はそのまま）。
+   */
+  const runChipEdit = useCallback(
+    (action: () => void) => {
+      if (manual && !manualAck.current) {
+        setConfirm({
+          title: 'チップを編集しますか？',
+          body: '直接編集の本文は生成に使われます。チップの変更は本文へ反映されません（手動編集は下書きとして保持されます）。',
+          action,
+        })
+        return
+      }
+      action()
+    },
+    [manual],
+  )
+
+  const applyCommit = useCallback(
     (next: EditableDraft) => {
       setDraft(next)
       hasLocalEdit.current = true
       const plain = toPromptChips(next.adopted)
       lastSignature.current = chipSignature(plain)
       onAdoptedChangeRef.current(plain)
-      savePromptDraft(storageKey, original, next)
+      // #203: モードと本文も一緒に下書きへ保存する（切替後も失わない）。
+      savePromptDraft(storageKey, original, { ...next, manual, raw })
     },
-    [original, storageKey],
+    [manual, original, raw, storageKey],
+  )
+
+  const commit = useCallback(
+    (next: EditableDraft) => {
+      runChipEdit(() => applyCommit(next))
+    },
+    [applyCommit, runChipEdit],
   )
 
   const openAt = useCallback((chip: EditableChip, element: HTMLElement) => {
@@ -245,20 +330,77 @@ export function PromptEditor({
 
   const handleReset = useCallback(() => {
     if (!dirty) return
-    const next: EditableDraft = { adopted: toEditableChips(original) }
+    const next: EditableDraft = { adopted: toEditableChips(original), manual: false, raw: '' }
     setDraft(next)
     lastSignature.current = chipSignature(next.adopted)
     hasLocalEdit.current = false
     onAdoptedChangeRef.current(toPromptChips(next.adopted))
+    // #203: 元に戻すは直接編集の本文も捨て、チップモードへ戻す。
+    onManualChange?.('')
+    onManualModeChange?.(false)
     clearPromptDraft(storageKey)
     onStatusRef.current?.('元のプロンプトに戻しました')
     setOpenChip(null)
-  }, [dirty, original, storageKey])
+  }, [dirty, onManualChange, onManualModeChange, original, storageKey])
 
   const handleBookmark = useCallback(() => {
     setOpenChip(null)
     onSaveBookmark()
   }, [onSaveBookmark])
+
+  /** #203: チップ → 直接編集。本文が空なら、今のチップから生成して初期値にする。 */
+  const enterManualMode = useCallback(() => {
+    if (manual) return
+    if (raw.trim() === '') {
+      const generated = regenerateRawFromChips({
+        adopted: toPromptChips(draft.adopted),
+        negative: [...negative],
+        manual: false,
+        raw: '',
+      })
+      onManualChange?.(generated)
+      if (generated) onStatusRef.current?.('チップから本文を作りました')
+    }
+    onManualModeChange?.(true)
+  }, [draft.adopted, manual, negative, onManualChange, onManualModeChange, raw])
+
+  /** #203: 直接編集 → チップ。本文は消さず、下書きとして残す。 */
+  const requestChipsMode = useCallback(() => {
+    if (!manual) return
+    if (raw !== '' && !manualAck.current) {
+      setConfirm({
+        title: 'チップに戻しますか？',
+        body: 'チップに戻すと手動編集は生成に反映されません（本文は下書きとして保持され、再切替で戻せます）。',
+        action: () => onManualModeChange?.(false),
+      })
+      return
+    }
+    onManualModeChange?.(false)
+  }, [manual, onManualModeChange, raw])
+
+  /** #203: 今のチップで本文を作り直す（確認あり）。 */
+  const requestRebuildRaw = useCallback(() => {
+    const generated = composeChipsPrompt(draft.adopted, ' ')
+    setConfirm({
+      title: 'チップから作り直しますか？',
+      body: '直接編集した本文は、今のチップから作り直した内容で上書きされます。',
+      action: () => {
+        onManualChange?.(generated)
+        onStatusRef.current?.('チップから本文を作り直しました')
+      },
+    })
+  }, [draft.adopted, onManualChange])
+
+  const confirmPending = useCallback(() => {
+    const action = confirm?.action
+    setConfirm(null)
+    if (manual) manualAck.current = true
+    action?.()
+  }, [confirm, manual])
+
+  const cancelConfirm = useCallback(() => {
+    setConfirm(null)
+  }, [])
 
   /**
    * 採用チップを候補へ戻す。#133 の候補ボードが正なので、削除は親の
@@ -271,15 +413,17 @@ export function PromptEditor({
       // すでに編集下書きがあるときだけ追随させる。候補ボード（#133）へ移した
       // だけの状態で新しい下書きを作らない（再起動時に重複して戻さない）。
       const persistDraft = hasLocalEdit.current || hasPromptDraft(storageKey)
-      const next: EditableDraft = { adopted: removeChip(draft.adopted, chip.id) }
-      setDraft(next)
-      hasLocalEdit.current = true
-      lastSignature.current = chipSignature(next.adopted)
-      if (persistDraft) savePromptDraft(storageKey, original, next)
-      onDemote(index)
-      onStatusRef.current?.('候補へ移動しました')
+      runChipEdit(() => {
+        const next: EditableDraft = { adopted: removeChip(draft.adopted, chip.id) }
+        setDraft(next)
+        hasLocalEdit.current = true
+        lastSignature.current = chipSignature(next.adopted)
+        if (persistDraft) savePromptDraft(storageKey, original, { ...next, manual, raw })
+        onDemote(index)
+        onStatusRef.current?.('候補へ移動しました')
+      })
     },
-    [draft.adopted, onDemote, original, storageKey],
+    [draft.adopted, manual, onDemote, original, raw, runChipEdit, storageKey],
   )
 
   const open = openChip
@@ -293,8 +437,42 @@ export function PromptEditor({
         <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
           {draft.adopted.length}
         </span>
+        {/* #203: チップ / 直接編集の切替。生成に使う本文はどちらか一方だけ。 */}
+        <div
+          role="group"
+          aria-label="プロンプトの編集モード"
+          data-promptlab-mode-toggle
+          className="ml-1 flex flex-none items-center rounded-md border border-[var(--line)] p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={!manual}
+            onClick={requestChipsMode}
+            className={[
+              'rounded px-1.5 py-0.5 text-[10px]',
+              manual
+                ? 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                : 'bg-[var(--surface)] font-semibold text-[var(--text-primary)]',
+            ].join(' ')}
+          >
+            チップ
+          </button>
+          <button
+            type="button"
+            aria-pressed={manual}
+            onClick={enterManualMode}
+            className={[
+              'rounded px-1.5 py-0.5 text-[10px]',
+              manual
+                ? 'bg-[var(--surface)] font-semibold text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+            ].join(' ')}
+          >
+            直接編集
+          </button>
+        </div>
         <span className="ml-auto hidden text-[11px] text-[var(--text-tertiary)] sm:inline">
-          ドラッグ / Alt+↑↓ で並べ替え
+          {manual ? '本文が生成に使われます' : 'ドラッグ / Alt+↑↓ で並べ替え'}
         </span>
         {onCollapse ? (
           <button
@@ -327,6 +505,14 @@ export function PromptEditor({
         }}
         onDrop={handleDropAtEnd}
       >
+        {manual ? (
+          <p
+            data-promptlab-manual-notice
+            className="m-0 mb-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11px] leading-relaxed text-warning"
+          >
+            直接編集の本文を生成に使います。下のチップは下書きで、変更は本文へ反映されません。
+          </p>
+        ) : null}
         {draft.adopted.length === 0 ? (
           <p className="m-0 rounded-lg border border-dashed border-[var(--line-strong)] px-3 py-6 text-center text-xs text-[var(--text-tertiary)]">
             採用チップがありません。
@@ -406,18 +592,48 @@ export function PromptEditor({
       <div className="flex-none border-t border-[var(--line)] p-2.5">
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-            生成されるプロンプト
+            {manual ? '最終プロンプト（直接編集）' : '生成されるプロンプト'}
           </span>
           <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
-            {positive.length.toLocaleString()} 文字
+            {manual
+              ? `${raw.length.toLocaleString()} 文字 · 約 ${estimatePromptTokens(raw).toLocaleString()} トークン`
+              : `${positive.length.toLocaleString()} 文字`}
           </span>
         </div>
-        <div
-          data-testid="positive-preview"
-          className="mt-1.5 block max-h-24 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-secondary)] select-text"
-        >
-          {positive || '（採用チップがありません）'}
-        </div>
+        {manual ? (
+          <>
+            <textarea
+              data-testid="manual-prompt"
+              aria-label="最終プロンプト（直接編集）"
+              value={raw}
+              onChange={(event) => onManualChange?.(event.target.value)}
+              spellCheck={false}
+              placeholder="ここを直接編集します。改行・空行はそのまま送られます。"
+              className="mt-1.5 block h-40 w-full resize-y rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] select-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+            />
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={requestRebuildRaw}
+                disabled={draft.adopted.length === 0}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
+              >
+                <RotateCcw className="size-3" aria-hidden="true" />
+                チップから作り直す
+              </button>
+              <span className="min-w-0 flex-1 text-[10px] leading-relaxed text-[var(--text-tertiary)]">
+                ネガティブは末尾に <code>Avoid:</code> で付きます。括弧と weight はそのまま保持します。
+              </span>
+            </div>
+          </>
+        ) : (
+          <div
+            data-testid="positive-preview"
+            className="mt-1.5 block max-h-24 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-secondary)] select-text"
+          >
+            {positive || '（採用チップがありません）'}
+          </div>
+        )}
       </div>
 
       {open && openChip ? (
@@ -445,6 +661,27 @@ export function PromptEditor({
           }}
         />
       ) : null}
+
+      {/* #203: チップ編集・モード切替・本文の作り直しの確認。 */}
+      <Dialog
+        open={confirm !== null}
+        onOpenChange={(next) => {
+          if (!next) cancelConfirm()
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{confirm?.title}</DialogTitle>
+            <DialogDescription>{confirm?.body}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={cancelConfirm}>
+              キャンセル
+            </Button>
+            <Button onClick={confirmPending}>続ける</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

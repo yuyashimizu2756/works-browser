@@ -53,7 +53,12 @@ import {
   takeTimestamp,
 } from '../lib/h3'
 import { useGenStatus } from './useGenStatus'
-import { formatPromptWeight, type PromptChip, type PromptComposition } from './composition'
+import type { PromptComposition } from './composition'
+import {
+  effectiveNegativePrompt,
+  effectivePositivePrompt,
+  promptModeOf,
+} from './effectivePrompt'
 import {
   genPresetSummary,
   genRefsSummary,
@@ -82,14 +87,11 @@ import { RefSlotsCard } from './RefSlotsCard'
 import { templateLabelForPath, templatePathEquals } from './templates'
 import type { PromptLabThumbnails } from './usePromptLabThumbnails'
 
-/** チップを H3 に渡す 1 本の文章にする。weight はプロトタイプと同じ括弧記法。 */
-export function composePromptText(chips: readonly PromptChip[], separator = ' '): string {
-  return chips
-    .map((chip) =>
-      chip.weight === 1 ? chip.text : `(${chip.text}:${formatPromptWeight(chip.weight)})`,
-    )
-    .join(separator)
-}
+/**
+ * #203: チップを H3 に渡す 1 本の文章にする（`effectivePrompt.ts` が正）。
+ * 単体テストのためにこの名前でも公開する。
+ */
+export { composeChipsPrompt as composePromptText } from './effectivePrompt'
 
 /**
  * #123: 工房の H3 生成パネル。
@@ -172,8 +174,11 @@ export function H3GenerationPanel({
   // #190: 生成中のプレビュー（既定は非表示。画像表示トグルに従う）。
   const [preview, setPreview] = useState<H3Preview | null>(null)
 
-  const positive = useMemo(() => composePromptText(composition.adopted, ' '), [composition])
-  const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
+  // #203: 生成に使う本文は effectivePrompt の 1 か所で決める。
+  // 直接編集なら `raw`、チップなら採用チップから組み立てる。
+  const positive = useMemo(() => effectivePositivePrompt(composition), [composition])
+  const negative = useMemo(() => effectiveNegativePrompt(composition), [composition])
+  const promptMode = promptModeOf(composition)
   const busy = starting || isH3Busy(job)
   const status = useGenStatus(job, starting, error)
   const selectedTemplatePath = (templatePath ?? config?.comfy_template_path ?? '').trim()
@@ -378,6 +383,7 @@ export function H3GenerationPanel({
       const next = await api.h3Start({
         positive,
         negative,
+        prompt_mode: promptMode,
         width: clampInt(width, 64, 4_096, H3_DEFAULT_WIDTH),
         height: clampInt(height, 64, 4_096, H3_DEFAULT_HEIGHT),
         frames: clampInt(frames, 1, 1_000, H3_DEFAULT_FRAMES),
@@ -394,7 +400,7 @@ export function H3GenerationPanel({
     } finally {
       setStarting(false)
     }
-  }, [demo, frames, height, negative, onResults, positive, seed, steps, width])
+  }, [demo, frames, height, negative, onResults, positive, promptMode, seed, steps, width])
 
   const cancel = useCallback(async () => {
     setError(null)
@@ -784,6 +790,10 @@ export function H3GenerationPanel({
         <span className="text-[11px] text-[var(--text-tertiary)]">
           採用 {composition.adopted.length} 文 / ネガ {composition.negative.length} 文
         </span>
+        {/* #203: どちらの本文で生成するかを常に見せる。 */}
+        <Badge variant={promptMode === 'manual' ? 'default' : 'outline'} data-h3-prompt-mode>
+          {promptMode === 'manual' ? '直接編集' : 'チップ'}
+        </Badge>
         {offline && <Badge variant="outline">デスクトップ版で生成できます</Badge>}
         {templateButton && <div className="ml-auto min-w-0">{templateButton}</div>}
       </div>

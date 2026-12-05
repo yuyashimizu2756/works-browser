@@ -41,7 +41,14 @@ describe('#155 生成時のプロンプトを構成へ戻す', () => {
         { text: 'camera pans', role: 'action', weight: 1 },
       ],
       negative: [],
+      manual: false,
+      raw: '',
     })
-    expect(promptCompositionFromText('   ')).toEqual({ adopted: [], negative: [] })
+    expect(promptCompositionFromText('   ')).toEqual({
+      adopted: [],
+      negative: [],
+      manual: false,
+      raw: '',
+    })
   })
 })

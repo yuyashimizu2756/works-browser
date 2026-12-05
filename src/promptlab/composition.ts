@@ -32,6 +32,16 @@ export type PromptChip = {
 export type PromptComposition = {
   adopted: PromptChip[]
   negative: PromptChip[]
+  /**
+   * #203: `true` なら生成に `raw` をそのまま使う（チップは下書きとして残す）。
+   * 生成する文字列は `effectivePrompt.ts` の `effectivePositivePrompt` だけで決める。
+   */
+  manual: boolean
+  /**
+   * #203: 直接編集した本文。改行・空行をそのまま保持する（trim しない）。
+   * `manual === false` のときも下書きとして残す（チップへ戻してから再切替で復元）。
+   */
+  raw: string
 }
 
 export const MIN_PROMPT_WEIGHT = 0.5
@@ -41,6 +51,8 @@ export const DEFAULT_PROMPT_WEIGHT = 1
 export const EMPTY_PROMPT_COMPOSITION: PromptComposition = {
   adopted: [],
   negative: [],
+  manual: false,
+  raw: '',
 }
 
 /** 入力値をロールとして扱えるか。未知の値は `action` に丸める。 */
@@ -85,10 +97,13 @@ function normalizePromptChipList(value: unknown): PromptChip[] {
 /** 保存値・IPC 応答を、現在の構成の形へ丸める。 */
 export function normalizePromptComposition(value: unknown): PromptComposition {
   if (!value || typeof value !== 'object') return clonePromptComposition(EMPTY_PROMPT_COMPOSITION)
-  const raw = value as { adopted?: unknown; negative?: unknown }
+  const raw = value as Partial<Record<keyof PromptComposition, unknown>>
   return {
     adopted: normalizePromptChipList(raw.adopted),
     negative: normalizePromptChipList(raw.negative),
+    // #203: 旧データ（manual / raw 無し）はチップモード。
+    manual: raw.manual === true,
+    raw: typeof raw.raw === 'string' ? raw.raw : '',
   }
 }
 
@@ -97,12 +112,18 @@ export function clonePromptComposition(composition: PromptComposition): PromptCo
   return {
     adopted: composition.adopted.map((chip) => ({ ...chip })),
     negative: composition.negative.map((chip) => ({ ...chip })),
+    manual: composition.manual,
+    raw: composition.raw,
   }
 }
 
-/** 構成が空か（採用もネガティブも無い）。 */
+/** 構成が空か（採用もネガティブも無く、直接編集の本文も無い）。 */
 export function isEmptyPromptComposition(composition: PromptComposition): boolean {
-  return composition.adopted.length === 0 && composition.negative.length === 0
+  return (
+    composition.adopted.length === 0 &&
+    composition.negative.length === 0 &&
+    composition.raw.trim() === ''
+  )
 }
 
 /**
@@ -128,7 +149,7 @@ export function promptCompositionFromText(
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => ({ text: part, role: 'action', weight: DEFAULT_PROMPT_WEIGHT }))
-  return { adopted, negative: negativeChips }
+  return { adopted, negative: negativeChips, manual: false, raw: '' }
 }
 
 function chipsEqual(a: readonly PromptChip[], b: readonly PromptChip[]): boolean {
@@ -149,7 +170,12 @@ export function promptCompositionsEqual(
   a: PromptComposition,
   b: PromptComposition,
 ): boolean {
-  return chipsEqual(a.adopted, b.adopted) && chipsEqual(a.negative, b.negative)
+  return (
+    a.manual === b.manual &&
+    a.raw === b.raw &&
+    chipsEqual(a.adopted, b.adopted) &&
+    chipsEqual(a.negative, b.negative)
+  )
 }
 
 /** 安定した比較用の文字列。テストと「未保存の変更」表示に使う。 */
@@ -158,6 +184,8 @@ export function promptCompositionSignature(composition: PromptComposition): stri
   return JSON.stringify({
     adopted: normalized.adopted.map(({ text, role, weight }) => [text, role, weight]),
     negative: normalized.negative.map(({ text, role, weight }) => [text, role, weight]),
+    manual: normalized.manual,
+    raw: normalized.raw,
   })
 }
 

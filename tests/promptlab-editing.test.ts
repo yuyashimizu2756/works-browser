@@ -184,4 +184,18 @@ describe('#120 下書きの保存と復元', () => {
     savePromptDraft('test', source, draft)
     expect(hasPromptDraft('test')).toBe(true)
   })
+
+  it('#203 直接編集の本文とモードも下書きから復元する（改行を保持）', () => {
+    const source = original()
+    savePromptDraft('manual', source, {
+      adopted: toEditableChips(source),
+      manual: true,
+      raw: ' line 1\n\nline 2 ',
+    })
+    expect(hasPromptDraft('manual')).toBe(true)
+    const restored = loadPromptDraft('manual', source)
+    expect(restored.manual).toBe(true)
+    expect(restored.raw).toBe(' line 1\n\nline 2 ')
+    expect(restored.adopted.map((chip) => chip.text)).toEqual(['text a', 'text b', 'text c'])
+  })
 })
