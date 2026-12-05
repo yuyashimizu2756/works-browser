@@ -20,6 +20,8 @@ import {
   type PromptBlock,
   type PromptComposition,
 } from '../src/promptlab/composition'
+import { loadBlockDocument } from '../src/promptlab/blockDraft'
+import { promptDraftKey } from '../src/promptlab/editing'
 import {
   addDialogueLine,
   dialogueLineText,
@@ -246,5 +248,25 @@ describe('#206 旧データの移行', () => {
     expect(loaded.dialogue?.map(({ at, text }) => [at, text])).toEqual([
       ['00:03.0', '……ん……'],
     ])
+  })
+
+  it('旧下書き（v2）の台詞ブロックを dialogue へ移行する', () => {
+    window.localStorage.setItem(
+      promptDraftKey('old-dialogue-draft'),
+      JSON.stringify({
+        version: 2,
+        blocks: [
+          { id: 'a', text: 'a woman stands', role: 'identity', enabled: true, weight: 1 },
+          { id: 'b', text: '……ん……', role: 'action', enabled: true, weight: 1 },
+        ],
+      }),
+    )
+
+    const loaded = loadBlockDocument('old-dialogue-draft', [])
+    expect(loaded.blocks.map((entry) => entry.text)).toEqual(['a woman stands'])
+    expect(loaded.dialogue.map(({ at, text }) => [at, text])).toEqual([
+      ['00:03.0', '……ん……'],
+    ])
+    window.localStorage.clear()
   })
 })
