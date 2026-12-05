@@ -88,7 +88,7 @@ export function PromptMediaRow({
       data-selected={selected ? 'true' : undefined}
       data-take-status={status}
       className={cn(
-        'group',
+        '@container group',
         grid
           ? 'flex min-w-0 flex-col gap-1 rounded-md border border-[var(--line)] p-1.5'
           : 'flex items-center gap-2 rounded-md px-1.5 py-1.5',
@@ -109,19 +109,19 @@ export function PromptMediaRow({
           src={src}
           alt={`${item.name} のサムネイル`}
           visible={visible}
-          className={grid ? 'aspect-video h-auto w-full' : undefined}
+          className={grid ? 'aspect-video h-auto w-full' : 'size-8 @[14rem]:size-12'}
         />
         <span className={cn('flex min-w-0 flex-col', grid && 'w-full')}>
           <span className="truncate text-xs text-[var(--text-primary)]">{item.name}</span>
           {item.detail && (
-            <span className="truncate text-[11px] text-[var(--text-tertiary)]">
+            <span className="hidden truncate text-[11px] text-[var(--text-tertiary)] @[14rem]:inline">
               {item.detail}
             </span>
           )}
           {factLabel && (
             <span
               data-clip-fact
-              className="truncate text-[11px] tabular-nums text-[var(--text-tertiary)]"
+              className="hidden truncate text-[11px] tabular-nums text-[var(--text-tertiary)] @[14rem]:inline"
             >
               {factLabel}
             </span>
@@ -144,7 +144,7 @@ export function PromptMediaRow({
               title={status === 'adopted' ? '採用を解除' : '採用する'}
               onClick={onToggleAdopt}
               className={cn(
-                'flex size-6 items-center justify-center rounded-md border border-[var(--line)] transition-colors',
+                'flex size-5 items-center justify-center rounded-md border border-[var(--line)] transition-colors @[12rem]:size-6',
                 status === 'adopted'
                   ? 'bg-[var(--surface)] text-[var(--brand)]'
                   : 'text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
@@ -170,7 +170,7 @@ export function PromptMediaRow({
               title={status === 'rejected' ? '却下を解除' : '却下する（退避の対象）'}
               onClick={onToggleReject}
               className={cn(
-                'flex size-6 items-center justify-center rounded-md border border-[var(--line)] transition-colors',
+                'flex size-5 items-center justify-center rounded-md border border-[var(--line)] transition-colors @[12rem]:size-6',
                 status === 'rejected'
                   ? 'bg-[var(--surface)] text-[var(--danger,var(--text-primary))]'
                   : 'text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',

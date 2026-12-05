@@ -1,7 +1,7 @@
 /**
  * #204: 共通スプリッター（`SplitPane`）と、工房の 3 境界。
  *
- * - 比率は 20〜80% に丸め、キー別に localStorage へ保存する
+ * - 比率は 10〜80% に丸め、キー別に localStorage へ保存する
  * - ドラッグ / キーボード / ダブルクリックで動く
  * - 狭い幅では最小サイズ（px）を優先し、ペインが潰れない
  * - 左 / 中 / 右の 2 境界と、右ペインの「同時表示」タブの上下境界に適用
@@ -146,8 +146,10 @@ beforeEach(() => {
 })
 
 describe('#204 比率の丸めと保存', () => {
-  it('20〜80% に丸め、壊れた値は既定へ戻す', () => {
-    expect(clampSplitRatio(10)).toBe(MIN_SPLIT_RATIO)
+  it('10〜80% に丸め、壊れた値は既定へ戻す', () => {
+    expect(MIN_SPLIT_RATIO).toBe(10)
+    expect(clampSplitRatio(5)).toBe(MIN_SPLIT_RATIO)
+    expect(clampSplitRatio(10)).toBe(10)
     expect(clampSplitRatio(95)).toBe(MAX_SPLIT_RATIO)
     expect(clampSplitRatio(55.6)).toBe(56)
     expect(clampSplitRatio(Number.NaN)).toBe(50)
@@ -167,7 +169,7 @@ describe('#204 比率の丸めと保存', () => {
 })
 
 describe('#204 共通スプリッターの操作', () => {
-  it('ドラッグで比率が変わり、範囲外は 20〜80% に丸める', () => {
+  it('ドラッグで比率が変わり、範囲外は 10〜80% に丸める', () => {
     const { handle } = renderSplit({ width: 1000 })
 
     fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 })
@@ -274,30 +276,31 @@ describe('#204 工房の 3 境界', () => {
       name: '中央と右ペインの幅を調整',
     })
 
-    expect(left).toHaveAttribute('aria-valuenow', '20')
-    expect(right).toHaveAttribute('aria-valuenow', '70')
+    // #223: 保存値が無いときはウィンドウ幅で初期比率を決める（jsdom は 1024px）。
+    expect(left).toHaveAttribute('aria-valuenow', '16')
+    expect(right).toHaveAttribute('aria-valuenow', '74')
 
     fireEvent.keyDown(left, { key: 'ArrowRight' })
     fireEvent.keyDown(left, { key: 'ArrowRight' })
     fireEvent.keyDown(right, { key: 'ArrowLeft' })
 
-    expect(left).toHaveAttribute('aria-valuenow', '24')
-    expect(right).toHaveAttribute('aria-valuenow', '68')
+    expect(left).toHaveAttribute('aria-valuenow', '20')
+    expect(right).toHaveAttribute('aria-valuenow', '72')
     expect(
       JSON.parse(window.localStorage.getItem(splitStorageKey('lab-left')) ?? '{}'),
-    ).toEqual({ ratio: 24 })
+    ).toEqual({ ratio: 20 })
     expect(
       JSON.parse(window.localStorage.getItem(splitStorageKey('lab-right')) ?? '{}'),
-    ).toEqual({ ratio: 68 })
+    ).toEqual({ ratio: 72 })
 
     first.unmount()
     renderView()
     expect(
       screen.getByRole('separator', { name: 'クリップと中央・右ペインの幅を調整' }),
-    ).toHaveAttribute('aria-valuenow', '24')
+    ).toHaveAttribute('aria-valuenow', '20')
     expect(
       screen.getByRole('separator', { name: '中央と右ペインの幅を調整' }),
-    ).toHaveAttribute('aria-valuenow', '68')
+    ).toHaveAttribute('aria-valuenow', '72')
   })
 
   it('「同時表示」タブでプレビューと結果を上下に並べ、比率を保存する', () => {

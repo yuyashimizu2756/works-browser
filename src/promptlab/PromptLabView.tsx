@@ -13,11 +13,20 @@ import {
   LayoutGrid,
   LayoutTemplate,
   List,
+  ListChecks,
   Loader2,
+  MessageSquareText,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   PlaySquare,
   RotateCw,
   SearchX,
   Undo2,
+  Columns2,
+  Clock,
+  Image,
 } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
@@ -108,6 +117,12 @@ import {
   serializeAdoptRatio,
 } from './splitLayout'
 import {
+  defaultLabPaneRatios,
+  readPromptLabSidebars,
+  savePromptLabSidebars,
+} from './sidebarLayout'
+import type { PromptLabSidebars } from './sidebarLayout'
+import {
   MAX_SPLIT_RATIO,
   MIN_SPLIT_RATIO,
   SPLIT_HANDLE_SIZE,
@@ -151,19 +166,19 @@ const CANDIDATE_DRAG_TYPE = 'application/x-promptlab-candidate'
 /** #154: 一覧の見た目（リスト / グリッド）の保存キー。 */
 const LIST_VIEW_STORAGE_KEY = 'works-browser.promptlab-list-view'
 
-/** #204: 各境界の既定比率（%、先側の割合）。 */
-const LEFT_PANE_DEFAULT_RATIO = 20
-/** 中央 + 右のうち中央が占める割合。右ペインは 30%。 */
-const RIGHT_PANE_DEFAULT_RATIO = 70
+/** #204: 各境界の既定比率（%、先側の割合）。幅で変わる初期値は `sidebarLayout`。 */
 /** 「同時表示」タブの上（プレビュー）の割合。 */
 const PREVIEW_RESULTS_DEFAULT_RATIO = 40
 
-/** #204: 狭い幅でも潰さない最小サイズ（px）。 */
-const LEFT_PANE_MIN_PX = 200
+/** #223: 狭い幅でも潰さない最小サイズ（px）。 */
+const LEFT_PANE_MIN_PX = 140
 const CENTER_PANE_MIN_PX = 320
-const RIGHT_PANE_MIN_PX = 260
+const RIGHT_PANE_MIN_PX = 180
 const PREVIEW_PANE_MIN_PX = 120
 const RESULTS_PANE_MIN_PX = 160
+
+/** #223: 折りたたみ中に残す縦バーの幅（px）。 */
+const SIDEBAR_BAR_WIDTH = 28
 
 function readListViewMode(): PromptMediaVariant {
   if (typeof window === 'undefined') return 'list'
@@ -281,6 +296,40 @@ export function PromptLabView({
   }, [centerTab])
   // #189: プロンプトタブのエディタ折りたたみ（`Ctrl+E`）。セッション内だけ保持。
   const [editorCollapsed, setEditorCollapsed] = useState(false)
+  // #223: 左右サイドバーの折りたたみ。既定は両方開で、再起動後も復元する。
+  const [sidebars, setSidebars] = useState<PromptLabSidebars>(readPromptLabSidebars)
+  useEffect(() => {
+    savePromptLabSidebars(sidebars)
+  }, [sidebars])
+  const toggleSidebar = useCallback((side: 'left' | 'right') => {
+    setSidebars((current) => ({ ...current, [side]: !current[side] }))
+  }, [])
+  // #223: `[` で左、`]` で右。入力中・contenteditable・ダイアログでは奪わない。
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return
+      if (event.key !== '[' && event.key !== ']') return
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target as Element | null
+      if (
+        typeof target?.closest === 'function' &&
+        target.closest(
+          'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"]',
+        )
+      ) {
+        return
+      }
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"]')) return
+      event.preventDefault()
+      toggleSidebar(event.key === '[' ? 'left' : 'right')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [toggleSidebar])
+  // #223: 保存値が無いときの初期比率はウィンドウ幅で決める（狭ければ左右を詰める）。
+  const [paneDefaults] = useState(() =>
+    defaultLabPaneRatios(typeof window === 'undefined' ? 1440 : window.innerWidth),
+  )
   // #199 / #204: プロンプトタブの 2 カラム（左: 採用 / 右: 候補）の比率。
   // 旧形式（`{ adopt }`）の保存値を引き継ぐ。
   const [adoptRatio, setAdoptRatio] = useSplitRatio({
@@ -303,11 +352,11 @@ export function PromptLabView({
   // #204: 左クリップ / 中央 / 右の 2 境界と、右ペイン内の上下比率。
   const [leftPaneRatio, setLeftPaneRatio] = useSplitRatio({
     storageKey: splitStorageKey('lab-left'),
-    defaultRatio: LEFT_PANE_DEFAULT_RATIO,
+    defaultRatio: paneDefaults.left,
   })
   const [rightPaneRatio, setRightPaneRatio] = useSplitRatio({
     storageKey: splitStorageKey('lab-right'),
-    defaultRatio: RIGHT_PANE_DEFAULT_RATIO,
+    defaultRatio: paneDefaults.right,
   })
   const [previewResultsRatio, setPreviewResultsRatio] = useSplitRatio({
     storageKey: splitStorageKey('preview-results'),
@@ -1140,19 +1189,21 @@ export function PromptLabView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex h-11 flex-none items-center gap-3 border-b border-[var(--line)] px-4">
-        <FlaskConical className="size-4 text-[var(--text-tertiary)]" aria-hidden="true" />
-        <h1 className="m-0 text-sm font-semibold text-[var(--text-primary)]">プロンプト工房</h1>
-        <p className="m-0 truncate text-xs text-[var(--text-secondary)]">
+      <div className="@container flex h-11 flex-none items-center gap-3 overflow-hidden border-b border-[var(--line)] px-4">
+        <FlaskConical className="size-4 flex-none text-[var(--text-tertiary)]" aria-hidden="true" />
+        <h1 className="m-0 hidden shrink-0 text-sm font-semibold whitespace-nowrap text-[var(--text-primary)] @[24rem]:inline">
+          プロンプト工房
+        </h1>
+        <p className="m-0 hidden min-w-0 truncate text-xs text-[var(--text-secondary)] @[40rem]:inline">
           生成済みクリップのプロンプトを分解して組み替える
         </p>
 
-        <div className="ml-auto flex flex-none items-center gap-1">
+        <div className="ml-auto flex min-w-0 flex-none items-center gap-1">
           <span
             role="status"
             aria-live="polite"
             data-prompt-status
-            className="max-w-[28ch] truncate text-[11px] text-[var(--text-tertiary)]"
+            className="hidden max-w-[28ch] min-w-0 truncate text-[11px] text-[var(--text-tertiary)] @[48rem]:inline"
           >
             {status}
           </span>
@@ -1172,7 +1223,7 @@ export function PromptLabView({
             onClick={handleSave}
           >
             <BookmarkPlus className="size-3.5" aria-hidden="true" />
-            構成を保存
+            <span className="hidden @[40rem]:inline">構成を保存</span>
           </Button>
 
           <Button
@@ -1184,7 +1235,7 @@ export function PromptLabView({
             onClick={() => setBookmarksOpen((open) => !open)}
           >
             <Bookmark className="size-3.5" aria-hidden="true" />
-            ブクマ
+            <span className="hidden @[40rem]:inline">ブクマ</span>
             <span className="tabular-nums">{bookmarks.length}</span>
           </Button>
         </div>
@@ -1200,19 +1251,27 @@ export function PromptLabView({
         onDelete={handleDelete}
       />
 
-      <div className="flex min-h-0 flex-1 flex-col" data-promptlab-workspace>
+      <div className="flex min-h-0 flex-1" data-promptlab-workspace>
+        {/* #223: 左を閉じている間は細い縦バーだけ残し、クリックで開き直す。 */}
+        {sidebars.left && (
+          <CollapsedSidebarBar
+            side="left"
+            onOpen={() => toggleSidebar('left')}
+          />
+        )}
         {/* #204: 左クリップ / 中央 / 右の境界をドラッグで調整する。 */}
         <SplitPane
           orientation="vertical"
           ratio={leftPaneRatio}
           onRatioChange={setLeftPaneRatio}
-          defaultRatio={LEFT_PANE_DEFAULT_RATIO}
+          defaultRatio={paneDefaults.left}
           minRatio={MIN_SPLIT_RATIO}
           maxRatio={MAX_SPLIT_RATIO}
           minPrimaryPx={LEFT_PANE_MIN_PX}
           minSecondaryPx={
             CENTER_PANE_MIN_PX + RIGHT_PANE_MIN_PX + SPLIT_HANDLE_SIZE
           }
+          collapsedPrimary={sidebars.left}
           label="クリップと中央・右ペインの幅を調整"
           valueText={(value) => `クリップ ${value}% / 中央と右 ${100 - value}%`}
           className="min-h-0 flex-1"
@@ -1225,6 +1284,16 @@ export function PromptLabView({
             total={clipFiltersActive ? clips.length : undefined}
             action={
               <div className="flex items-center gap-0.5">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label="クリップペインを折りたたむ（[）"
+                  title="クリップペインを折りたたむ（[）"
+                  data-promptlab-sidebar-toggle="left"
+                  onClick={() => toggleSidebar('left')}
+                >
+                  <PanelLeftClose aria-hidden="true" />
+                </Button>
                 {lastRetreat && (
                   <Button
                     size="xs"
@@ -1234,7 +1303,7 @@ export function PromptLabView({
                     onClick={() => void handleUndoRetreat()}
                   >
                     <Undo2 aria-hidden="true" />
-                    取り消す
+                    <span className="hidden @[14rem]:inline">取り消す</span>
                   </Button>
                 )}
                 <Button
@@ -1272,7 +1341,7 @@ export function PromptLabView({
                       className={scanStatus === 'loading' ? 'animate-spin' : undefined}
                       aria-hidden="true"
                     />
-                    再走査
+                    <span className="hidden @[14rem]:inline">再走査</span>
                   </Button>
                 )}
               </div>
@@ -1362,11 +1431,12 @@ export function PromptLabView({
           orientation="vertical"
           ratio={rightPaneRatio}
           onRatioChange={setRightPaneRatio}
-          defaultRatio={RIGHT_PANE_DEFAULT_RATIO}
+          defaultRatio={paneDefaults.right}
           minRatio={MIN_SPLIT_RATIO}
           maxRatio={MAX_SPLIT_RATIO}
           minPrimaryPx={CENTER_PANE_MIN_PX}
           minSecondaryPx={RIGHT_PANE_MIN_PX}
+          collapsedSecondary={sidebars.right}
           label="中央と右ペインの幅を調整"
           valueText={(value) => `中央 ${value}% / 右 ${100 - value}%`}
           className="min-h-0 flex-1"
@@ -1379,8 +1449,13 @@ export function PromptLabView({
             active={centerTab}
             onChange={(id) => setCenterTab(id as CenterTab)}
             tabs={[
-              { id: 'prompt', label: 'プロンプト', count: blocks.length },
-              { id: 'gen', label: '生成' },
+              {
+                id: 'prompt',
+                label: 'プロンプト',
+                icon: <MessageSquareText />,
+                count: blocks.length,
+              },
+              { id: 'gen', label: '生成', icon: <LayoutTemplate /> },
             ]}
           />
           <div
@@ -1498,29 +1573,52 @@ export function PromptLabView({
                     : id === 'both'
                       ? '同時表示'
                       : '履歴',
+              icon:
+                id === 'preview' ? (
+                  <Image />
+                ) : id === 'results' ? (
+                  <ListChecks />
+                ) : id === 'both' ? (
+                  <Columns2 />
+                ) : (
+                  <Clock />
+                ),
               count: id === 'results' ? resultCount : undefined,
             }))}
             trailing={
-              /* #187: プレビュー（ClipPreview / 生成結果）の表示切替。 */
-              <button
-                type="button"
-                data-preview-toggle
-                aria-pressed={thumbnails.allVisible}
-                aria-label={
-                  thumbnails.allVisible
-                    ? 'プレビューを非表示にする'
-                    : 'プレビューを表示する'
-                }
-                title={`プレビューの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
-                onClick={thumbnails.toggleAll}
-                className="ml-auto flex size-7 flex-none items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
-              >
-                {thumbnails.allVisible ? (
-                  <Eye className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <EyeOff className="size-3.5" aria-hidden="true" />
-                )}
-              </button>
+              <>
+                {/* #187: プレビュー（ClipPreview / 生成結果）の表示切替。 */}
+                <button
+                  type="button"
+                  data-preview-toggle
+                  aria-pressed={thumbnails.allVisible}
+                  aria-label={
+                    thumbnails.allVisible
+                      ? 'プレビューを非表示にする'
+                      : 'プレビューを表示する'
+                  }
+                  title={`プレビューの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
+                  onClick={thumbnails.toggleAll}
+                  className="ml-auto flex size-7 flex-none items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+                >
+                  {thumbnails.allVisible ? (
+                    <Eye className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <EyeOff className="size-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                {/* #223: 右ペインを閉じて中央を広く使う。 */}
+                <button
+                  type="button"
+                  data-promptlab-sidebar-toggle="right"
+                  aria-label="右ペインを折りたたむ（]）"
+                  title="右ペインを折りたたむ（]）"
+                  onClick={() => toggleSidebar('right')}
+                  className="flex size-7 flex-none items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+                >
+                  <PanelRightClose className="size-3.5" aria-hidden="true" />
+                </button>
+              </>
             }
           />
           {rightTab === 'results' && (
@@ -1618,6 +1716,12 @@ export function PromptLabView({
         </div>
         </div>
         </SplitPane>
+        {sidebars.right && (
+          <CollapsedSidebarBar
+            side="right"
+            onOpen={() => toggleSidebar('right')}
+          />
+        )}
       </div>
 
       {compareOpen && selectedCompareTakes.length >= MIN_COMPARE_TAKES && (
@@ -1639,6 +1743,36 @@ export function PromptLabView({
   )
 }
 
+/** #223: 折りたたみ中に残す細い縦バー（アイコンだけ）。クリックで開く。 */
+function CollapsedSidebarBar({
+  side,
+  onOpen,
+}: {
+  side: 'left' | 'right'
+  onOpen: () => void
+}) {
+  const left = side === 'left'
+  const Icon = left ? PanelLeftOpen : PanelRightOpen
+  const label = left ? 'クリップペインを開く（[）' : '右ペインを開く（]）'
+  return (
+    <button
+      type="button"
+      data-promptlab-sidebar-bar={side}
+      aria-label={label}
+      title={label}
+      onClick={onOpen}
+      style={{ width: SIDEBAR_BAR_WIDTH }}
+      className={cn(
+        'flex flex-none flex-col items-center bg-background pt-2 text-[var(--text-tertiary)] transition-colors outline-none hover:bg-[var(--surface)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-inset',
+        left ? 'border-r' : 'border-l',
+        'border-[var(--line)]',
+      )}
+    >
+      <Icon className="size-4" aria-hidden="true" />
+    </button>
+  )
+}
+
 /** #189: ペイン上部のタブ（中央 / 右で同じ見た目を使う）。 */
 function PaneTabs({
   label,
@@ -1648,7 +1782,7 @@ function PaneTabs({
   trailing,
 }: {
   label: string
-  tabs: readonly { id: string; label: string; count?: number }[]
+  tabs: readonly { id: string; label: string; count?: number; icon?: ReactNode }[]
   active: string
   onChange: (id: string) => void
   /** 右端に置く操作（プレビューの目など）。 */
@@ -1658,7 +1792,7 @@ function PaneTabs({
     <div
       role="tablist"
       aria-label={label}
-      className="flex h-9 flex-none items-center gap-1 overflow-x-auto border-b border-[var(--line)] px-2"
+      className="@container flex h-9 flex-none items-center gap-1 overflow-x-auto border-b border-[var(--line)] px-2"
     >
       {tabs.map((tab) => (
         <button
@@ -1668,17 +1802,25 @@ function PaneTabs({
           id={`promptlab-tab-${tab.id}`}
           aria-selected={active === tab.id}
           aria-controls={`promptlab-panel-${tab.id}`}
+          aria-label={tab.label}
+          title={tab.label}
           onClick={() => onChange(tab.id)}
           className={cn(
-            'flex flex-none items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
+            'flex flex-none items-center gap-1 rounded-md px-1 py-1 text-xs font-semibold @[18rem]:px-2',
             active === tab.id
               ? 'bg-[var(--surface)] text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
           )}
         >
-          {tab.label}
+          {tab.icon ? (
+            <span className="flex flex-none" aria-hidden="true">
+              {tab.icon}
+            </span>
+          ) : null}
+          {/* #223: 狭いペインではラベルを畳み、アイコンだけにする。 */}
+          <span className="hidden whitespace-nowrap @[18rem]:inline">{tab.label}</span>
           {tab.count !== undefined && (
-            <span className="text-[11px] font-normal tabular-nums text-[var(--text-tertiary)]">
+            <span className="hidden text-[11px] font-normal tabular-nums text-[var(--text-tertiary)] @[22rem]:inline">
               {tab.count}
             </span>
           )}
@@ -1703,12 +1845,17 @@ function PaneHeader({
   action?: ReactNode
 }) {
   return (
-    <div className="flex h-9 flex-none items-center gap-2 border-b border-[var(--line)] px-3">
-      <h2 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">{title}</h2>
-      <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
+    <div className="@container flex h-9 flex-none items-center gap-2 overflow-hidden border-b border-[var(--line)] px-2">
+      {/* #223: 狭いペインでは見出しと件数を畳み、操作（開閉）を優先する。 */}
+      <h2 className="m-0 hidden shrink-0 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] @[9rem]:inline">
+        {title}
+      </h2>
+      <span className="hidden shrink-0 text-[11px] whitespace-nowrap tabular-nums text-[var(--text-tertiary)] @[11rem]:inline">
         {total === undefined ? count : `${count} / ${total}`}
       </span>
-      {action && <div className="ml-auto flex flex-none items-center">{action}</div>}
+      {action && (
+        <div className="ml-auto flex flex-none items-center overflow-hidden">{action}</div>
+      )}
     </div>
   )
 }
