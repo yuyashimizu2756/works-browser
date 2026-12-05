@@ -43,25 +43,31 @@ beforeEach(() => {
   window.localStorage.clear()
 })
 
-describe('#164 警告バーとチップのハイライト', () => {
-  it('矛盾があれば赤いバーを出し、該当チップを error で縁取る', () => {
+describe('#164 lint のバッジとチップのハイライト', () => {
+  it('矛盾があれば赤いバッジを出し、該当チップを error で縁取る', () => {
     render(<Harness initialComposition={composition(['nude figure', 'wearing a long coat'])} />)
 
     const bar = document.querySelector('[data-promptlab-lint]')
     expect(bar).toHaveAttribute('data-promptlab-lint', 'error')
-    expect(bar).toHaveTextContent('生成前に直したい矛盾が 1 件あります')
+    expect(bar).toHaveTextContent('ERR 1')
+    // #219: 一覧は閉じている（バッジをクリックすると開く）。
+    expect(document.querySelector('[data-promptlab-lint-panel]')).toBeNull()
+    fireEvent.click(within(bar as HTMLElement).getByRole('button'))
+    expect(document.querySelector('[data-promptlab-lint-panel]')).toHaveTextContent('裸')
 
     const highlighted = document.querySelectorAll('[data-promptlab-chip][data-lint-level="error"]')
     expect(highlighted).toHaveLength(1)
     expect(highlighted[0]).toHaveTextContent('nude figure')
   })
 
-  it('warn だけなら黄色のバーにし、生成は止めない', () => {
+  it('warn だけなら黄色のバッジにし、生成は止めない', () => {
     render(<Harness initialComposition={composition(['red bikini on the beach'])} />)
 
     const bar = document.querySelector('[data-promptlab-lint]')
     expect(bar).toHaveAttribute('data-promptlab-lint', 'warn')
-    expect(bar).toHaveTextContent('確認したい点が 1 件あります')
+    expect(bar).toHaveTextContent('⚠ 1')
+    fireEvent.click(within(bar as HTMLElement).getByRole('button'))
+    expect(document.querySelector('[data-promptlab-lint-panel]')).toHaveTextContent('bikini')
 
     const highlighted = document.querySelectorAll('[data-promptlab-chip][data-lint-level="warn"]')
     expect(highlighted).toHaveLength(1)
@@ -100,7 +106,10 @@ describe('#164 警告バーとチップのハイライト', () => {
         'warn',
       ),
     )
-    expect(document.querySelector('[data-promptlab-lint]')).toHaveTextContent('bob-ref.png')
+    fireEvent.click(
+      within(document.querySelector<HTMLElement>('[data-promptlab-lint]')!).getByRole('button'),
+    )
+    expect(document.querySelector('[data-promptlab-lint-panel]')).toHaveTextContent('bob-ref.png')
   })
 })
 
