@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::index::db::{self, ImportedPromptUnit};
+use crate::promptlab::category::{classify, Category};
 
 /// 対応している JSON の `version`。
 pub const IMPORT_VERSION: u32 = 1;
@@ -167,11 +168,19 @@ fn import_units(conn: &Connection, units: &[ImportUnit]) -> Result<ImportOutcome
             continue;
         }
 
+        // #205: `role` が既知のカテゴリなら尊重し、無い / 未知なら本文を分類する。
+        // 旧 `light` / `audio` も `Category::parse` が新しい名前に寄せる。
+        let role = unit
+            .role
+            .as_deref()
+            .and_then(Category::parse)
+            .unwrap_or_else(|| classify(&text));
+
         rows.push(ImportedPromptUnit {
             kind,
             text,
             lang: unit.lang.as_deref().unwrap_or_default().trim().to_string(),
-            role: unit.role.as_deref().unwrap_or_default().trim().to_string(),
+            role: role.as_str().to_string(),
             tags,
             favorite: unit.favorite,
             usage_count: unit.usage_count.max(0),
@@ -251,6 +260,45 @@ mod tests {
         let versions = db::list_prompt_unit_versions(&conn, first.id).unwrap();
         assert_eq!(versions.len(), 1);
         assert_eq!(versions[0].text, "soft rim light");
+    }
+
+    #[test]
+    fn import_uses_the_shared_classifier_for_missing_roles() {
+        let conn = db::open_in_memory().unwrap();
+        let units = [
+            serde_json::json!({
+                "kind": "phrase",
+                "text": "wearing a black coat",
+                "role": null
+            }),
+            serde_json::json!({
+                "kind": "phrase",
+                "text": "soft rim light",
+                "role": "light"
+            }),
+            serde_json::json!({
+                "kind": "phrase",
+                "text": "unknown role text",
+                "role": "のど"
+            }),
+        ];
+        let outcome = import(&conn, &units);
+        assert_eq!(outcome.summary.added, 3);
+
+        let page = db::list_prompt_units(&conn, &PromptUnitFilter::default()).unwrap();
+        let role = |text: &str| {
+            page.units
+                .iter()
+                .find(|unit| unit.text == text)
+                .unwrap()
+                .role
+                .clone()
+        };
+        assert_eq!(role("wearing a black coat"), "outfit");
+        // 旧 `light` は新しい `lighting` へ寄せる。
+        assert_eq!(role("soft rim light"), "lighting");
+        // 未知の値は本文を分類する（この文はどの規則にも当たらず style）。
+        assert_eq!(role("unknown role text"), "style");
     }
 
     #[test]

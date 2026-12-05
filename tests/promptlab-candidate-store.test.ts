@@ -43,11 +43,11 @@ function row(overrides: Partial<PromptUnitRow> = {}): PromptUnitRow {
 describe('#195 DB 行のマッピング', () => {
   it('block は文として見せ、未知のロールは本文から推定する', () => {
     expect(candidateFromUnit(row({ kind: 'block' })).kind).toBe('sentence')
-    expect(candidateFromUnit(row({ role: 'hair', text: '1girl, silver hair' })).role).toBe(
-      'identity',
+    expect(candidateFromUnit(row({ role: '未分類', text: '1girl, silver hair' })).role).toBe(
+      'hair',
     )
     expect(candidateFromUnit(row({ role: 'light' })).role).toBe('light')
-    expect(candidateRoleFromUnit('のど', '柔らかな光')).toBe('light')
+    expect(candidateRoleFromUnit('のど', '柔らかな光')).toBe('lighting')
     expect(candidateLanguageFromUnit('')).toBe('other')
     expect(candidateLanguageFromUnit('ja')).toBe('ja')
   })

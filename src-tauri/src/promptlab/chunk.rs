@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::category::{classify, Category};
+
 /// 文の役割。JSON へは小文字の文字列（`"identity"` など）で出す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,7 +29,10 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chunk {
     pub text: String,
+    /// #117 の文の役割（従来どおり）。
     pub role: Role,
+    /// #205 の候補カテゴリ。バッチ候補の追加はこちらを使う。
+    pub category: Category,
 }
 
 /// 結合するかどうかの境目（これ未満の断片は前の文にくっつける）。
@@ -50,6 +55,7 @@ pub fn chunk_prompt(raw: &str) -> Vec<Chunk> {
         .into_iter()
         .map(|text| Chunk {
             role: role_of(&text),
+            category: classify(&text),
             text,
         })
         .collect()
@@ -340,26 +346,32 @@ mod tests {
                     text: "Medium shot of a quiet workshop, camera slowly pans across the bench."
                         .to_string(),
                     role: Role::Camera,
+                    category: Category::Camera,
                 },
                 Chunk {
                     text: "The room tone is soft and steady.".to_string(),
                     role: Role::Audio,
+                    category: Category::Style,
                 },
                 Chunk {
                     text: "An adult woman with short hair stands by the window.".to_string(),
                     role: Role::Identity,
+                    category: Category::Hair,
                 },
                 Chunk {
                     text: "A lamp casts a warm light over the desk.".to_string(),
                     role: Role::Light,
+                    category: Category::Lighting,
                 },
                 Chunk {
                     text: "\"Ready,\" she says in a low voice.".to_string(),
                     role: Role::Dialogue,
+                    category: Category::Dialogue,
                 },
                 Chunk {
                     text: "She turns the page with one hand.".to_string(),
                     role: Role::Action,
+                    category: Category::Action,
                 },
             ]
         );
@@ -419,10 +431,12 @@ mod tests {
                 Chunk {
                     text: "The camera rests on a tripod by the door.".to_string(),
                     role: Role::Camera,
+                    category: Category::Camera,
                 },
                 Chunk {
                     text: "The room tone is low and steady.".to_string(),
                     role: Role::Audio,
+                    category: Category::Style,
                 },
             ]
         );
@@ -509,14 +523,15 @@ mod tests {
     }
 
     #[test]
-    fn chunk_serializes_text_then_role() {
+    fn chunk_serializes_text_then_role_and_category() {
         let chunk = Chunk {
             text: "A lamp glows.".to_string(),
             role: Role::Light,
+            category: Category::Lighting,
         };
         assert_eq!(
             serde_json::to_string(&chunk).unwrap(),
-            r#"{"text":"A lamp glows.","role":"light"}"#
+            r#"{"text":"A lamp glows.","role":"light","category":"lighting"}"#
         );
     }
 }

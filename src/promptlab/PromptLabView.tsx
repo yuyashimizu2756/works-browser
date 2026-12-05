@@ -28,7 +28,12 @@ import {
   collectUnusedChunks,
   type ChunkedClip,
 } from './batchCandidates'
-import { normalizeForSearch, type CandidateBoard, type PromptCandidate } from './candidateModel'
+import {
+  candidateChipRole,
+  normalizeForSearch,
+  type CandidateBoard,
+  type PromptCandidate,
+} from './candidateModel'
 import {
   EMPTY_PROMPT_COMPOSITION,
   clonePromptComposition,
@@ -760,7 +765,7 @@ export function PromptLabView({
       ...current,
       adopted: [
         ...current.adopted,
-        { text: candidate.text, role: candidate.role, weight: 1 },
+        { text: candidate.text, role: candidateChipRole(candidate.role), weight: 1 },
       ],
     }))
     setStatus(`「${candidate.text}」を採用しました`)
@@ -829,6 +834,15 @@ export function PromptLabView({
       setExtracting(false)
     }
   }, [adoptedTexts, batchSiblings, candidates, existingCandidateTexts, selectedClip])
+
+  /** #205: 既存の候補を分類し直し、一覧を読み直す（role のみ更新）。 */
+  const handleReclassify = useCallback(async () => {
+    const summary = await api.reclassifyUnits()
+    candidates.reload()
+    setStatus(
+      `カテゴリを再分類しました（対象 ${summary.total} 件 / 更新 ${summary.updated} 件）`,
+    )
+  }, [candidates.reload])
 
   const handleAdoptDragOver = (event: DragEvent<HTMLElement>) => {
     if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
@@ -1009,6 +1023,7 @@ export function PromptLabView({
       canExtractBatch={Boolean(selectedClip) && batchSiblings.length > 0}
       batchSiblingCount={batchSiblings.length}
       onSearchQueryChange={candidates.setSearchQuery}
+      onReclassify={handleReclassify}
     />
   )
 

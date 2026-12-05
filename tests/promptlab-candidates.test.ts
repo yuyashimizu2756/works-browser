@@ -96,9 +96,9 @@ describe('#133 候補の分類・フィルタ', () => {
     expect(inferLanguage('neon light')).toBe('en')
     expect(inferLanguage('★☆')).toBe('other')
 
-    expect(inferRole('soft rim light from the left')).toBe('light')
+    expect(inferRole('soft rim light from the left')).toBe('lighting')
     expect(inferRole('35mm close-up shot')).toBe('camera')
-    expect(inferRole('1girl, silver hair')).toBe('identity')
+    expect(inferRole('1girl, silver hair')).toBe('hair')
     expect(inferRole('水彩のようなタッチ')).toBe('style')
   })
 
@@ -228,7 +228,7 @@ describe('#133 入力の掃除', () => {
     const row = createCandidate({ text: '柔らかな朝の光', now: 1 })
     expect(row.kind).toBe('word')
     expect(row.language).toBe('ja')
-    expect(row.role).toBe('light')
+    expect(row.role).toBe('lighting')
     expect(row.deletedAt).toBeNull()
   })
 })

@@ -195,6 +195,8 @@ pub fn run() {
             commands::prompt::reorder_collection_items,
             // #121: 同一バッチの候補抽出（#117 のチャンク分割）
             commands::prompt::chunk_prompt,
+            // #205: 候補カテゴリの再分類（role のみ更新・冪等）
+            commands::prompt::reclassify_units,
             // #166: テイクの採用 / 却下と、却下クリップの一括退避・取り消し
             commands::prompt::set_take_status,
             commands::prompt::retreat_rejected_takes,
