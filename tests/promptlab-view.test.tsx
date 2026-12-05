@@ -9,13 +9,15 @@
  */
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThumbnailVisibilityContext } from '../src/library/thumbnailVisibility'
 import type { ThumbnailVisibilityValue } from '../src/library/thumbnailVisibility'
 import { useThumbnailVisible } from '../src/library/useThumbnailVisible'
 import { PromptLabView, type PromptLabViewProps } from '../src/promptlab/PromptLabView'
+import { createCandidate } from '../src/promptlab/candidateModel'
 import {
   PROMPT_BOOKMARKS_STORAGE_KEY,
+  createPromptBookmark,
   readPromptBookmarks,
 } from '../src/promptlab/bookmarks'
 import type { PromptComposition } from '../src/promptlab/composition'
@@ -155,7 +157,13 @@ describe('#122 工房のブクマ', () => {
     expect(screen.getByText('an adult woman with a bob')).toBeInTheDocument()
     expect(screen.getByText('camera slowly pans left')).toBeInTheDocument()
     expect(screen.getByText('blurry')).toBeInTheDocument()
-    expect(readPromptBookmarks()[0].composition).toEqual(COMPOSITION)
+    const saved = readPromptBookmarks()[0].composition
+    expect(saved.adopted).toEqual(COMPOSITION.adopted)
+    expect(saved.negative).toEqual(COMPOSITION.negative)
+    expect(saved.blocks?.map((block) => block.text)).toEqual([
+      'an adult woman with a bob',
+      'camera slowly pans left',
+    ])
   })
 
   it('改名・削除ができ、画面の構成は削除しても消えない', () => {
@@ -188,8 +196,105 @@ describe('#122 工房のブクマ', () => {
     const saved = readPromptBookmarks()
     expect(saved).toHaveLength(2)
     expect(saved.map((bookmark) => bookmark.name)).toEqual(['ブクマ 2', 'ブクマ 1'])
-    expect(saved[1].composition).toEqual(COMPOSITION)
+    expect(saved[1].composition.adopted).toEqual(COMPOSITION.adopted)
+    expect(saved[1].composition.negative).toEqual(COMPOSITION.negative)
     expect(window.localStorage.getItem(PROMPT_BOOKMARKS_STORAGE_KEY)).not.toBeNull()
+  })
+})
+
+describe('#208 ブロック文書の保存と挿入', () => {
+  it('無効化したブロックもブクマに保存し、生成対象から外す', () => {
+    render(<Harness initialComposition={COMPOSITION} />)
+
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: '「an adult woman with a bob」を有効にする',
+      }),
+    )
+
+    expect(screen.getByTestId('positive-preview').textContent).toBe(
+      'camera slowly pans left\nAvoid: blurry',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '現在の構成をブクマに保存' }))
+
+    const saved = readPromptBookmarks()[0].composition
+    expect(saved.blocks?.map((block) => block.enabled)).toEqual([false, true])
+    expect(saved.adopted).toEqual([
+      { text: 'camera slowly pans left', role: 'camera', weight: 1 },
+    ])
+  })
+
+  it('候補をブロック行の位置へドラッグ挿入する', () => {
+    const { container } = render(
+      <Harness
+        initialComposition={COMPOSITION}
+        initialCandidates={{
+          candidates: [
+            createCandidate({ id: 'c1', text: 'cinematic lighting', role: 'light', now: 1 }),
+          ],
+        }}
+      />,
+    )
+
+    const rows = container.querySelectorAll<HTMLElement>('[data-promptlab-block]')
+    const second = rows[1]
+    vi.spyOn(second, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 100,
+      height: 100,
+      left: 0,
+      right: 200,
+      width: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect)
+
+    const dataTransfer = {
+      types: ['application/x-promptlab-candidate'],
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      getData: (type: string) =>
+        type === 'application/x-promptlab-candidate' ? 'c1' : '',
+    }
+    fireEvent.dragOver(second, { dataTransfer, clientY: 10 })
+    fireEvent.drop(second, { dataTransfer, clientY: 10 })
+
+    const boxes = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-promptlab-block-text]'),
+    )
+    expect(boxes.map((element) => element.textContent)).toEqual([
+      'an adult woman with a bob',
+      'cinematic lighting',
+      'camera slowly pans left',
+    ])
+  })
+  it('旧ブクマ（blocks 無し）を 1 チップ = 1 ブロックで開ける', () => {
+    const { bookmark } = createPromptBookmark([], {
+      name: '旧ブクマ',
+      composition: COMPOSITION,
+    })
+    expect(bookmark.composition.blocks).toBeUndefined()
+    window.localStorage.setItem(PROMPT_BOOKMARKS_STORAGE_KEY, JSON.stringify([bookmark]))
+
+    const { container } = render(
+      <Harness initialComposition={{ adopted: [], negative: [] }} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'ブクマ一覧を表示' }))
+    fireEvent.click(screen.getByRole('button', { name: '「旧ブクマ」を復元' }))
+
+    const boxes = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-promptlab-block-text]'),
+    )
+    expect(boxes.map((element) => element.textContent)).toEqual([
+      'an adult woman with a bob',
+      'camera slowly pans left',
+    ])
+    expect(screen.getByTestId('positive-preview').textContent).toBe(
+      '(an adult woman with a bob:1.25) camera slowly pans left\nAvoid: blurry',
+    )
   })
 })
 

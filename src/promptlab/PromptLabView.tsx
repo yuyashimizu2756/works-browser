@@ -36,13 +36,14 @@ import {
 } from './candidateModel'
 import {
   EMPTY_PROMPT_COMPOSITION,
-  clonePromptComposition,
   isEmptyPromptComposition,
-  normalizePromptComposition,
+  materializePromptComposition,
   promptCompositionFromText,
-  type PromptChip,
+  withPromptBlocks,
+  type PromptBlock,
   type PromptComposition,
 } from './composition'
+import { insertBlockAt, removeBlock } from './blocks'
 import { ClipPreview } from './ClipPreview'
 import { ClipFilterBar } from './ClipFilterBar'
 import {
@@ -213,11 +214,9 @@ export function PromptLabView({
   const thumbnails = usePromptLabThumbnails()
   const candidates = useCandidateBoard({ initialBoard: initialCandidates })
   // 元に戻す先は最初に渡された構成。ブクマ復元で composition が変わっても残す。
-  const [initial] = useState(() =>
-    clonePromptComposition(normalizePromptComposition(initialComposition)),
-  )
+  const [initial] = useState(() => materializePromptComposition(initialComposition))
   const [composition, setComposition] = useState<PromptComposition>(() =>
-    clonePromptComposition(initial),
+    materializePromptComposition(initial),
   )
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
@@ -314,7 +313,7 @@ export function PromptLabView({
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
   // #154: 選んだクリップの元プロンプト（「元に戻す」の戻り先）。
-  const [clipOrigin, setClipOrigin] = useState<PromptChip[] | null>(null)
+  const [clipOrigin, setClipOrigin] = useState<PromptBlock[] | null>(null)
   // #121: 同じバッチの他クリップからの候補抽出中。
   const [extracting, setExtracting] = useState(false)
   // #166: 直前の退避（1 段階だけ取り消せる）。再走査で行が消えても
@@ -343,6 +342,7 @@ export function PromptLabView({
   const batchGroups = useMemo(() => groupClipsByBatch(visibleClips), [visibleClips])
 
   const emptyComposition = isEmptyPromptComposition(composition)
+  const blocks = composition.blocks ?? []
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
   // #164: 選んだクリップの参照画像（`index.json` の `ref` / `refs`）を lint に渡す。
   const lintRefs = useMemo(
@@ -381,12 +381,17 @@ export function PromptLabView({
   // 下書きだけが残っている場合も編集画面を出す（再起動後の並び・weight の復元）。
   const showEditor =
     !emptyComposition ||
-    initial.adopted.length > 0 ||
+    (initial.blocks?.length ?? 0) > 0 ||
     initial.negative.length > 0 ||
     hasPromptDraft(draftId)
   const adoptedTexts = useMemo(
-    () => new Set(composition.adopted.map((chip) => normalizeForSearch(chip.text))),
-    [composition.adopted],
+    () =>
+      new Set(
+        blocks
+          .filter((block) => block.text.trim().length > 0)
+          .map((block) => normalizeForSearch(block.text)),
+      ),
+    [blocks],
   )
   // #121: 選んだクリップと同じバッチの他クリップ（抽出対象）。
   const batchSiblings = useMemo(
@@ -515,7 +520,7 @@ export function PromptLabView({
 
   /** 履歴の行を押したとき、当時のプロンプト（採用・ネガティブ）を構成へ戻す。 */
   const handleOpenHistoryPrompt = useCallback((entry: H3HistoryEntry) => {
-    setComposition(promptCompositionFromText(entry.prompt, entry.negative))
+    setComposition(materializePromptComposition(promptCompositionFromText(entry.prompt, entry.negative)))
     setStatus('履歴のプロンプトを開きました')
   }, [])
 
@@ -549,11 +554,11 @@ export function PromptLabView({
     setRightTab('preview')
     if (!clip) return
     const loaded = promptCompositionFromText(clip.prompt ?? '')
-    if (loaded.adopted.length === 0) {
+    if ((loaded.blocks?.length ?? 0) === 0) {
       setStatus(`「${clip.name}」にはプロンプトがありません`)
       return
     }
-    setClipOrigin(loaded.adopted)
+    setClipOrigin(loaded.blocks ?? [])
     setComposition(loaded)
     setStatus(`「${clip.name}」のプロンプトを読み込みました`)
   }
@@ -700,7 +705,7 @@ export function PromptLabView({
     // テイクに一致した場合はクリップ選択を動かさない。
     const targetClip = target ? clips.find((clip) => clip === target) ?? null : null
     if (targetClip) setSelectedClipId(String(targetClip.id))
-    setComposition(restored)
+    setComposition(materializePromptComposition(restored))
     const missing =
       Boolean(bookmark.sourcePath) &&
       bookmarkTargets.length > 0 &&
@@ -748,7 +753,7 @@ export function PromptLabView({
       }
       setSelectedClipId(String(clip.id))
       if (clip.prompt) {
-        setComposition(promptCompositionFromText(clip.prompt))
+        setComposition(materializePromptComposition(promptCompositionFromText(clip.prompt)))
         setStatus(`「${clip.title ?? clip.name}」のプロンプトを開きました`)
       } else {
         setStatus(`「${clip.title ?? clip.name}」を選びました（プロンプトが空です）`)
@@ -757,31 +762,57 @@ export function PromptLabView({
     [clips],
   )
 
-  /** 候補 → 採用。構成の末尾へ weight 1 で足す（#122 の形へ載せる）。 */
-  const handleAdoptCandidate = (candidate: PromptCandidate) => {
+  /** 候補 → 文書。末尾（位置指定があればその位置）へブロックとして挿入する。 */
+  const handleAdoptCandidate = (candidate: PromptCandidate, index?: number) => {
     if (adoptedTexts.has(normalizeForSearch(candidate.text))) return
     candidates.adopt(candidate.id)
-    setComposition((current) => ({
-      ...current,
-      adopted: [
-        ...current.adopted,
-        { text: candidate.text, role: candidateChipRole(candidate.role), weight: 1 },
-      ],
-    }))
+    setComposition((current) => {
+      const currentBlocks = current.blocks ?? []
+      const inserted = insertBlockAt(currentBlocks, index ?? currentBlocks.length, {
+        text: candidate.text,
+        role: candidateChipRole(candidate.role),
+      })
+      return withPromptBlocks(current, inserted.blocks)
+    })
     setStatus(`「${candidate.text}」を採用しました`)
   }
 
-  /** 採用 → 候補。構成から外し、同じ本文を候補一覧へ戻す（重複は復元）。 */
-  const handleDemoteChip = (index: number) => {
-    const chip = composition.adopted[index]
-    if (!chip) return
-    candidates.add({ text: chip.text, role: chip.role })
-    setComposition((current) => ({
-      ...current,
-      adopted: current.adopted.filter((_, chipIndex) => chipIndex !== index),
-    }))
-    setStatus(`「${chip.text}」を候補へ戻しました`)
+  /**
+   * ブロック → 候補。文書から外し、同じ本文を候補一覧へ戻す（重複は復元）。
+   * 引数はブロック ID（エディタ）または index（候補ボードからのドラッグ）。
+   */
+  const handleDemoteChip = (target: number | string) => {
+    const block =
+      typeof target === 'string'
+        ? blocks.find((entry) => entry.id === target)
+        : blocks[target]
+    if (!block) return
+    candidates.add({ text: block.text, role: block.role })
+    setComposition((current) =>
+      withPromptBlocks(current, removeBlock(current.blocks ?? [], block.id)),
+    )
+    setStatus(`「${block.text}」を候補へ戻しました`)
   }
+
+  /** 範囲選択 / 行メニューの「候補に保存」。文書は変えない。 */
+  const handleSaveCandidate = useCallback(
+    (text: string, role: PromptCandidate['role']) => {
+      candidates.add({ text, role })
+      setStatus(`「${text}」を候補に保存しました`)
+    },
+    [candidates],
+  )
+
+  /** 候補ペインからブロック行へドロップされた（その位置に挿入）。 */
+  const handleDropCandidate = useCallback(
+    (index: number, candidateId: string) => {
+      const candidate = candidates.board.candidates.find((row) => row.id === candidateId)
+      if (candidate) handleAdoptCandidate(candidate, index)
+    },
+    // `handleAdoptCandidate` は最新の adoptedTexts / candidates を閉じ込める。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [candidates.board.candidates, adoptedTexts],
+  )
 
   /**
    * #121: 同じバッチの他クリップのプロンプトを、#117 のチャンク分割で候補にする。
@@ -954,7 +985,7 @@ export function PromptLabView({
     >
       <Inbox className="size-3.5 flex-none" aria-hidden="true" />
       <span className="min-w-0 truncate">
-        エディタは折りたたみ中（採用 {composition.adopted.length} チップ）
+        エディタは折りたたみ中（採用 {blocks.length} ブロック）
       </span>
       <Button
         size="xs"
@@ -982,17 +1013,18 @@ export function PromptLabView({
     >
       <PromptEditor
         key={draftId}
-        adopted={composition.adopted}
+        blocks={blocks}
         negative={composition.negative}
-        original={clipOrigin ?? initial.adopted}
+        original={clipOrigin ?? initial.blocks ?? []}
         draftId={draftId}
-        chipLayout="wrap"
         onCollapse={() => setEditorCollapsed(true)}
-        onAdoptedChange={(adopted) =>
-          setComposition((current) => ({ ...current, adopted }))
+        onBlocksChange={(next) =>
+          setComposition((current) => withPromptBlocks(current, next))
         }
         onDemote={handleDemoteChip}
         onSaveBookmark={handleSave}
+        onSaveCandidate={handleSaveCandidate}
+        onDropCandidate={handleDropCandidate}
         onStatus={setStatus}
         lintChips={lintChips}
       />
@@ -1268,7 +1300,7 @@ export function PromptLabView({
             active={centerTab}
             onChange={(id) => setCenterTab(id as CenterTab)}
             tabs={[
-              { id: 'prompt', label: 'プロンプト', count: composition.adopted.length },
+              { id: 'prompt', label: 'プロンプト', count: blocks.length },
               { id: 'gen', label: '生成' },
             ]}
           />

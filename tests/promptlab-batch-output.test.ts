@@ -34,14 +34,21 @@ describe('#155 出力フォルダがプロンプトルート配下か', () => {
 })
 
 describe('#155 生成時のプロンプトを構成へ戻す', () => {
-  it('行ごとにチップにし、空行は落とす', () => {
-    expect(promptCompositionFromText('a woman walks\n\ncamera pans\n')).toEqual({
-      adopted: [
-        { text: 'a woman walks', role: 'action', weight: 1 },
-        { text: 'camera pans', role: 'action', weight: 1 },
-      ],
+  it('文ごとにブロックにし、改行・空行は落とす', () => {
+    const composition = promptCompositionFromText('a woman walks\n\ncamera pans\n')
+    expect(composition.adopted).toEqual([
+      { text: 'a woman walks', role: 'action', weight: 1 },
+      { text: 'camera pans', role: 'action', weight: 1 },
+    ])
+    expect(composition.blocks?.map((block) => block.text)).toEqual([
+      'a woman walks',
+      'camera pans',
+    ])
+    expect(composition.negative).toEqual([])
+    expect(promptCompositionFromText('   ')).toEqual({
+      adopted: [],
       negative: [],
+      blocks: [],
     })
-    expect(promptCompositionFromText('   ')).toEqual({ adopted: [], negative: [] })
   })
 })
