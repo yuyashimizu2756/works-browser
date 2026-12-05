@@ -181,7 +181,9 @@ ffmpeg が見つかりません: $Source
         Copy-Item -LiteralPath $Source -Destination $dest -Force
     }
     else {
-        $sources = @(New-Source 'primary' $Url $Sha256 $Size)
+        $primary = New-Source 'primary' $Url $Sha256 $Size
+        if (-not $primary) { throw 'プライマリの URL が空です（-Url を指定してください）' }
+        $sources = @($primary)
         $mirror = New-Source 'mirror' $MirrorUrl $MirrorSha256 $MirrorSize
         if ($mirror) { $sources += $mirror }
         Write-Log ("ffmpeg sources: {0}" -f (($sources | ForEach-Object { "{0}={1}" -f $_.Name, $_.Url }) -join ' '))
