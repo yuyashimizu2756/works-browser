@@ -420,3 +420,51 @@ describe('#133 候補ペイン', () => {
     expect(within(listbox()).queryAllByRole('option')).toHaveLength(0)
   })
 })
+
+describe('#206 セリフの採用', () => {
+  it('role=dialogue の候補は音声枠へ入り、本文ブロックは増えない', async () => {
+    const board: CandidateBoard = {
+      candidates: [
+        createCandidate({ id: 'say1', text: '……ん……', role: 'dialogue', now: 1 }),
+        createCandidate({ id: 'vis1', text: 'soft daylight', role: 'lighting', now: 2 }),
+      ],
+    }
+    render(
+      <PromptLabView
+        initialCandidates={board}
+        initialComposition={{
+          adopted: [{ text: 'a woman stands', role: 'identity', weight: 1 }],
+          negative: [],
+          blocks: [
+            {
+              id: 'a',
+              text: 'a woman stands',
+              role: 'identity',
+              enabled: true,
+              weight: 1,
+            },
+          ],
+        }}
+      />,
+    )
+
+    const blockList = screen.getByRole('list', { name: 'プロンプトブロック' })
+    expect(within(blockList).getAllByRole('textbox')).toHaveLength(1)
+
+    // #206: セリフは「セリフ」タブにだけ出る。
+    expect(within(listbox()).queryByText('……ん……')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /セリフ/ }))
+    fireEvent.click(within(listbox()).getByText('……ん……'))
+
+    const section = await screen.findByRole('region', { name: 'セリフ' })
+    expect(within(section).getByLabelText('セリフ 1 の本文')).toHaveValue('……ん……')
+    // 視覚チップ（本文ブロック）は増えない。
+    expect(within(blockList).getAllByRole('textbox')).toHaveLength(1)
+    expect(screen.getByTestId('positive-preview').textContent).toContain(
+      'At 00:03.0 she whispers or murmurs, lips barely moving: <d>[Japanese] ……ん……</d>',
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '「……ん……」をセリフに採用しました',
+    )
+  })
+})

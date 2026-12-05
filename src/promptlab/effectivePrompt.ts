@@ -14,6 +14,7 @@
  */
 import { formatPromptWeight, type PromptComposition } from './composition'
 import { effectivePromptText } from './blocks'
+import { dialoguePromptText } from './dialogue'
 
 /** チップ 1 列を 1 本の文字列にする（#120 の `composePromptText` と同じ規則）。 */
 export function composeChipsPrompt(
@@ -27,10 +28,16 @@ export function composeChipsPrompt(
     .join(separator)
 }
 
-/** 生成に渡すポジティブ本文（有効なブロック、無ければチップから組み立てる）。 */
+/**
+ * 生成に渡すポジティブ本文（有効なブロック、無ければチップから組み立てる）。
+ * #206: セリフは本文の末尾へ時刻順に付加する（視覚ブロックには混ぜない）。
+ */
 export function effectivePositivePrompt(composition: PromptComposition): string {
-  if (composition.blocks) return effectivePromptText(composition.blocks)
-  return composeChipsPrompt(composition.adopted, ' ')
+  const body = composition.blocks
+    ? effectivePromptText(composition.blocks)
+    : composeChipsPrompt(composition.adopted, ' ')
+  const dialogue = dialoguePromptText(composition.dialogue ?? [])
+  return [body, dialogue].filter((part) => part.trim().length > 0).join('\n')
 }
 
 /** 生成に渡すネガティブ本文（チップから組み立てる）。 */

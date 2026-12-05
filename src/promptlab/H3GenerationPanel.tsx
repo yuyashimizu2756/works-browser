@@ -821,7 +821,8 @@ export function H3GenerationPanel({
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">H3 生成</h3>
         <span className="text-[11px] text-[var(--text-tertiary)]">
-          採用 {composition.adopted.length} 文 / ネガ {composition.negative.length} 文
+          採用 {composition.adopted.length} 文 / セリフ{' '}
+          {composition.dialogue?.length ?? 0} 件 / ネガ {composition.negative.length} 文
         </span>
         {offline && <Badge variant="outline">デスクトップ版で生成できます</Badge>}
         {templateButton && <div className="ml-auto min-w-0">{templateButton}</div>}

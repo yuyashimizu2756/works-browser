@@ -1,11 +1,15 @@
 /**
  * #133: 候補ペイン。
  *
+ * - #206: 「見た目 / セリフ」の系列タブ。既定は見た目で、`role = dialogue`
+ *   はセリフ側にだけ出す（混在表示はしない）。フィルタも系列ごとに独立。
  * - 検索（`⌘K` / `Ctrl+K`、全角半角・大小文字を正規化）
- * - 役割・種類・言語・お気に入り・未使用のフィルタチップ
+ * - 見た目側は役割・種類・言語・お気に入り・未使用のフィルタチップ、
+ *   セリフ側は検索・お気に入り・未使用の最小限。
  * - 選択テキスト / 入力した単語をそのまま候補へ追加
  * - 候補 → 採用（クリック / Enter / ドラッグ）、採用 → 候補（採用チップの
  *   クリック / Enter / 候補一覧へのドラッグ。採用側は #122 の composition が持つ）
+ * - 採用先はドラッグ元の系列で決める（見た目 → 本文、セリフ → 音声枠）
  * - 削除は論理削除で「削除済み」から復元
  * - JSON の一括インポート（#193。重複は正規化テキストでスキップ）
  * - 1,000 件でも滑らかなように一覧は `@tanstack/react-virtual` で仮想化
@@ -46,7 +50,6 @@ import {
   pickPromptUnitsFile,
 } from './importUnits'
 import {
-  CANDIDATE_CATEGORIES,
   CANDIDATE_KINDS,
   CANDIDATE_LANGUAGES,
   KIND_LABELS,
@@ -55,7 +58,6 @@ import {
   ROLE_LABELS,
   candidateCategory,
   cleanCandidateText,
-  countDeleted,
   filterCandidates,
   inferKind,
   inferLanguage,
@@ -71,6 +73,14 @@ import {
   type NewCandidateInput,
   type PromptCandidate,
 } from './candidateModel'
+import {
+  CANDIDATE_SERIES,
+  CANDIDATE_SERIES_DRAG_TYPE,
+  CANDIDATE_SERIES_LABELS,
+  candidateCategoriesFor,
+  candidateSeriesOf,
+  type CandidateSeries,
+} from './candidateSeries'
 
 const ROW_HEIGHT = 64
 const ADOPTED_DRAG_TYPE = 'application/x-promptlab-adopted'
@@ -134,6 +144,36 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
   return Array.from(types).includes(type)
 }
 
+/** #206: 系列ごとに独立したフィルタ状態。見た目とセリフで混ぜない。 */
+type SeriesFilters = {
+  roles: CandidateRole[]
+  kinds: CandidateKind[]
+  languages: CandidateLanguage[]
+  favoriteOnly: boolean
+  unusedOnly: boolean
+}
+
+const EMPTY_SERIES_FILTERS: SeriesFilters = {
+  roles: [],
+  kinds: [],
+  languages: [],
+  favoriteOnly: false,
+  unusedOnly: false,
+}
+
+function normalizeSeriesFilters(
+  filters: SeriesFilters,
+  mode: CandidateFilterMode,
+): SeriesFilters {
+  return {
+    ...filters,
+    roles: normalizeForFilterMode(filters.roles, mode),
+    kinds: normalizeForFilterMode(filters.kinds, mode),
+    languages: normalizeForFilterMode(filters.languages, mode),
+    unusedOnly: mode === 'single' && filters.favoriteOnly ? false : filters.unusedOnly,
+  }
+}
+
 export function CandidatePane({
   board,
   adoptedTexts,
@@ -151,11 +191,11 @@ export function CandidatePane({
   onReclassify,
 }: CandidatePaneProps) {
   const [query, setQuery] = useState('')
-  const [roles, setRoles] = useState<CandidateRole[]>([])
-  const [kinds, setKinds] = useState<CandidateKind[]>([])
-  const [languages, setLanguages] = useState<CandidateLanguage[]>([])
-  const [favoriteOnly, setFavoriteOnly] = useState(false)
-  const [unusedOnly, setUnusedOnly] = useState(false)
+  // #206: 「見た目 / セリフ」の系列。既定は見た目。
+  const [series, setSeries] = useState<CandidateSeries>('visual')
+  const [visualFilters, setVisualFilters] = useState<SeriesFilters>(EMPTY_SERIES_FILTERS)
+  const [dialogueFilters, setDialogueFilters] =
+    useState<SeriesFilters>(EMPTY_SERIES_FILTERS)
   // #207: チップは既定で単独選択。モードは保存し、再起動後も維持する。
   const [filterMode, setFilterMode] = useState<CandidateFilterMode>(readCandidateFilterMode)
   const [showDeleted, setShowDeleted] = useState(false)
@@ -168,6 +208,15 @@ export function CandidatePane({
   const [importing, setImporting] = useState(false)
   const [reclassifying, setReclassifying] = useState(false)
 
+  const currentFilters = series === 'visual' ? visualFilters : dialogueFilters
+  const updateFilters = useCallback(
+    (update: (current: SeriesFilters) => SeriesFilters) => {
+      if (series === 'visual') setVisualFilters(update)
+      else setDialogueFilters(update)
+    },
+    [series],
+  )
+
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
@@ -178,11 +227,19 @@ export function CandidatePane({
   }, [])
 
   const filters: CandidateFilters = useMemo(
-    () => ({ query, roles, kinds, languages, favoriteOnly, unusedOnly }),
-    [query, roles, kinds, languages, favoriteOnly, unusedOnly],
+    () => ({
+      query,
+      roles: currentFilters.roles,
+      kinds: currentFilters.kinds,
+      languages: currentFilters.languages,
+      favoriteOnly: currentFilters.favoriteOnly,
+      unusedOnly: currentFilters.unusedOnly,
+    }),
+    [query, currentFilters],
   )
 
-  const activePool = useMemo(
+  // 採用中・削除済みを除いた全候補。系列の件数はここから数える。
+  const activeAll = useMemo(
     () =>
       board.candidates.filter(
         (candidate) =>
@@ -191,34 +248,52 @@ export function CandidatePane({
       ),
     [board.candidates, adoptedTexts],
   )
-  const deletedPool = useMemo(
+  const deletedAll = useMemo(
     () => board.candidates.filter((candidate) => candidate.deletedAt !== null),
     [board.candidates],
+  )
+
+  // #206: 一覧は選択中の系列だけ。混在表示はしない。
+  const activePool = useMemo(
+    () => activeAll.filter((candidate) => candidateSeriesOf(candidate) === series),
+    [activeAll, series],
+  )
+  const deletedPool = useMemo(
+    () => deletedAll.filter((candidate) => candidateSeriesOf(candidate) === series),
+    [deletedAll, series],
   )
 
   const active = useMemo(() => filterCandidates(activePool, filters), [activePool, filters])
   const deleted = useMemo(() => filterCandidates(deletedPool, filters), [deletedPool, filters])
   const visible = showDeleted ? deleted : active
-  const deletedCount = useMemo(() => countDeleted(board), [board])
+  const deletedCount = deletedPool.length
+
+  // #206: 系列ごとの件数（削除済み・採用中は除く）。タブの数字に使う。
+  const seriesCounts = useMemo(() => {
+    const counts: Record<CandidateSeries, number> = { visual: 0, dialogue: 0 }
+    for (const candidate of activeAll) counts[candidateSeriesOf(candidate)] += 1
+    return counts
+  }, [activeAll])
 
   // #205: カテゴリごとの件数。合計は activePool（削除済み・採用中を除く）と一致する。
   const categoryCounts = useMemo(() => {
     const counts = new Map<CandidateCategory, number>()
-    for (const category of CANDIDATE_CATEGORIES) counts.set(category, 0)
+    for (const category of candidateCategoriesFor(series)) counts.set(category, 0)
     for (const candidate of activePool) {
       const category = candidateCategory(candidate.role)
       counts.set(category, (counts.get(category) ?? 0) + 1)
     }
     return counts
-  }, [activePool])
+  }, [activePool, series])
 
   const filterKey = [
+    series,
     query,
-    roles.join(','),
-    kinds.join(','),
-    languages.join(','),
-    favoriteOnly ? '1' : '0',
-    unusedOnly ? '1' : '0',
+    currentFilters.roles.join(','),
+    currentFilters.kinds.join(','),
+    currentFilters.languages.join(','),
+    currentFilters.favoriteOnly ? '1' : '0',
+    currentFilters.unusedOnly ? '1' : '0',
   ].join('|')
 
   const virtualizer = useVirtualizer({
@@ -322,7 +397,11 @@ export function CandidatePane({
       const existing = board.candidates.find(
         (candidate) => normalizeForSearch(candidate.text) === normalized,
       )
-      onAdd({ text })
+      // #206: セリフ側で追加したものはセリフ候補として保存する。
+      onAdd({
+        text,
+        ...(series === 'dialogue' ? { role: 'dialogue' as const } : {}),
+      })
 
       if (existing && existing.deletedAt !== null) {
         setStatus(`「${shortText(text)}」を削除済みから復元しました`)
@@ -337,7 +416,7 @@ export function CandidatePane({
       setShowDeleted(false)
       setActiveIndex(0)
     },
-    [adoptedTexts, board.candidates, onAdd],
+    [adoptedTexts, board.candidates, onAdd, series],
   )
 
   const handleSubmit = useCallback(
@@ -472,6 +551,11 @@ export function CandidatePane({
       try {
         event.dataTransfer.setData('text/plain', candidate.id)
         event.dataTransfer.setData('application/x-promptlab-candidate', candidate.id)
+        // #206: 採用先はドラッグ元の系列で決める。
+        event.dataTransfer.setData(
+          CANDIDATE_SERIES_DRAG_TYPE,
+          candidateSeriesOf(candidate),
+        )
       } catch {
         // jsdom など dataTransfer が最小限でも、データは親の採用ゾーンで使える。
       }
@@ -509,59 +593,81 @@ export function CandidatePane({
     saveCandidateFilterMode(next)
     if (next === 'single') {
       // 複数モードで重ねていた条件は、単独へ戻すときに先頭の 1 つだけ残す。
-      setRoles((current) => normalizeForFilterMode(current, 'single'))
-      setKinds((current) => normalizeForFilterMode(current, 'single'))
-      setLanguages((current) => normalizeForFilterMode(current, 'single'))
-      if (favoriteOnly && unusedOnly) setUnusedOnly(false)
+      setVisualFilters((current) => normalizeSeriesFilters(current, 'single'))
+      setDialogueFilters((current) => normalizeSeriesFilters(current, 'single'))
     }
-  }, [favoriteOnly, filterMode, unusedOnly])
+  }, [filterMode])
 
   const toggleRole = useCallback(
     (role: CandidateRole) =>
-      setRoles((current) => toggleFilterChoice(current, role, filterMode)),
-    [filterMode],
+      updateFilters((current) => ({
+        ...current,
+        roles: toggleFilterChoice(current.roles, role, filterMode),
+      })),
+    [filterMode, updateFilters],
   )
 
   const toggleKind = useCallback(
     (kind: CandidateKind) =>
-      setKinds((current) => toggleFilterChoice(current, kind, filterMode)),
-    [filterMode],
+      updateFilters((current) => ({
+        ...current,
+        kinds: toggleFilterChoice(current.kinds, kind, filterMode),
+      })),
+    [filterMode, updateFilters],
   )
 
   const toggleLanguage = useCallback(
     (language: CandidateLanguage) =>
-      setLanguages((current) => toggleFilterChoice(current, language, filterMode)),
-    [filterMode],
+      updateFilters((current) => ({
+        ...current,
+        languages: toggleFilterChoice(current.languages, language, filterMode),
+      })),
+    [filterMode, updateFilters],
   )
 
   // 「お気に入り」と「未使用」は同じ系列（状態）として扱う。
-  const toggleFavoriteOnly = useCallback(() => {
-    const next = !favoriteOnly
-    setFavoriteOnly(next)
-    if (next && filterMode === 'single') setUnusedOnly(false)
-  }, [favoriteOnly, filterMode])
+  const toggleFavoriteOnly = useCallback(
+    () =>
+      updateFilters((current) => {
+        const next = !current.favoriteOnly
+        return {
+          ...current,
+          favoriteOnly: next,
+          unusedOnly: next && filterMode === 'single' ? false : current.unusedOnly,
+        }
+      }),
+    [filterMode, updateFilters],
+  )
 
-  const toggleUnusedOnly = useCallback(() => {
-    const next = !unusedOnly
-    setUnusedOnly(next)
-    if (next && filterMode === 'single') setFavoriteOnly(false)
-  }, [filterMode, unusedOnly])
+  const toggleUnusedOnly = useCallback(
+    () =>
+      updateFilters((current) => {
+        const next = !current.unusedOnly
+        return {
+          ...current,
+          unusedOnly: next,
+          favoriteOnly: next && filterMode === 'single' ? false : current.favoriteOnly,
+        }
+      }),
+    [filterMode, updateFilters],
+  )
 
   const clearFilters = useCallback(() => {
-    setRoles([])
-    setKinds([])
-    setLanguages([])
-    setFavoriteOnly(false)
-    setUnusedOnly(false)
-  }, [])
+    updateFilters(() => ({ ...EMPTY_SERIES_FILTERS }))
+  }, [updateFilters])
 
   /* -------------------------------------------------------------- render */
 
-  const roleCount = roles.length
-  const kindCount = kinds.length
-  const languageCount = languages.length
+  const roleCount = currentFilters.roles.length
+  const kindCount = currentFilters.kinds.length
+  const languageCount = currentFilters.languages.length
   const hasFilters =
-    roleCount + kindCount + languageCount + (favoriteOnly ? 1 : 0) + (unusedOnly ? 1 : 0) > 0
+    roleCount +
+      kindCount +
+      languageCount +
+      (currentFilters.favoriteOnly ? 1 : 0) +
+      (currentFilters.unusedOnly ? 1 : 0) >
+    0
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-promptlab-candidates>
@@ -662,6 +768,36 @@ export function CandidatePane({
         </kbd>
       </div>
 
+      {/* #206: 見た目とセリフは混ぜず、系列ごとの一覧にする。 */}
+      <div
+        role="tablist"
+        aria-label="候補の系列"
+        className="flex flex-none items-center gap-1 border-b border-[var(--line)] px-3 py-1.5"
+      >
+        {CANDIDATE_SERIES.map((value) => {
+          const selected = series === value
+          return (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              data-candidate-series={value}
+              onClick={() => setSeries(value)}
+              className={cn(
+                'inline-flex h-6 flex-none items-center gap-1 rounded-md border px-2 text-[11px] transition-colors',
+                selected
+                  ? 'border-[var(--brand)] bg-[var(--raised)] text-[var(--text-primary)]'
+                  : 'border-transparent text-[var(--text-tertiary)] hover:border-[var(--line-strong)] hover:text-[var(--text-secondary)]',
+              )}
+            >
+              {CANDIDATE_SERIES_LABELS[value]}
+              <span className="tabular-nums opacity-70">{seriesCounts[value]}</span>
+            </button>
+          )
+        })}
+      </div>
+
       <div className="flex-none px-3 pt-2" data-promptlab-ignore-selection="search">
         <div className="relative">
           <Search
@@ -725,41 +861,51 @@ export function CandidatePane({
         role="group"
         aria-label="候補の絞り込み"
       >
-        {CANDIDATE_CATEGORIES.map((category) => (
-          <FilterChip
-            key={category}
-            label={ROLE_LABELS[category]}
-            count={categoryCounts.get(category) ?? 0}
-            active={roles.some((role) => candidateCategory(role) === category)}
-            onClick={() => toggleRole(category)}
-            color={ROLE_COLORS[category]}
-          />
-        ))}
-        <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
-        {CANDIDATE_KINDS.map((kind) => (
-          <FilterChip
-            key={kind}
-            label={KIND_LABELS[kind]}
-            active={kinds.includes(kind)}
-            onClick={() => toggleKind(kind)}
-          />
-        ))}
-        <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
-        {CANDIDATE_LANGUAGES.map((language) => (
-          <FilterChip
-            key={language}
-            label={LANGUAGE_LABELS[language]}
-            active={languages.includes(language)}
-            onClick={() => toggleLanguage(language)}
-          />
-        ))}
-        <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
+        {series === 'visual' ? (
+          <>
+            {candidateCategoriesFor(series).map((category) => (
+              <FilterChip
+                key={category}
+                label={ROLE_LABELS[category]}
+                count={categoryCounts.get(category) ?? 0}
+                active={currentFilters.roles.some(
+                  (role) => candidateCategory(role) === category,
+                )}
+                onClick={() => toggleRole(category)}
+                color={ROLE_COLORS[category]}
+              />
+            ))}
+            <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
+            {CANDIDATE_KINDS.map((kind) => (
+              <FilterChip
+                key={kind}
+                label={KIND_LABELS[kind]}
+                active={currentFilters.kinds.includes(kind)}
+                onClick={() => toggleKind(kind)}
+              />
+            ))}
+            <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
+            {CANDIDATE_LANGUAGES.map((language) => (
+              <FilterChip
+                key={language}
+                label={LANGUAGE_LABELS[language]}
+                active={currentFilters.languages.includes(language)}
+                onClick={() => toggleLanguage(language)}
+              />
+            ))}
+            <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
+          </>
+        ) : null}
         <FilterChip
           label="★ お気に入り"
-          active={favoriteOnly}
+          active={currentFilters.favoriteOnly}
           onClick={toggleFavoriteOnly}
         />
-        <FilterChip label="未使用" active={unusedOnly} onClick={toggleUnusedOnly} />
+        <FilterChip
+          label="未使用"
+          active={currentFilters.unusedOnly}
+          onClick={toggleUnusedOnly}
+        />
         <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
         <div className="ml-auto flex flex-none items-center gap-1">
           {hasFilters ? (
@@ -830,7 +976,11 @@ export function CandidatePane({
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             aria-label="新しい候補のテキスト"
-            placeholder="単語でも文でも追加（Enter）"
+            placeholder={
+              series === 'dialogue'
+                ? 'セリフを追加（例: ……ん…… / Enter）'
+                : '単語でも文でも追加（Enter）'
+            }
             className="h-8 w-full rounded-md border border-[var(--line)] bg-[var(--raised)] px-2 pr-24 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)] focus:border-[var(--brand)]"
           />
           {draft.trim() ? (
@@ -838,7 +988,8 @@ export function CandidatePane({
               className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded bg-[var(--surface)] px-1 text-[10px] text-[var(--text-tertiary)]"
               data-testid="candidate-infer"
             >
-              {ROLE_LABELS[inferRole(draft)]}・{KIND_LABELS[inferKind(draft)]}・
+              {series === 'dialogue' ? 'セリフ' : ROLE_LABELS[inferRole(draft)]}・
+              {KIND_LABELS[inferKind(draft)]}・
               {LANGUAGE_LABELS[inferLanguage(draft)]}
             </span>
           ) : null}
@@ -877,6 +1028,7 @@ export function CandidatePane({
           {visible.length === 0 ? (
             <EmptyState
               showDeleted={showDeleted}
+              series={series}
               query={query}
               hasFilters={hasFilters}
               onAddQuery={() => applyAdd(query)}
@@ -1088,19 +1240,22 @@ function FilterChip({
 
 function EmptyState({
   showDeleted,
+  series,
   query,
   hasFilters,
   onAddQuery,
 }: {
   showDeleted: boolean
+  series: CandidateSeries
   query: string
   hasFilters: boolean
   onAddQuery: () => void
 }) {
+  const label = series === 'dialogue' ? 'セリフ' : ''
   if (showDeleted) {
     return (
       <p className="m-0 px-3 py-8 text-center text-[11px] leading-relaxed text-[var(--text-tertiary)]">
-        削除済みの候補はありません。
+        削除済みの{label}候補はありません。
         <br />
         候補を削除すると、ここから復元できます。
       </p>
@@ -1111,7 +1266,7 @@ function EmptyState({
     return (
       <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
         <p className="m-0 text-[11px] text-[var(--text-tertiary)]">
-          「{shortText(query, 40)}」に一致する候補はありません。
+          「{shortText(query, 40)}」に一致する{label}候補はありません。
         </p>
         <button
           type="button"
@@ -1127,9 +1282,15 @@ function EmptyState({
 
   return (
     <p className="m-0 px-3 py-8 text-center text-[11px] leading-relaxed text-[var(--text-tertiary)]">
-      {hasFilters ? '条件に一致する候補はありません。' : '候補がまだありません。'}
+      {hasFilters
+        ? `条件に一致する${label}候補はありません。`
+        : series === 'dialogue'
+          ? 'セリフの候補はまだありません。'
+          : '候補がまだありません。'}
       <br />
-      上の入力欄に単語を入れるか、本文を選択して追加してください。
+      {series === 'dialogue'
+        ? '上の入力欄にセリフを入れるか、候補をここへ戻すと音声枠へ採用できます。'
+        : '上の入力欄に単語を入れるか、本文を選択して追加してください。'}
     </p>
   )
 }

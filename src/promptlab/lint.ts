@@ -344,7 +344,8 @@ export function createLintContext(
   return {
     composition,
     refs,
-    adoptedText: joinChips(composition.adopted),
+    // #206: セリフ（音声枠）は視覚矛盾の判定に混ぜない。
+    adoptedText: joinChips(composition.adopted.filter((chip) => chip.role !== 'dialogue')),
     negativeText: joinChips(composition.negative),
   }
 }

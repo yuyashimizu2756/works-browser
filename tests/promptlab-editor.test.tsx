@@ -11,7 +11,12 @@
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { PromptBlock, PromptChip, PromptRole } from '../src/promptlab/composition'
+import type {
+  PromptBlock,
+  PromptChip,
+  PromptDialogueLine,
+  PromptRole,
+} from '../src/promptlab/composition'
 import { hasPromptDraft, promptDraftKey } from '../src/promptlab/editing'
 import { PromptEditor } from '../src/promptlab/PromptEditor'
 
@@ -39,35 +44,51 @@ function chip(text: string, role: PromptChip['role'], weight = 1): PromptChip {
   return { text, role, weight }
 }
 
+function dialogueLine(at: string, text: string): PromptDialogueLine {
+  return { id: `d-${at}`, at, text }
+}
+
 function Harness({
   initial,
   draftId,
   negative = [],
+  dialogue = [],
   onSave = () => {},
   onDemote = () => {},
+  onDemoteDialogue = () => {},
   onSaveCandidate = () => {},
   onDropCandidate = () => {},
+  onDropCandidateAsDialogue = () => {},
 }: {
   initial: PromptBlock[]
   draftId?: string
   negative?: PromptChip[]
+  dialogue?: PromptDialogueLine[]
   onSave?: () => void
   onDemote?: (blockId: string) => void
+  onDemoteDialogue?: (dialogueId: string) => void
   onSaveCandidate?: (text: string, role: PromptRole) => void
   onDropCandidate?: (index: number, candidateId: string) => void
+  onDropCandidateAsDialogue?: (candidateId: string) => void
 }) {
   const [blocks, setBlocks] = useState<PromptBlock[]>(initial)
+  const [lines, setLines] = useState<PromptDialogueLine[]>(dialogue)
   return (
     <PromptEditor
       blocks={blocks}
+      dialogue={lines}
       negative={negative}
       original={initial}
+      originalDialogue={dialogue}
       draftId={draftId}
       onBlocksChange={setBlocks}
+      onDialogueChange={setLines}
       onDemote={onDemote}
+      onDemoteDialogue={onDemoteDialogue}
       onSaveBookmark={onSave}
       onSaveCandidate={onSaveCandidate}
       onDropCandidate={onDropCandidate}
+      onDropCandidateAsDialogue={onDropCandidateAsDialogue}
     />
   )
 }
@@ -353,5 +374,97 @@ describe('#208 ブロック文書エディタ', () => {
       screen.getByText(/^ブロックがありません。/),
     ).toBeInTheDocument()
     expect(preview()).toBe('（有効なブロックがありません）')
+  })
+})
+
+describe('#206 セリフ欄（音声枠）', () => {
+  it('本文ブロックとは別枠で表示し、プレビューに時刻付きで合成する', () => {
+    render(
+      <Harness
+        initial={initialBlocks()}
+        dialogue={[dialogueLine('00:03.0', '……ん……')]}
+      />,
+    )
+
+    const section = screen.getByRole('region', { name: 'セリフ' })
+    expect(within(section).getByLabelText('セリフ 1 の時刻')).toHaveValue('00:03.0')
+    expect(within(section).getByLabelText('セリフ 1 の本文')).toHaveValue('……ん……')
+    // セリフは本文ブロックを増やさない。
+    expect(textBoxes()).toHaveLength(3)
+    expect(preview()).toContain(
+      'At 00:03.0 she whispers or murmurs, lips barely moving: <d>[Japanese] ……ん……</d>',
+    )
+  })
+
+  it('追加・編集・並べ替え・削除ができ、下書きにも残る', () => {
+    render(<Harness initial={[]} draftId="dlg-draft" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'セリフを追加' }))
+    fireEvent.change(screen.getByLabelText('セリフ 1 の本文'), {
+      target: { value: '……ん……' },
+    })
+    expect(preview()).toContain('<d>[Japanese] ……ん……</d>')
+
+    fireEvent.click(screen.getByRole('button', { name: 'セリフを追加' }))
+    expect(screen.getByLabelText('セリフ 2 の時刻')).toHaveValue('00:08.0')
+    fireEvent.change(screen.getByLabelText('セリフ 2 の本文'), {
+      target: { value: '……はぁ……' },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'セリフ 2 を上へ' }))
+    expect(screen.getByLabelText('セリフ 1 の本文')).toHaveValue('……はぁ……')
+
+    const time = screen.getByLabelText('セリフ 1 の時刻')
+    fireEvent.change(time, { target: { value: '0:12' } })
+    fireEvent.blur(time)
+    expect(screen.getByLabelText('セリフ 1 の時刻')).toHaveValue('00:12.0')
+    expect(preview()).toContain('At 00:12.0 ')
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '「……はぁ……」のセリフを削除' }),
+    )
+    expect(screen.getByRole('list', { name: 'セリフ一覧' }).children).toHaveLength(1)
+
+    const draft = JSON.parse(
+      window.localStorage.getItem(promptDraftKey('dlg-draft')) ?? '{}',
+    ) as { version?: number; dialogue?: { at: string; text: string }[] }
+    expect(draft.version).toBe(3)
+    expect(draft.dialogue?.map(({ at, text }) => [at, text])).toEqual([
+      ['00:03.0', '……ん……'],
+    ])
+  })
+
+  it('候補のドロップをセリフ枠として親へ渡す', () => {
+    const onDropCandidateAsDialogue = vi.fn()
+    render(
+      <Harness initial={[]} onDropCandidateAsDialogue={onDropCandidateAsDialogue} />,
+    )
+
+    const section = screen.getByRole('region', { name: 'セリフ' })
+    const dataTransfer = dragTransfer([CANDIDATE_TYPE], { [CANDIDATE_TYPE]: 'c1' })
+    fireEvent.dragOver(section, { dataTransfer })
+    fireEvent.drop(section, { dataTransfer })
+
+    expect(onDropCandidateAsDialogue).toHaveBeenCalledWith('c1')
+  })
+
+  it('「候補へ戻す」でセリフ ID を親へ渡し、行を消す', () => {
+    const onDemoteDialogue = vi.fn()
+    render(
+      <Harness
+        initial={[]}
+        dialogue={[dialogueLine('00:03.0', '……ん……')]}
+        onDemoteDialogue={onDemoteDialogue}
+      />,
+    )
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '「……ん……」を候補へ戻す' }),
+    )
+
+    expect(onDemoteDialogue).toHaveBeenCalledWith('d-00:03.0')
+    expect(
+      screen.queryByRole('list', { name: 'セリフ一覧' }),
+    ).not.toBeInTheDocument()
   })
 })
