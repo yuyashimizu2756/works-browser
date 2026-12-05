@@ -6,9 +6,9 @@
  * - パスを出す（黒いままにしない）
  * - 自動再生がブロックされたら「再生」ボタンを出す
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ClipPreview } from '../src/promptlab/ClipPreview'
+import { ClipPreview, METADATA_TIMEOUT_MS } from '../src/promptlab/ClipPreview'
 import type { PromptLabClip } from '../src/promptlab/clipModel'
 
 const mocks = vi.hoisted(() => ({
@@ -71,6 +71,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
   delete (window.HTMLMediaElement.prototype as unknown as { play?: unknown }).play
   delete (window.HTMLMediaElement.prototype as unknown as { pause?: unknown }).pause
@@ -151,5 +152,29 @@ describe('#178 再生できない理由を出す', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '再生' }))
     expect(playSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('メタデータが来ないまま時間が経ったら理由・HTTP ステータス・パスを出す', async () => {
+    vi.useFakeTimers()
+    mocks.clipMediaStatus.mockResolvedValue({
+      status: 200,
+      message: '再生できます',
+      bytes: 1024,
+      mime: 'video/mp4',
+      playable: true,
+    })
+    const { container } = render(<ClipPreview clip={clip()} />)
+
+    await act(async () => {
+      vi.advanceTimersByTime(METADATA_TIMEOUT_MS + 100)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const notice = container.querySelector<HTMLElement>('[data-clip-timeout]')
+    expect(notice).not.toBeNull()
+    expect(notice).toHaveTextContent('動画の読み込みが完了しません')
+    expect(notice).toHaveTextContent('X:/prompts/batch-01/clips/a.mp4')
+    expect(mocks.clipMediaStatus).toHaveBeenCalledWith('X:/prompts/batch-01/clips/a.mp4')
   })
 })
