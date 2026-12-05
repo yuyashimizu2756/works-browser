@@ -38,7 +38,7 @@ let index  = m.file_index();           // Option<u64>
 ```
 
 `(volume, index)` が一致するファイルは同一実体。
-`D:\ComfyUI\output` と `D:\Projects\Blender\04_comfy_output` のような「同じ実体を別パスから見ている」ケースを検出し、**先に登録されたルート側だけ**を索引する（後から追加したルートは `duplicate_of` を記録してスキップ）。
+`<ComfyUI>\output` と `<Projects>\Blender\04_comfy_output` のような「同じ実体を別パスから見ている」ケースを検出し、**先に登録されたルート側だけ**を索引する（後から追加したルートは `duplicate_of` を記録してスキップ）。
 
 ## 4. スキーマ（初期マイグレーション）
 
@@ -290,7 +290,8 @@ CREATE INDEX idx_files_favorite_folder ON files(favorite_folder_id);
 ### お気に入りを 1 ファイル複数フォルダに（#88 / スキーマ v16）
 
 所属を `files.favorite_folder_id`（単一）から `favorite_folder_items`（多対多）へ移す。
-`files.favorite_folder_id` は残すが、読み書きしない。
+`files.favorite_folder_id` は読み取りには使わない（v19 / #149 の復元で代表フォルダを
+ミラーするだけ）。
 
 ```sql
 CREATE TABLE favorite_folder_items (
@@ -316,6 +317,40 @@ INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
 - API: `list_file_folders` / `add_file_to_folders` / `remove_file_from_folders` /
   `set_file_folders`（空配列 = 未分類）。`set_file_favorite` は ★の 1 クリック互換で、
   オンなら指定フォルダ 1 件だけの所属、オフなら全所属を外す
+
+### お気に入りをパス基準で保持する（#149 / スキーマ v19）
+
+`files` 行はルート変更・再走査で作り直されるため、`favorite` / 所属をファイル行だけに
+持つと失われる。お気に入りは**正規化した絶対パス**でも保持し、走査時に突き合わせる。
+
+```sql
+CREATE TABLE favorite_paths (
+  path       TEXT PRIMARY KEY,             -- 正規化した絶対パス（表示用）
+  path_key   TEXT NOT NULL UNIQUE,         -- 小文字にした照合用キー
+  folder_id  INTEGER REFERENCES favorite_folders(id) ON DELETE SET NULL,
+  file_id    INTEGER REFERENCES files(id) ON DELETE SET NULL, -- 見つからない間は NULL
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE favorite_path_folders (
+  path       TEXT NOT NULL REFERENCES favorite_paths(path)
+             ON DELETE CASCADE ON UPDATE CASCADE,
+  folder_id  INTEGER NOT NULL REFERENCES favorite_folders(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (path, folder_id)
+);
+```
+
+- パスの正規化は `db::normalize_path_text` / `normalize_path_key` の 1 か所。
+  `\` と `/`、大文字小文字、連続した区切り、`\\?\` プレフィックスを吸収する
+  （#147 のプロンプトブクマと同じ「表示用パス + 小文字キー」方式）
+- `files.favorite = 1` / `favorite_folder_items` を v19 で `favorite_paths` /
+  `favorite_path_folders` へバックフィルする（0 件でもエラーにしない）
+- 走査（`scan.rs`）と監視（`watch.rs`）でファイル行を作り直したとき、
+  `path` が一致すれば `files.favorite = 1` と所属を復元し、`file_id` を再リンクする
+- ルート削除で `files` 行が消えても `favorite_paths` は残る（`file_id` は
+  `ON DELETE SET NULL`）。UI は `list_missing_favorite_paths` で「見つかりません」を出す
+- ★解除で `favorite_paths` の行を消す。フォルダ削除は所属だけ外して未分類に残す
+- 監視のリネームは `move_favorite_path` でパスも追随させる
 
 ## 5. 書き込み手順
 
@@ -385,7 +420,7 @@ UI は `scan://progress` を購読して進捗バーを出す（#4 で実装）�
 
 4 章の深さの定義に加え、`depth = 1` / `2` で**指定より浅い位置**にあるファイル
 （ルート直下のバラ置きなど）は、存在する階層までを作品キーにする（ルート直下なら `""`）。
-これがないと `D:\ComfyUI\output` 直下の 83 ファイルが件数から漏れ、Explorer と一致しない。
+これがないと `<ComfyUI>\output` 直下の 83 ファイルが件数から漏れ、Explorer と一致しない。
 `depth = 0` は定義どおりルート直下のファイルだけを 1 作品にする。
 
 ### 10.3 重複の判定タイミング
@@ -409,8 +444,8 @@ UI は `scan://progress` を購読して進捗バーを出す（#4 で実装）�
 
 | 対象 | 初回 | 再走査 | ピークメモリ |
 |---|---:|---:|---:|
-| `D:\ComfyUI\output`（391 ファイル） | 9 ms | 5 ms | — |
-| `D:\Projects\Blender\03_generated`（73 ファイル） | 3 ms | 2 ms | — |
+| `<ComfyUI>\output`（391 ファイル） | 9 ms | 5 ms | — |
+| `<Projects>\Blender\03_generated`（73 ファイル） | 3 ms | 2 ms | — |
 | 合成 20,000 ファイル | 464 ms | 204 ms | 約 11 MB |
 
 再走査は mtime / size が同じファイルを書き換えないため、`unchanged` 件数だけが増える。

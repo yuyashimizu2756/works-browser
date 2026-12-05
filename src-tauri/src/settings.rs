@@ -73,8 +73,22 @@ pub struct SettingsPatch {
     pub comfy_url: Option<String>,
     /// #73: ComfyUI の workflows フォルダ（空 = 未設定）。
     pub comfy_workflows_dir: Option<String>,
+    /// #123: 工房の生成結果を置くフォルダ（空 = 未設定）。
+    pub comfy_output_dir: Option<String>,
+    /// #123: H3 の API 形式 workflow テンプレートのパス。
+    pub comfy_template_path: Option<String>,
+    /// #137: H3 テンプレートの置き場（空 = 未設定）。
+    pub comfy_template_dir: Option<String>,
+    /// #123: H3 の参照画像（ComfyUI の input 内の名前）。
+    pub comfy_ref_image: Option<String>,
+    /// #123: H3 の 2 枚目の参照画像。
+    pub comfy_ref_image2: Option<String>,
+    /// #123: DEMO 生成（進捗だけ動く）を使うか。
+    pub comfy_demo: Option<bool>,
     /// #46: 中間ファイル（`segments/`）も一覧に出すか（既定 OFF）。
     pub show_intermediate_files: Option<bool>,
+    /// #116: プロンプト工房のライブラリとして走査するフォルダ（索引 DB とは独立）。
+    pub prompt_roots: Option<Vec<String>>,
 }
 
 /// 設定を集約して返す。
@@ -149,8 +163,29 @@ pub fn update(
     if let Some(value) = &patch.comfy_workflows_dir {
         app.comfy_workflows_dir = value.clone();
     }
+    if let Some(value) = &patch.comfy_output_dir {
+        app.comfy_output_dir = value.clone();
+    }
+    if let Some(value) = &patch.comfy_template_path {
+        app.comfy_template_path = value.clone();
+    }
+    if let Some(value) = &patch.comfy_template_dir {
+        app.comfy_template_dir = value.clone();
+    }
+    if let Some(value) = &patch.comfy_ref_image {
+        app.comfy_ref_image = value.clone();
+    }
+    if let Some(value) = &patch.comfy_ref_image2 {
+        app.comfy_ref_image2 = value.clone();
+    }
+    if let Some(value) = patch.comfy_demo {
+        app.comfy_demo = value;
+    }
     if let Some(value) = patch.show_intermediate_files {
         app.show_intermediate_files = value;
+    }
+    if let Some(value) = &patch.prompt_roots {
+        app.prompt_roots = value.clone();
     }
 
     // サムネイルの既存設定（#3 の `meta`）にも同じ値を書く。空の ffmpeg は
@@ -322,8 +357,15 @@ mod tests {
                 remember_volume: Some(true),
                 shield_start_hidden: Some(true),
                 comfy_url: Some("http://127.0.0.1:9000/".to_string()),
-                comfy_workflows_dir: Some(r"D:\ComfyUI\user\default\workflows".to_string()),
+                comfy_workflows_dir: Some(r"ComfyUI\user\default\workflows".to_string()),
+                comfy_output_dir: Some(r"X:\out\lab".to_string()),
+                comfy_template_path: Some(r"X:\work\h3_api.json".to_string()),
+                comfy_template_dir: Some(r"X:\work\templates".to_string()),
+                comfy_ref_image: Some("ref1.png".to_string()),
+                comfy_ref_image2: Some("ref2.png".to_string()),
+                comfy_demo: Some(false),
                 show_intermediate_files: Some(true),
+                prompt_roots: Some(vec![r"D:\work\prompts".to_string()]),
                 ..SettingsPatch::default()
             },
         )
@@ -343,11 +385,22 @@ mod tests {
         assert_eq!(settings.config.comfy_url, "http://127.0.0.1:9000");
         assert_eq!(
             settings.config.comfy_workflows_dir,
-            r"D:\ComfyUI\user\default\workflows"
+            r"ComfyUI\user\default\workflows"
         );
+        assert_eq!(settings.config.comfy_output_dir, r"X:\out\lab");
+        assert_eq!(settings.config.comfy_template_path, r"X:\work\h3_api.json");
+        assert_eq!(settings.config.comfy_template_dir, r"X:\work\templates");
+        assert_eq!(settings.config.comfy_ref_image, "ref1.png");
+        assert_eq!(settings.config.comfy_ref_image2, "ref2.png");
+        assert!(!settings.config.comfy_demo);
         assert!(
             settings.config.show_intermediate_files,
             "#46: 中間ファイルの表示設定も保存する"
+        );
+        assert_eq!(
+            settings.config.prompt_roots,
+            vec![r"D:\work\prompts".to_string()],
+            "#116: プロンプトルートも保存する"
         );
         assert_eq!(settings.thumbs.quality, 83.0);
         assert_eq!(settings.cache.limit_bytes, 128 * 1024 * 1024);

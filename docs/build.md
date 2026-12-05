@@ -33,7 +33,7 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1 `
 
 ```powershell
 New-Item -ItemType Directory -Force src-tauri\binaries | Out-Null
-Copy-Item 'D:\Projects\08_media_tools\media-tools\bin\ffmpeg.exe' `
+Copy-Item '<Projects>\08_media_tools\media-tools\bin\ffmpeg.exe' `
           'src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe' -Force
 ```
 
@@ -125,7 +125,7 @@ npm.cmd run tauri build
 インストーラを使わず、ビルド済み exe を任意のフォルダに置くだけで動きます。
 
 ```
-D:\Projects\works-browser\
+<Projects>\works-browser\
   works-browser.exe   ← src-tauri\target\release\works-browser.exe をコピー
   ffmpeg.exe          ← 任意。src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe をリネームして置く
 ```

@@ -1,0 +1,564 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { DragEvent, ReactNode } from 'react'
+import {
+  Bookmark,
+  BookmarkPlus,
+  Boxes,
+  ChevronDown,
+  CircleAlert,
+  FlaskConical,
+  Inbox,
+  LayoutTemplate,
+  Loader2,
+  PlaySquare,
+  RotateCw,
+} from 'lucide-react'
+import { cn } from 'cn'
+import { Button } from '@/components/ui/button'
+import { ThumbnailToggle } from '../library/Toolbar'
+import { CandidatePane } from './CandidatePane'
+import { normalizeForSearch, type CandidateBoard, type PromptCandidate } from './candidateModel'
+import {
+  EMPTY_PROMPT_COMPOSITION,
+  clonePromptComposition,
+  isEmptyPromptComposition,
+  normalizePromptComposition,
+  type PromptComposition,
+} from './composition'
+import { H3GenerationPanel } from './H3GenerationPanel'
+import { PromptBookmarksPanel } from './PromptBookmarksPanel'
+import { PromptEditor } from './PromptEditor'
+import { hasPromptDraft } from './editing'
+import { PromptMediaRow, type PromptMediaItem } from './PromptMediaRow'
+import { TemplatePickerDialog } from './TemplatePickerDialog'
+import { templateLabelForPath } from './templates'
+import { useCandidateBoard } from './useCandidateBoard'
+import { TakeList } from './TakeList'
+import { usePromptBookmarks } from './usePromptBookmarks'
+import { usePromptLabThumbnails } from './usePromptLabThumbnails'
+import { resolvePromptBookmarkTarget } from './bookmarks'
+import type { H3Result, TemplateEntry } from '../api'
+import { api } from '../api'
+import type { PromptLabClip } from './clipModel'
+
+export type { PromptLabClip } from './clipModel'
+export type PromptLabTake = PromptMediaItem
+
+export type PromptLabViewProps = {
+  /** #116 / #119 が用意するクリップ一覧。未指定なら空の案内を出す。 */
+  clips?: readonly PromptLabClip[]
+  /** #152: 走査の状態。読み込み中・失敗を空の案内と分けて出す。 */
+  scanStatus?: 'idle' | 'loading' | 'ready' | 'error'
+  /** #152: 走査に失敗したときの理由。 */
+  scanError?: string | null
+  /** #152: クリップペインの「再走査」。未指定ならボタンを出さない。 */
+  onRescan?: () => void
+  /** #123 が積む生成結果。未指定なら空の案内を出す。 */
+  takes?: readonly PromptLabTake[]
+  /**
+   * テスト / クリップ復元用の初期構成。ここから保存→復元の流れを確認できる。
+   */
+  initialComposition?: PromptComposition
+  /** テスト用。省略時は localStorage → サンプル候補。 */
+  initialCandidates?: CandidateBoard
+}
+
+const CANDIDATE_DRAG_TYPE = 'application/x-promptlab-candidate'
+
+function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
+  const types = event.dataTransfer.types
+  if (!types) return false
+  return Array.from(types).includes(type)
+}
+
+/**
+ * #115 / #122 / #123 / #133: プロンプト工房タブ。
+ *
+ * H3 のプロンプトを「文単位のチップ」に分けて組み替える画面。
+ * 3 ペインの配置は #115 のまま。中央ペインは上から:
+ *
+ * - **採用プロンプト**: #122 の現在の構成（採用・weight・ネガティブ）。
+ *   #120 でチップをクリックすると編集ポップオーバー、行末の戻す / ドラッグで
+ *   候補へ戻せる（候補ボードは #133）。
+ * - **候補**: #133 の検索・フィルタ・追加・採用。候補行のクリック / Enter /
+ *   上の採用エリアへのドラッグで構成へ積む。
+ * - **H3 生成**: #123。構成を `POST /prompt` へ投入し、進捗・中止・結果テイクを表示。
+ *
+ * ブクマと画像の表示 / 非表示は #122 の実装をそのまま使う。
+ */
+export function PromptLabView({
+  clips = [],
+  scanStatus = 'ready',
+  scanError = null,
+  onRescan,
+  takes = [],
+  initialComposition = EMPTY_PROMPT_COMPOSITION,
+  initialCandidates,
+}: PromptLabViewProps = {}) {
+  const { bookmarks, activeId, save, rename, remove, restore } = usePromptBookmarks()
+  const thumbnails = usePromptLabThumbnails()
+  const candidates = useCandidateBoard({ initialBoard: initialCandidates })
+  // 元に戻す先は最初に渡された構成。ブクマ復元で composition が変わっても残す。
+  const [initial] = useState(() =>
+    clonePromptComposition(normalizePromptComposition(initialComposition)),
+  )
+  const [composition, setComposition] = useState<PromptComposition>(() =>
+    clonePromptComposition(initial),
+  )
+  const [bookmarksOpen, setBookmarksOpen] = useState(false)
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
+  const [status, setStatus] = useState('')
+  const [adoptDropActive, setAdoptDropActive] = useState(false)
+
+  const emptyComposition = isEmptyPromptComposition(composition)
+  const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
+  // #147: ブクマの参照先はパス優先で探す。移動・再スキャンで ID が変わっても追える。
+  const bookmarkTargets = useMemo(() => [...clips, ...takes], [clips, takes])
+  const unresolvedBookmarkIds = useMemo(() => {
+    const unresolved = new Set<string>()
+    // 一覧が 1 件も無いときは「未読み込み」と区別できないため、欠落表示はしない。
+    if (bookmarkTargets.length === 0) return unresolved
+    for (const bookmark of bookmarks) {
+      if (!bookmark.sourcePath) continue
+      if (!resolvePromptBookmarkTarget(bookmark, bookmarkTargets)) {
+        unresolved.add(bookmark.id)
+      }
+    }
+    return unresolved
+  }, [bookmarkTargets, bookmarks])
+  const draftId = selectedClip ? `clip:${selectedClip.id}` : 'composition'
+  // 下書きだけが残っている場合も編集画面を出す（再起動後の並び・weight の復元）。
+  const showEditor =
+    !emptyComposition ||
+    initial.adopted.length > 0 ||
+    initial.negative.length > 0 ||
+    hasPromptDraft(draftId)
+  const adoptedTexts = useMemo(
+    () => new Set(composition.adopted.map((chip) => normalizeForSearch(chip.text))),
+    [composition.adopted],
+  )
+  const [jobResults, setJobResults] = useState<H3Result[]>([])
+  // #139: 生成ペイン上部のテンプレート選択。選択はモーダルが
+  // `comfy_template_path` へ即保存する（ここは表示名の更新だけ）。
+  const [templatePath, setTemplatePath] = useState('')
+  const [templateEntries, setTemplateEntries] = useState<TemplateEntry[]>([])
+  const [pickerOpen, setPickerOpen] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void api
+      .loadConfig()
+      .then((config) => {
+        if (!cancelled) setTemplatePath(config.comfy_template_path)
+      })
+      .catch(() => undefined)
+    void api
+      .comfyTemplateList()
+      .then((list) => {
+        if (!cancelled) setTemplateEntries(list.templates)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const templateLabel = useMemo(
+    () => templateLabelForPath(templatePath, templateEntries),
+    [templateEntries, templatePath],
+  )
+
+  const handleTemplateSelected = (entry: TemplateEntry) => {
+    setTemplatePath(entry.path)
+    setTemplateEntries((current) =>
+      current.some((item) => item.path === entry.path) ? current : [...current, entry],
+    )
+  }
+
+  const handleSave = () => {
+    // #147: 選択中のクリップがあれば、その絶対パスを参照元として必ず保存する。
+    const saved = save(
+      composition,
+      undefined,
+      selectedClip
+        ? {
+            sourceItemId:
+              typeof selectedClip.id === 'number' ? selectedClip.id : null,
+            sourcePath: selectedClip.path ?? null,
+          }
+        : undefined,
+    )
+    setBookmarksOpen(true)
+    setStatus(`「${saved.name}」をブクマに保存しました`)
+  }
+
+  const handleRestore = (id: string) => {
+    const bookmark = bookmarks.find((item) => item.id === id)
+    const restored = restore(id)
+    if (!bookmark || !restored) return
+    // パスが一致する項目へ追従する（見つからなければ ID → 何も選ばない）。
+    const target = resolvePromptBookmarkTarget(bookmark, bookmarkTargets)
+    // テイクに一致した場合はクリップ選択を動かさない。
+    const targetClip = target ? clips.find((clip) => clip === target) ?? null : null
+    if (targetClip) setSelectedClipId(String(targetClip.id))
+    setComposition(restored)
+    const missing =
+      Boolean(bookmark.sourcePath) &&
+      bookmarkTargets.length > 0 &&
+      target === null
+    setStatus(
+      missing
+        ? `「${bookmark.name}」を復元しました（参照先が見つかりません）`
+        : `「${bookmark.name}」を復元しました`,
+    )
+  }
+
+  const handleRename = (id: string, name: string) => {
+    rename(id, name)
+    setStatus(`ブクマ名を「${name}」に変更しました`)
+  }
+
+  const handleDelete = (id: string) => {
+    const name = bookmarks.find((item) => item.id === id)?.name
+    remove(id)
+    // 画面の構成は消さない。ブクマだけを消し、編集中の内容はそのまま残す。
+    setStatus(name ? `「${name}」を削除しました` : 'ブクマを削除しました')
+  }
+
+  /** 候補 → 採用。構成の末尾へ weight 1 で足す（#122 の形へ載せる）。 */
+  const handleAdoptCandidate = (candidate: PromptCandidate) => {
+    if (adoptedTexts.has(normalizeForSearch(candidate.text))) return
+    candidates.adopt(candidate.id)
+    setComposition((current) => ({
+      ...current,
+      adopted: [
+        ...current.adopted,
+        { text: candidate.text, role: candidate.role, weight: 1 },
+      ],
+    }))
+    setStatus(`「${candidate.text}」を採用しました`)
+  }
+
+  /** 採用 → 候補。構成から外し、同じ本文を候補一覧へ戻す（重複は復元）。 */
+  const handleDemoteChip = (index: number) => {
+    const chip = composition.adopted[index]
+    if (!chip) return
+    candidates.add({ text: chip.text, role: chip.role })
+    setComposition((current) => ({
+      ...current,
+      adopted: current.adopted.filter((_, chipIndex) => chipIndex !== index),
+    }))
+    setStatus(`「${chip.text}」を候補へ戻しました`)
+  }
+
+  const handleAdoptDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+    setAdoptDropActive(true)
+  }
+
+  const handleAdoptDrop = (event: DragEvent<HTMLElement>) => {
+    if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
+    event.preventDefault()
+    setAdoptDropActive(false)
+    const id = event.dataTransfer.getData(CANDIDATE_DRAG_TYPE)
+    const candidate = candidates.board.candidates.find((row) => row.id === id)
+    if (candidate) handleAdoptCandidate(candidate)
+  }
+
+  const resultCount = takes.length + jobResults.length
+  // #152: 走査中は「まだ 0 件」ではなく読み込み中として見せる。
+  const scanLoading = scanStatus === 'idle' || scanStatus === 'loading'
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex h-11 flex-none items-center gap-3 border-b border-[var(--line)] px-4">
+        <FlaskConical className="size-4 text-[var(--text-tertiary)]" aria-hidden="true" />
+        <h1 className="m-0 text-sm font-semibold text-[var(--text-primary)]">プロンプト工房</h1>
+        <p className="m-0 truncate text-xs text-[var(--text-secondary)]">
+          生成済みクリップのプロンプトを分解して組み替える
+        </p>
+
+        <div className="ml-auto flex flex-none items-center gap-1">
+          <span
+            role="status"
+            aria-live="polite"
+            data-prompt-status
+            className="max-w-[28ch] truncate text-[11px] text-[var(--text-tertiary)]"
+          >
+            {status}
+          </span>
+
+          <ThumbnailToggle
+            variant="labeled"
+            visible={thumbnails.allVisible}
+            onToggle={thumbnails.toggleAll}
+            scope="global"
+          />
+
+          <Button
+            size="xs"
+            variant="outline"
+            aria-label="現在の構成をブクマに保存"
+            title="現在の構成をブクマに保存"
+            onClick={handleSave}
+          >
+            <BookmarkPlus className="size-3.5" aria-hidden="true" />
+            構成を保存
+          </Button>
+
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-pressed={bookmarksOpen}
+            aria-label={bookmarksOpen ? 'ブクマ一覧を閉じる' : 'ブクマ一覧を表示'}
+            title={bookmarksOpen ? 'ブクマ一覧を閉じる' : 'ブクマ一覧を表示'}
+            onClick={() => setBookmarksOpen((open) => !open)}
+          >
+            <Bookmark className="size-3.5" aria-hidden="true" />
+            ブクマ
+            <span className="tabular-nums">{bookmarks.length}</span>
+          </Button>
+        </div>
+      </div>
+
+      <PromptBookmarksPanel
+        open={bookmarksOpen}
+        bookmarks={bookmarks}
+        activeId={activeId}
+        unresolvedIds={unresolvedBookmarkIds}
+        onRestore={handleRestore}
+        onRename={handleRename}
+        onDelete={handleDelete}
+      />
+
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(200px,260px)_minmax(0,1fr)_minmax(260px,340px)] divide-x divide-[var(--line)]">
+        <section className="flex min-h-0 flex-col" aria-label="クリップ">
+          <PaneHeader
+            title="クリップ"
+            count={clips.length}
+            action={
+              onRescan ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label="プロンプトを再走査"
+                  title="プロンプトのフォルダを走査し直す"
+                  disabled={scanLoading}
+                  onClick={onRescan}
+                >
+                  <RotateCw
+                    className={scanStatus === 'loading' ? 'animate-spin' : undefined}
+                    aria-hidden="true"
+                  />
+                  再走査
+                </Button>
+              ) : undefined
+            }
+          />
+          {scanStatus === 'error' && clips.length === 0 ? (
+            <PaneEmpty
+              icon={<CircleAlert className="size-6" aria-hidden="true" />}
+              title="クリップを読み込めませんでした"
+              detail={scanError ?? '再走査でやり直してください。'}
+            />
+          ) : scanLoading && clips.length === 0 ? (
+            <PaneLoading />
+          ) : clips.length === 0 ? (
+            <PaneEmpty
+              icon={<Boxes className="size-6" aria-hidden="true" />}
+              title="クリップがまだありません"
+              detail="プロンプトのフォルダを追加すると、ここに一覧が出ます。"
+            />
+          ) : (
+            <ul className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto p-1.5">
+              {clips.map((clip) => (
+                <PromptMediaRow
+                  key={clip.id}
+                  item={clip}
+                  kind="クリップ"
+                  thumbnails={thumbnails}
+                  selected={selectedClipId === String(clip.id)}
+                  onSelect={(item) => setSelectedClipId(String(item.id))}
+                />
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="flex min-h-0 flex-col" aria-label="プロンプト">
+          <PaneHeader title="採用プロンプト" count={composition.adopted.length} />
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            data-promptlab-adopt-zone
+            onDragOver={handleAdoptDragOver}
+            onDragLeave={() => setAdoptDropActive(false)}
+            onDrop={handleAdoptDrop}
+          >
+            {showEditor ? (
+              <div
+                className={cn(
+                  'h-[44%] min-h-0 flex-none overflow-hidden border-b border-[var(--line)]',
+                  adoptDropActive ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]' : '',
+                )}
+              >
+                <PromptEditor
+                  key={draftId}
+                  adopted={composition.adopted}
+                  negative={composition.negative}
+                  original={initial.adopted}
+                  draftId={draftId}
+                  onAdoptedChange={(adopted) =>
+                    setComposition((current) => ({ ...current, adopted }))
+                  }
+                  onDemote={handleDemoteChip}
+                  onSaveBookmark={handleSave}
+                  onStatus={setStatus}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
+                <Inbox className="size-3.5" aria-hidden="true" />
+                <span>
+                  左のクリップを選ぶか、下の候補をクリックするとここへ採用されます。
+                </span>
+              </div>
+            )}
+
+            <div
+              className={cn(
+                'min-h-0 flex-1 border-t border-[var(--line)]',
+                adoptDropActive ? 'ring-1 ring-[var(--brand)] ring-inset' : '',
+              )}
+              data-promptlab-adopt-list
+            >
+              <CandidatePane
+                board={candidates.board}
+                adoptedTexts={adoptedTexts}
+                onAdd={candidates.add}
+                onAdopt={handleAdoptCandidate}
+                onDemote={handleDemoteChip}
+                onDelete={candidates.softDelete}
+                onRestore={candidates.restore}
+                onToggleFavorite={candidates.toggleFavorite}
+              />
+            </div>
+          </div>
+          <H3GenerationPanel
+            composition={composition}
+            onResults={setJobResults}
+            templatePath={templatePath}
+            templateButton={
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-w-full"
+                aria-label="テンプレートを選ぶ"
+                title="テンプレートを選択（検索・傾向・サンプル）"
+                onClick={() => setPickerOpen(true)}
+              >
+                <LayoutTemplate data-icon="inline-start" aria-hidden="true" />
+                <span className="text-[var(--text-tertiary)]">テンプレ:</span>
+                <span className="max-w-[14ch] truncate text-[var(--text-primary)]">
+                  {templateLabel}
+                </span>
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
+        </section>
+
+        <section className="flex min-h-0 flex-col" aria-label="生成結果">
+          <PaneHeader title="生成結果" count={resultCount} />
+          {resultCount === 0 ? (
+            <PaneEmpty
+              icon={<PlaySquare className="size-6" aria-hidden="true" />}
+              title="まだ生成していません"
+              detail="生成したテイクがここに積まれます。"
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
+              {takes.length > 0 && (
+                <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                  {takes.map((take) => (
+                    <PromptMediaRow
+                      key={take.id}
+                      item={take}
+                      kind="テイク"
+                      thumbnails={thumbnails}
+                    />
+                  ))}
+                </ul>
+              )}
+              {jobResults.length > 0 && <TakeList results={jobResults} />}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <TemplatePickerDialog
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        selectedPath={templatePath}
+        onSelected={handleTemplateSelected}
+      />
+    </div>
+  )
+}
+
+/** 各ペインの見出し（タイトル + 件数 + 任意の操作）。 */
+function PaneHeader({
+  title,
+  count,
+  action,
+}: {
+  title: string
+  count: number
+  action?: ReactNode
+}) {
+  return (
+    <div className="flex h-9 flex-none items-center gap-2 border-b border-[var(--line)] px-3">
+      <h2 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">{title}</h2>
+      <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{count}</span>
+      {action && <div className="ml-auto flex flex-none items-center">{action}</div>}
+    </div>
+  )
+}
+
+/** #152: 走査中のクリップペイン。 */
+function PaneLoading() {
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+      role="status"
+      aria-live="polite"
+    >
+      <Loader2 className="size-5 animate-spin text-[var(--text-tertiary)]" aria-hidden="true" />
+      <p className="m-0 text-xs text-[var(--text-secondary)]">クリップを読み込んでいます…</p>
+    </div>
+  )
+}
+
+/** 中身がまだ無いペインの案内。 */
+function PaneEmpty({
+  icon,
+  title,
+  detail,
+}: {
+  icon: ReactNode
+  title: string
+  detail: string
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+      <span className="text-[var(--text-tertiary)]" aria-hidden="true">
+        {icon}
+      </span>
+      <p className="m-0 text-xs font-medium text-[var(--text-secondary)]">{title}</p>
+      <p className="m-0 max-w-[34ch] text-pretty text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+        {detail}
+      </p>
+    </div>
+  )
+}

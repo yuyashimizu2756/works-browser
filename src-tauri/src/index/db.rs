@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -355,8 +355,9 @@ ALTER TABLE scan_runs ADD COLUMN missing_removed INTEGER NOT NULL DEFAULT 0;
 /// - `favorite_folders` … ブラウザのブックマークと同じ親子構造。`parent_id` が
 ///   `NULL` なら最上位。親を消すと子も消える（`ON DELETE CASCADE`）が、ファイルは
 ///   消さない（[`delete_favorite_folder`]）。
-/// - `files.favorite_folder_id` … v15 当時の単一所属。**v16 以降は読まない・
-///   書かない**（所属は `favorite_folder_items` だけが正）。列だけ残す。
+/// - `files.favorite_folder_id` … v15 当時の単一所属。**v16 以降は読み取りに
+///   使わない**（所属は `favorite_folder_items` だけが正）。列は #149 の復元で
+///   代表フォルダをミラーするためだけに残す。
 /// - `files.favorite` … `favorite = 1` かつ所属行なしは**未分類**。
 ///
 /// 既存のお気に入り（v13 の `files.favorite = 1`）はそのまま未分類として扱えるので
@@ -382,7 +383,8 @@ CREATE INDEX IF NOT EXISTS idx_files_favorite_folder ON files(favorite_folder_id
 ///
 /// - `favorite_folder_items` … ファイルとフォルダの多対多。**所属はこの表だけが正**。
 ///   フォルダ / ファイルを消すと行だけが `ON DELETE CASCADE` で消える。
-/// - `files.favorite_folder_id` は v15 の名残。もう読み書きしない（列は残す）。
+/// - `files.favorite_folder_id` は v15 の名残。読み取りには使わない（#149 の復元で
+///   代表フォルダをミラーするだけ）。
 /// - `files.favorite` は「どれかのフォルダに入っている、または未分類のお気に入り」。
 ///
 /// 既存の単一フォルダ所属（`favorite = 1` かつ `favorite_folder_id IS NOT NULL`）を
@@ -402,6 +404,197 @@ INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
   SELECT favorite_folder_id, id, CAST(strftime('%s', 'now') AS INTEGER) * 1000
     FROM files
    WHERE favorite = 1 AND favorite_folder_id IS NOT NULL;
+"#;
+
+/// プロンプト工房のデータ（#118、スキーマ v17）。
+///
+/// 既存の `works` / `files` とは独立した表だけを足す。バッチは元フォルダ
+/// （`root_path` + `batch`）で一意、項目はバッチ内の `name` で一意。
+/// 子の表は親を消すと `ON DELETE CASCADE` で消える（`pl_bookmarks.source_item_id` と
+/// `pl_jobs.item_id` は `NULL` 可で、元の項目を指さない行も作れる）。
+const SCHEMA_V17: &str = r#"
+CREATE TABLE IF NOT EXISTS pl_batches (
+  id         INTEGER PRIMARY KEY,
+  root_path  TEXT NOT NULL,
+  batch      TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (root_path, batch)
+);
+
+CREATE TABLE IF NOT EXISTS pl_items (
+  id         INTEGER PRIMARY KEY,
+  batch_id   INTEGER NOT NULL REFERENCES pl_batches(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  prompt     TEXT NOT NULL,
+  clip_path  TEXT,
+  thumb_key  TEXT,
+  ref        TEXT,
+  face_sim   REAL,
+  mtime      INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  UNIQUE (batch_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS pl_chunks (
+  id       INTEGER PRIMARY KEY,
+  item_id  INTEGER NOT NULL REFERENCES pl_items(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  text     TEXT NOT NULL,
+  role     TEXT NOT NULL,
+  weight   REAL NOT NULL DEFAULT 1.0,
+  UNIQUE (item_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS pl_bookmarks (
+  id             INTEGER PRIMARY KEY,
+  name           TEXT NOT NULL,
+  source_item_id INTEGER REFERENCES pl_items(id) ON DELETE CASCADE,
+  negative       INTEGER NOT NULL DEFAULT 0,
+  chunks_json    TEXT NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pl_bookmarks_source
+  ON pl_bookmarks(source_item_id);
+
+CREATE TABLE IF NOT EXISTS pl_jobs (
+  id           INTEGER PRIMARY KEY,
+  item_id      INTEGER REFERENCES pl_items(id) ON DELETE CASCADE,
+  state        TEXT NOT NULL,
+  progress     REAL NOT NULL DEFAULT 0,
+  stage        TEXT,
+  params_json  TEXT,
+  results_json TEXT,
+  created_at   INTEGER NOT NULL,
+  finished_at  INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_pl_jobs_item ON pl_jobs(item_id, id);
+CREATE INDEX IF NOT EXISTS idx_pl_jobs_state ON pl_jobs(state);
+"#;
+
+/// プロンプト候補のデータ層（#132、スキーマ v18）。
+///
+/// 「単語・句・文・ブロック」の 4 粒度を `prompt_units.kind` で持つ。
+/// **物理削除はしない**。削除は `deleted_at`、編集は `prompt_unit_versions` への
+/// 追記で表し、本文の現在値だけを `prompt_units.text` に持つ。
+/// 検索は FTS5 の **trigram** トークナイザで日本語の部分一致
+/// （「ポニー」→「ポニーテール」）を行う。
+///
+/// `tags` は JSON 配列（`["髪","黒"]`）で保存する。FTS に載せるのは本文だけ。
+const SCHEMA_V18: &str = r#"
+CREATE TABLE IF NOT EXISTS prompt_units (
+  id          INTEGER PRIMARY KEY,
+  kind        TEXT NOT NULL,                 -- 'word' | 'phrase' | 'sentence' | 'block'
+  text        TEXT NOT NULL,
+  lang        TEXT NOT NULL DEFAULT '',      -- 'ja' | 'en' など
+  role        TEXT NOT NULL DEFAULT '',      -- 'hair' | 'face' など
+  tags        TEXT NOT NULL DEFAULT '[]',    -- JSON 配列
+  favorite    INTEGER NOT NULL DEFAULT 0,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  deleted_at  INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_prompt_units_live
+  ON prompt_units(deleted_at, favorite, created_at);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_kind ON prompt_units(kind);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_role ON prompt_units(role);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_lang ON prompt_units(lang);
+CREATE INDEX IF NOT EXISTS idx_prompt_units_usage ON prompt_units(usage_count);
+
+CREATE TABLE IF NOT EXISTS prompt_unit_versions (
+  id         INTEGER PRIMARY KEY,
+  unit_id    INTEGER NOT NULL REFERENCES prompt_units(id) ON DELETE CASCADE,
+  text       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_prompt_unit_versions_unit
+  ON prompt_unit_versions(unit_id, id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS prompt_units_fts USING fts5(
+  text,
+  content = 'prompt_units',
+  content_rowid = 'id',
+  tokenize = 'trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS prompt_units_fts_ai AFTER INSERT ON prompt_units BEGIN
+  INSERT INTO prompt_units_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS prompt_units_fts_ad AFTER DELETE ON prompt_units BEGIN
+  INSERT INTO prompt_units_fts(prompt_units_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS prompt_units_fts_au AFTER UPDATE OF text ON prompt_units BEGIN
+  INSERT INTO prompt_units_fts(prompt_units_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+  INSERT INTO prompt_units_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+-- 既存行があっても FTS を本文と一致させる（新規 DB では空なので no-op）。
+INSERT INTO prompt_units_fts(prompt_units_fts) VALUES ('rebuild');
+
+CREATE TABLE IF NOT EXISTS collections (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_collections_live
+  ON collections(deleted_at, created_at);
+
+CREATE TABLE IF NOT EXISTS collection_items (
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  unit_id       INTEGER NOT NULL REFERENCES prompt_units(id) ON DELETE CASCADE,
+  position      INTEGER NOT NULL,
+  PRIMARY KEY (collection_id, unit_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_items_unit
+  ON collection_items(unit_id);
+"#;
+
+/// お気に入りをパス基準で保持する（#149、スキーマ v19）。
+///
+/// - `favorite_paths` … お気に入りの絶対パス。`files` 行がルート変更・再走査で
+///   作り直されても消えない。`path` は表示用の正規化パス（区切りは `/`）、
+///   `path_key` は大文字小文字を無視して照合するための小文字キー。
+///   `file_id` は現在の索引行へのリンクで、索引から見つからない間は `NULL`
+///   （UI で「見つかりません」）。
+/// - `favorite_path_folders` … パスの所属フォルダ（多対多）。`favorite_paths` を
+///   消す / パスを変えると追随する。`favorite_paths.folder_id` は v15 相当の
+///   単一所属を移したときの代表フォルダ（未分類は NULL）。
+///
+/// 既存の `files.favorite = 1` と `favorite_folder_items` は
+/// [`backfill_favorite_paths`] で移す。
+const SCHEMA_V19: &str = r#"
+CREATE TABLE IF NOT EXISTS favorite_paths (
+  path       TEXT PRIMARY KEY,
+  path_key   TEXT NOT NULL UNIQUE,
+  folder_id  INTEGER REFERENCES favorite_folders(id) ON DELETE SET NULL,
+  file_id    INTEGER REFERENCES files(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorite_paths_file ON favorite_paths(file_id);
+CREATE INDEX IF NOT EXISTS idx_favorite_paths_folder ON favorite_paths(folder_id);
+
+CREATE TABLE IF NOT EXISTS favorite_path_folders (
+  path       TEXT NOT NULL
+             REFERENCES favorite_paths(path) ON DELETE CASCADE ON UPDATE CASCADE,
+  folder_id  INTEGER NOT NULL REFERENCES favorite_folders(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (path, folder_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorite_path_folders_folder
+  ON favorite_path_folders(folder_id);
 "#;
 
 /// 現在時刻（UNIX エポックからのミリ秒）。
@@ -431,6 +624,79 @@ pub fn display_path(path: &Path) -> String {
     } else {
         raw
     }
+}
+
+/// #149: お気に入りのパスを表示・保存用に正規化する。
+///
+/// パスの正規化はここ 1 か所にまとめる。保存・照合のどちらも必ずこの関数を通す。
+/// #147（プロンプトのブクマ）と同じ考え方で、表示用のパスと照合用キーを分ける。
+///
+/// - `\\?\C:\...` / `\\?\UNC\...` の拡張長プレフィックスを落とす
+/// - `\` と `/` を同じ区切り（`/`）にそろえる
+/// - 連続する区切りを 1 つにまとめる（UNC の先頭 `//` は残す）
+/// - ドライブ文字を大文字にする
+/// - 末尾の区切り（ルート以外）を落とす
+pub fn normalize_path_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let display = display_path(Path::new(trimmed));
+    let unified = display.replace('\\', "/");
+    let unc = unified.starts_with("//");
+    let body = if unc { &unified[2..] } else { unified.as_str() };
+
+    let mut collapsed = String::with_capacity(body.len());
+    let mut previous_separator = false;
+    for ch in body.chars() {
+        if ch == '/' {
+            if previous_separator {
+                continue;
+            }
+            previous_separator = true;
+        } else {
+            previous_separator = false;
+        }
+        collapsed.push(ch);
+    }
+    while collapsed.len() > 1 && collapsed.ends_with('/') {
+        collapsed.pop();
+    }
+
+    let mut normalized = if unc {
+        format!("//{collapsed}")
+    } else {
+        collapsed
+    };
+    if let Some(first) = normalized.chars().next() {
+        if first.is_ascii_alphabetic() && normalized.as_bytes().get(1) == Some(&b':') {
+            normalized.replace_range(0..1, &first.to_ascii_uppercase().to_string());
+        }
+    }
+    // ドライブ直下（`C:`）はルートを表す `/` を残す。
+    if normalized.len() == 2 && normalized.ends_with(':') {
+        normalized.push('/');
+    }
+    normalized
+}
+
+/// [`Path`] 版の [`normalize_path_text`]。
+pub fn normalize_path(path: &Path) -> String {
+    normalize_path_text(&path.to_string_lossy())
+}
+
+/// 大文字小文字を無視して照合するためのキー（小文字）。
+pub fn normalize_path_key(raw: &str) -> String {
+    normalize_path_text(raw).to_lowercase()
+}
+
+/// ルートの実体パス + 相対パスを、保存用の正規化パスにする。
+pub fn joined_path(root_real_path: &Path, rel_path: &str) -> String {
+    normalize_path(&join_root_path(root_real_path, rel_path))
+}
+
+fn join_root_path(root_real_path: &Path, rel_path: &str) -> PathBuf {
+    root_real_path.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
 /// 開発時はワークツリー内の `.cache/index.db`、リリース時は
@@ -576,6 +842,19 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(SCHEMA_V16)?;
     }
 
+    if current < 17 {
+        conn.execute_batch(SCHEMA_V17)?;
+    }
+
+    if current < 18 {
+        conn.execute_batch(SCHEMA_V18)?;
+    }
+
+    if current < 19 {
+        conn.execute_batch(SCHEMA_V19)?;
+        backfill_favorite_paths(conn)?;
+    }
+
     if current < SCHEMA_VERSION {
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('version', ?1)
@@ -622,6 +901,211 @@ pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
 /// `meta` テーブルの値を消す（既定値に戻す）。
 pub fn remove_meta(conn: &Connection, key: &str) -> Result<()> {
     conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+    Ok(())
+}
+
+/// #149: 既存の `files.favorite` / `favorite_folder_items` を `favorite_paths`
+/// へコピーする（v19 の移行）。
+///
+/// お気に入りが 0 件でも何もしない（エラーにしない）。同じ実体パスが複数の
+/// ルートから見えている場合は 1 行にまとめ、先に見つかったファイル行を残す。
+fn backfill_favorite_paths(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, String, String, Option<i64>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT f.id, r.real_path, f.rel_path, f.favorite_folder_id
+               FROM files f
+               JOIN works w ON w.id = f.work_id
+               JOIN roots r ON r.id = w.root_id
+              WHERE f.favorite = 1
+                 OR EXISTS (SELECT 1 FROM favorite_folder_items i WHERE i.file_id = f.id)",
+        )?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let transaction = conn.unchecked_transaction()?;
+    let now = now_ms();
+    {
+        let mut insert_path = transaction.prepare(
+            "INSERT INTO favorite_paths(path, path_key, folder_id, file_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path_key) DO UPDATE SET
+               path = excluded.path,
+               file_id = COALESCE(favorite_paths.file_id, excluded.file_id),
+               folder_id = COALESCE(favorite_paths.folder_id, excluded.folder_id)",
+        )?;
+        let mut insert_path_folders = transaction.prepare(
+            "INSERT OR IGNORE INTO favorite_path_folders(path, folder_id, created_at)
+             SELECT ?1, folder_id, created_at
+               FROM favorite_folder_items WHERE file_id = ?2",
+        )?;
+        let mut insert_primary = transaction.prepare(
+            "INSERT OR IGNORE INTO favorite_path_folders(path, folder_id, created_at)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        let mut first_folder = transaction.prepare(
+            "SELECT folder_id FROM favorite_folder_items
+              WHERE file_id = ?1 ORDER BY created_at, folder_id LIMIT 1",
+        )?;
+
+        for (file_id, root_real_path, rel_path, legacy_folder_id) in rows {
+            let path = joined_path(Path::new(&root_real_path), &rel_path);
+            let path_key = normalize_path_key(&path);
+            let primary: Option<i64> = first_folder
+                .query_row([file_id], |row| row.get(0))
+                .optional()?
+                .or(legacy_folder_id);
+            insert_path.execute(params![path, path_key, primary, file_id, now])?;
+            insert_path_folders.execute(params![path, file_id])?;
+            if let Some(folder_id) = primary {
+                insert_primary.execute(params![path, folder_id, now])?;
+            }
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// お気に入りのパス基準（#149）
+// ---------------------------------------------------------------------------
+
+/// 索引から見つからないお気に入り（`favorite_paths.file_id IS NULL`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct MissingFavoritePath {
+    /// 正規化した絶対パス（表示用。照合は `path_key`）。
+    pub path: String,
+    pub folder_id: Option<i64>,
+    pub created_at: i64,
+}
+
+/// UI に「見つかりません」を出すための一覧（作成順）。
+pub fn list_missing_favorite_paths(conn: &Connection) -> Result<Vec<MissingFavoritePath>> {
+    let mut stmt = conn.prepare(
+        "SELECT path, folder_id, created_at FROM favorite_paths
+          WHERE file_id IS NULL ORDER BY created_at, path",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(MissingFavoritePath {
+            path: row.get(0)?,
+            folder_id: row.get(1)?,
+            created_at: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// `files.id` の絶対パスを正規化して返す。
+fn file_path_key(conn: &Connection, file_id: i64) -> Result<Option<String>> {
+    Ok(file_absolute_path(conn, file_id)?.map(|path| normalize_path(&path)))
+}
+
+/// パス基準のお気に入りを書き込む（`file_id` を現在の索引行に結び付ける）。
+fn write_favorite_path(
+    conn: &Connection,
+    path: &str,
+    file_id: i64,
+    folder_ids: &[i64],
+) -> Result<()> {
+    let now = now_ms();
+    let path_key = normalize_path_key(path);
+    conn.execute(
+        "INSERT INTO favorite_paths(path, path_key, folder_id, file_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(path_key) DO UPDATE SET
+           path = excluded.path,
+           folder_id = excluded.folder_id,
+           file_id = excluded.file_id",
+        params![path, path_key, folder_ids.first().copied(), file_id, now],
+    )?;
+    conn.execute("DELETE FROM favorite_path_folders WHERE path = ?1", [path])?;
+    for folder_id in folder_ids {
+        conn.execute(
+            "INSERT OR IGNORE INTO favorite_path_folders(path, folder_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![path, folder_id, now],
+        )?;
+    }
+    Ok(())
+}
+
+/// パス基準のお気に入りを消す（★解除）。
+fn clear_favorite_path(conn: &Connection, path: &str) -> Result<()> {
+    let path_key = normalize_path_key(path);
+    conn.execute("DELETE FROM favorite_paths WHERE path_key = ?1", [path_key])?;
+    Ok(())
+}
+
+/// #149: 走査でファイル行を作り直したとき、パスが一致するお気に入りを復元する。
+///
+/// 見つからないパスは何もしない（記録は残す）。復元できたら `true`。
+pub fn restore_favorite_by_path(conn: &Connection, file_id: i64, path: &str) -> Result<bool> {
+    let path_key = normalize_path_key(path);
+    let primary: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT folder_id FROM favorite_paths WHERE path_key = ?1",
+            [&path_key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(primary) = primary else {
+        return Ok(false);
+    };
+
+    conn.execute(
+        "UPDATE favorite_paths SET path = ?2, file_id = ?3 WHERE path_key = ?1",
+        params![path_key, path, file_id],
+    )?;
+    // #149: 旧列 `favorite_folder_id` も代表フォルダで復元する（v16 以降は
+    // 読み取りには使わないが、古いデータをそのまま見る外部ツール向けのミラー）。
+    conn.execute(
+        "UPDATE files SET favorite = 1, favorite_folder_id = ?2 WHERE id = ?1",
+        params![file_id, primary],
+    )?;
+    conn.execute(
+        "DELETE FROM favorite_folder_items WHERE file_id = ?1",
+        [file_id],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
+         SELECT folder_id, ?2, created_at FROM favorite_path_folders WHERE path = ?1",
+        params![path, file_id],
+    )?;
+    if let Some(folder_id) = primary {
+        conn.execute(
+            "INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![folder_id, file_id, now_ms()],
+        )?;
+    }
+    Ok(true)
+}
+
+/// #149: 監視のリネームでファイル行のパスが変わったとき、パス基準の記録も移す。
+///
+/// 移動先に既に記録がある場合は上書きしない（`UPDATE OR IGNORE`）。
+pub fn move_favorite_path(
+    conn: &Connection,
+    old_path: &str,
+    new_path: &str,
+    file_id: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE OR IGNORE favorite_paths
+            SET path = ?2, path_key = ?3, file_id = ?4
+          WHERE path_key = ?1",
+        params![
+            normalize_path_key(old_path),
+            new_path,
+            normalize_path_key(new_path),
+            file_id
+        ],
+    )?;
     Ok(())
 }
 
@@ -1002,6 +1486,125 @@ pub struct FavoriteFolder {
 
 /// お気に入りフォルダ名の上限。
 pub const FAVORITE_FOLDER_NAME_MAX: usize = 60;
+
+// ---------------------------------------------------------------------------
+// プロンプト候補（#132）
+// ---------------------------------------------------------------------------
+
+/// プロンプト候補の粒度。単語 → 句 → 文 → ブロックの 4 段階。
+pub const PROMPT_UNIT_KINDS: &[&str] = &["word", "phrase", "sentence", "block"];
+
+/// 本文の上限（文字数）。1 ブロックを丸ごと入れても収まる長さ。
+pub const PROMPT_UNIT_TEXT_MAX: usize = 4000;
+
+/// タグ 1 個の上限（文字数）。
+pub const PROMPT_UNIT_TAG_MAX: usize = 32;
+
+/// コレクション名の上限（文字数）。
+pub const COLLECTION_NAME_MAX: usize = 80;
+
+/// プロンプト候補 1 件。「単語・句・文・ブロック」を `kind` で区別する。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PromptUnit {
+    pub id: i64,
+    /// `word` | `phrase` | `sentence` | `block`。
+    pub kind: String,
+    /// 現在の本文。旧本文は [`PromptUnitVersion`] に残る。
+    pub text: String,
+    /// `ja` | `en` など。未設定は空文字。
+    pub lang: String,
+    /// `hair` | `face` | `outfit` など。未設定は空文字。
+    pub role: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    /// 生成に使った回数（「未使用」フィルタは `0` で判定する）。
+    pub usage_count: i64,
+    pub created_at: i64,
+    /// 論理削除の時刻。`None` なら生きている。
+    pub deleted_at: Option<i64>,
+}
+
+/// 本文の版（追記のみ）。作成時と、本文を変えた更新時に 1 行増える。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PromptUnitVersion {
+    pub id: i64,
+    pub unit_id: i64,
+    pub text: String,
+    pub created_at: i64,
+}
+
+/// 作成時の入力。
+#[derive(Debug, Clone)]
+pub struct PromptUnitInput {
+    pub kind: String,
+    pub text: String,
+    pub lang: Option<String>,
+    pub role: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub favorite: Option<bool>,
+}
+
+/// 更新時の入力。指定した項目だけ変える。本文を変えたときだけ版を追記する。
+#[derive(Debug, Clone, Default)]
+pub struct PromptUnitPatch {
+    pub kind: Option<String>,
+    pub text: Option<String>,
+    pub lang: Option<String>,
+    pub role: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub favorite: Option<bool>,
+}
+
+/// 一覧 / 検索の絞り込み条件。
+#[derive(Debug, Clone)]
+pub struct PromptUnitFilter {
+    /// 本文の部分一致（3 文字以上は FTS5 trigram、2 文字以下は LIKE）。
+    pub query: Option<String>,
+    pub kind: Option<String>,
+    pub role: Option<String>,
+    pub lang: Option<String>,
+    pub favorite: Option<bool>,
+    /// `true` なら `usage_count = 0` だけ。
+    pub unused: bool,
+    /// 論理削除した候補も含める（既定は含めない）。
+    pub include_deleted: bool,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl Default for PromptUnitFilter {
+    fn default() -> Self {
+        Self {
+            query: None,
+            kind: None,
+            role: None,
+            lang: None,
+            favorite: None,
+            unused: false,
+            include_deleted: false,
+            limit: 500,
+            offset: 0,
+        }
+    }
+}
+
+/// 1 ページ分のプロンプト候補と、条件に一致する総数。
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptUnitPage {
+    pub units: Vec<PromptUnit>,
+    pub total: i64,
+}
+
+/// プロンプト候補のコレクション（フォルダ）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Collection {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+    /// 生きている候補の件数（論理削除した候補は数えない）。
+    pub item_count: i64,
+}
 
 // ---------------------------------------------------------------------------
 // roots
@@ -2136,7 +2739,7 @@ pub fn get_work_with(
 
 /// ルートの実体パスと相対パスから絶対パスを組み立てる。
 pub fn join_root(root_real_path: &str, rel_path: &str) -> PathBuf {
-    Path::new(root_real_path).join(rel_path.replace('/', "\\"))
+    join_root_path(Path::new(root_real_path), rel_path)
 }
 
 /// `files.id` から実ファイルの絶対パスを引く（#5 のメディア配信・エクスプローラ用）。
@@ -3385,12 +3988,14 @@ pub fn set_file_favorite(
     favorite: bool,
     folder_id: Option<i64>,
 ) -> Result<bool> {
+    favorite_file_exists(conn, file_id)?;
     let folder_id = if favorite { folder_id } else { None };
     if let Some(id) = folder_id {
         if !favorite_folder_exists(conn, id)? {
             return Err(IndexError::FavoriteFolderNotFound(id));
         }
     }
+    let path = file_path_key(conn, file_id)?;
     let transaction = conn.unchecked_transaction()?;
     transaction.execute(
         "DELETE FROM favorite_folder_items WHERE file_id = ?1",
@@ -3403,13 +4008,18 @@ pub fn set_file_favorite(
             params![id, file_id, now_ms()],
         )?;
     }
-    let changed = transaction.execute(
-        "UPDATE files SET favorite = ?2 WHERE id = ?1",
-        params![file_id, if favorite { 1_i64 } else { 0_i64 }],
-    )?;
-    if changed == 0 {
-        return Err(IndexError::FileNotFound(file_id));
+    if let Some(path) = &path {
+        if favorite {
+            let folder_ids: Vec<i64> = folder_id.into_iter().collect();
+            write_favorite_path(&transaction, path, file_id, &folder_ids)?;
+        } else {
+            clear_favorite_path(&transaction, path)?;
+        }
     }
+    transaction.execute(
+        "UPDATE files SET favorite = ?2, favorite_folder_id = ?3 WHERE id = ?1",
+        params![file_id, if favorite { 1_i64 } else { 0_i64 }, folder_id],
+    )?;
     transaction.commit()?;
     Ok(favorite)
 }
@@ -3459,6 +4069,7 @@ pub fn list_file_folders(conn: &Connection, file_id: i64) -> Result<Vec<i64>> {
 pub fn set_file_folders(conn: &Connection, file_id: i64, folder_ids: &[i64]) -> Result<Vec<i64>> {
     favorite_file_exists(conn, file_id)?;
     let folder_ids = normalize_favorite_folder_ids(conn, folder_ids)?;
+    let path = file_path_key(conn, file_id)?;
     let transaction = conn.unchecked_transaction()?;
     transaction.execute(
         "DELETE FROM favorite_folder_items WHERE file_id = ?1",
@@ -3472,7 +4083,13 @@ pub fn set_file_folders(conn: &Connection, file_id: i64, folder_ids: &[i64]) -> 
             params![folder_id, file_id, now],
         )?;
     }
-    transaction.execute("UPDATE files SET favorite = 1 WHERE id = ?1", [file_id])?;
+    if let Some(path) = &path {
+        write_favorite_path(&transaction, path, file_id, &folder_ids)?;
+    }
+    transaction.execute(
+        "UPDATE files SET favorite = 1, favorite_folder_id = ?2 WHERE id = ?1",
+        params![file_id, folder_ids.first().copied()],
+    )?;
     transaction.commit()?;
     list_file_folders(conn, file_id)
 }
@@ -3485,6 +4102,13 @@ pub fn add_file_to_folders(
 ) -> Result<Vec<i64>> {
     favorite_file_exists(conn, file_id)?;
     let folder_ids = normalize_favorite_folder_ids(conn, folder_ids)?;
+    let path = file_path_key(conn, file_id)?;
+    let mut merged = list_file_folders(conn, file_id)?;
+    for folder_id in &folder_ids {
+        if !merged.contains(folder_id) {
+            merged.push(*folder_id);
+        }
+    }
     let transaction = conn.unchecked_transaction()?;
     let now = now_ms();
     for folder_id in &folder_ids {
@@ -3495,7 +4119,15 @@ pub fn add_file_to_folders(
         )?;
     }
     if !folder_ids.is_empty() {
-        transaction.execute("UPDATE files SET favorite = 1 WHERE id = ?1", [file_id])?;
+        if let Some(path) = &path {
+            write_favorite_path(&transaction, path, file_id, &merged)?;
+        }
+        transaction.execute(
+            "UPDATE files SET favorite = 1,
+                 favorite_folder_id = COALESCE(favorite_folder_id, ?2)
+               WHERE id = ?1",
+            params![file_id, folder_ids.first().copied()],
+        )?;
     }
     transaction.commit()?;
     list_file_folders(conn, file_id)
@@ -3518,12 +4150,37 @@ pub fn remove_file_from_folders(
         }
     }
     // 指定されたフォルダの行だけ消す（無い id は何も消さない）。
+    let path = file_path_key(conn, file_id)?;
+    let favorite: i64 = conn.query_row(
+        "SELECT favorite FROM files WHERE id = ?1",
+        [file_id],
+        |row| row.get(0),
+    )?;
+    let transaction = conn.unchecked_transaction()?;
     for folder_id in &unique {
-        conn.execute(
+        transaction.execute(
             "DELETE FROM favorite_folder_items WHERE file_id = ?1 AND folder_id = ?2",
             params![file_id, folder_id],
         )?;
     }
+    let remaining: Vec<i64> = {
+        let mut stmt = transaction.prepare(
+            "SELECT folder_id FROM favorite_folder_items
+              WHERE file_id = ?1 ORDER BY folder_id",
+        )?;
+        let rows = stmt.query_map([file_id], |row| row.get::<_, i64>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if favorite != 0 {
+        if let Some(path) = &path {
+            write_favorite_path(&transaction, path, file_id, &remaining)?;
+        }
+        transaction.execute(
+            "UPDATE files SET favorite_folder_id = ?2 WHERE id = ?1",
+            params![file_id, remaining.first().copied()],
+        )?;
+    }
+    transaction.commit()?;
     list_file_folders(conn, file_id)
 }
 
@@ -3848,6 +4505,15 @@ pub fn delete_favorite_folder(conn: &Connection, id: i64) -> Result<Vec<i64>> {
         &format!("DELETE FROM favorite_folder_items WHERE folder_id IN ({placeholders})"),
         params_from_iter(ids.iter()),
     )?;
+    // #149: パス基準の所属も同じように外す（お気に入り自体は未分類で残す）。
+    transaction.execute(
+        &format!("DELETE FROM favorite_path_folders WHERE folder_id IN ({placeholders})"),
+        params_from_iter(ids.iter()),
+    )?;
+    transaction.execute(
+        &format!("UPDATE favorite_paths SET folder_id = NULL WHERE folder_id IN ({placeholders})"),
+        params_from_iter(ids.iter()),
+    )?;
     transaction.execute(
         &format!("DELETE FROM favorite_folders WHERE id IN ({placeholders})"),
         params_from_iter(ids.iter()),
@@ -3969,6 +4635,547 @@ pub fn move_favorite_folder(
     }
     transaction.commit()?;
     get_favorite_folder(conn, id)
+}
+
+// ---------------------------------------------------------------------------
+// プロンプト候補（#132）
+// ---------------------------------------------------------------------------
+
+const PROMPT_UNIT_COLUMNS: &str =
+    "u.id, u.kind, u.text, u.lang, u.role, u.tags, u.favorite, u.usage_count, u.created_at, u.deleted_at";
+
+fn map_prompt_unit(row: &Row<'_>) -> rusqlite::Result<PromptUnit> {
+    let tags_raw: String = row.get(5)?;
+    Ok(PromptUnit {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        text: row.get(2)?,
+        lang: row.get(3)?,
+        role: row.get(4)?,
+        tags: serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default(),
+        favorite: row.get::<_, i64>(6)? != 0,
+        usage_count: row.get(7)?,
+        created_at: row.get(8)?,
+        deleted_at: row.get(9)?,
+    })
+}
+
+fn normalize_kind(raw: &str) -> Result<String> {
+    let kind = raw.trim().to_ascii_lowercase();
+    if PROMPT_UNIT_KINDS.contains(&kind.as_str()) {
+        Ok(kind)
+    } else {
+        Err(IndexError::InvalidPromptUnit(format!(
+            "kind は {} のいずれかを指定してください（指定値: {raw}）",
+            PROMPT_UNIT_KINDS.join(" / ")
+        )))
+    }
+}
+
+fn normalize_text(raw: &str) -> Result<String> {
+    let text = raw.trim().to_string();
+    if text.is_empty() {
+        return Err(IndexError::InvalidPromptUnit("本文が空です".to_string()));
+    }
+    if text.chars().count() > PROMPT_UNIT_TEXT_MAX {
+        return Err(IndexError::InvalidPromptUnit(format!(
+            "本文は {PROMPT_UNIT_TEXT_MAX} 文字以内にしてください"
+        )));
+    }
+    Ok(text)
+}
+
+fn normalize_optional(raw: Option<&str>) -> String {
+    raw.map(str::trim).unwrap_or_default().to_string()
+}
+
+fn normalize_tags(raw: Option<&[String]>) -> Result<Vec<String>> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in raw.unwrap_or_default() {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().count() > PROMPT_UNIT_TAG_MAX {
+            return Err(IndexError::InvalidPromptUnit(format!(
+                "タグは {PROMPT_UNIT_TAG_MAX} 文字以内にしてください（指定値: {tag}）"
+            )));
+        }
+        if !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    Ok(tags)
+}
+
+fn tags_json(tags: &[String]) -> Result<String> {
+    serde_json::to_string(tags)
+        .map_err(|error| IndexError::InvalidPromptUnit(format!("タグを保存できません: {error}")))
+}
+
+fn prompt_unit_by_id(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    let sql = format!("SELECT {PROMPT_UNIT_COLUMNS} FROM prompt_units u WHERE u.id = ?1");
+    conn.query_row(&sql, [id], map_prompt_unit)
+        .optional()?
+        .ok_or(IndexError::PromptUnitNotFound(id))
+}
+
+/// 1 件取得する（論理削除済みでも返す）。
+pub fn get_prompt_unit(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)
+}
+
+/// 候補を作る。本文の初版を `prompt_unit_versions` に同時に残す。
+pub fn create_prompt_unit(conn: &Connection, input: &PromptUnitInput) -> Result<PromptUnit> {
+    let kind = normalize_kind(&input.kind)?;
+    let text = normalize_text(&input.text)?;
+    let lang = normalize_optional(input.lang.as_deref());
+    let role = normalize_optional(input.role.as_deref());
+    let tags = normalize_tags(input.tags.as_deref())?;
+    let tags = tags_json(&tags)?;
+    let favorite = i64::from(input.favorite.unwrap_or(false));
+    let created_at = now_ms();
+
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute(
+        "INSERT INTO prompt_units(kind, text, lang, role, tags, favorite, usage_count, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+        params![kind, text, lang, role, tags, favorite, created_at],
+    )?;
+    let id = transaction.last_insert_rowid();
+    transaction.execute(
+        "INSERT INTO prompt_unit_versions(unit_id, text, created_at) VALUES (?1, ?2, ?3)",
+        params![id, text, created_at],
+    )?;
+    transaction.commit()?;
+
+    prompt_unit_by_id(conn, id)
+}
+
+/// 候補を更新する。**本文が変わったときだけ**新しい版を追記する。
+///
+/// お気に入りやタグだけの変更で版が増えると履歴が読みにくくなるため、
+/// 版は本文の変更履歴に限定している。
+pub fn update_prompt_unit(
+    conn: &Connection,
+    id: i64,
+    patch: &PromptUnitPatch,
+) -> Result<PromptUnit> {
+    let current = prompt_unit_by_id(conn, id)?;
+
+    let kind = match patch.kind.as_deref() {
+        Some(raw) => normalize_kind(raw)?,
+        None => current.kind.clone(),
+    };
+    let text = match patch.text.as_deref() {
+        Some(raw) => normalize_text(raw)?,
+        None => current.text.clone(),
+    };
+    let lang = patch
+        .lang
+        .as_deref()
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| current.lang.clone());
+    let role = patch
+        .role
+        .as_deref()
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| current.role.clone());
+    let tags = match patch.tags.as_deref() {
+        Some(raw) => normalize_tags(Some(raw))?,
+        None => current.tags.clone(),
+    };
+    let tags = tags_json(&tags)?;
+    let favorite = i64::from(patch.favorite.unwrap_or(current.favorite));
+    let text_changed = text != current.text;
+
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute(
+        "UPDATE prompt_units
+            SET kind = ?2, text = ?3, lang = ?4, role = ?5, tags = ?6, favorite = ?7
+          WHERE id = ?1",
+        params![id, kind, text, lang, role, tags, favorite],
+    )?;
+    if text_changed {
+        transaction.execute(
+            "INSERT INTO prompt_unit_versions(unit_id, text, created_at) VALUES (?1, ?2, ?3)",
+            params![id, text, now_ms()],
+        )?;
+    }
+    transaction.commit()?;
+
+    prompt_unit_by_id(conn, id)
+}
+
+/// 論理削除する（`deleted_at` を立てるだけ。本文と版は残す）。
+pub fn delete_prompt_unit(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE prompt_units SET deleted_at = COALESCE(deleted_at, ?2) WHERE id = ?1",
+        params![id, now_ms()],
+    )?;
+    prompt_unit_by_id(conn, id)
+}
+
+/// 論理削除を戻す。
+pub fn restore_prompt_unit(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE prompt_units SET deleted_at = NULL WHERE id = ?1",
+        [id],
+    )?;
+    prompt_unit_by_id(conn, id)
+}
+
+/// 生成に使ったことを記録する（`usage_count` を 1 増やす）。
+pub fn record_prompt_unit_use(conn: &Connection, id: i64) -> Result<PromptUnit> {
+    prompt_unit_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE prompt_units SET usage_count = usage_count + 1 WHERE id = ?1",
+        [id],
+    )?;
+    prompt_unit_by_id(conn, id)
+}
+
+/// 本文の版を古い順に返す（現在の本文も最後の版として入っている）。
+pub fn list_prompt_unit_versions(
+    conn: &Connection,
+    unit_id: i64,
+) -> Result<Vec<PromptUnitVersion>> {
+    prompt_unit_by_id(conn, unit_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, unit_id, text, created_at FROM prompt_unit_versions
+          WHERE unit_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([unit_id], |row| {
+        Ok(PromptUnitVersion {
+            id: row.get(0)?,
+            unit_id: row.get(1)?,
+            text: row.get(2)?,
+            created_at: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// FTS5 trigram 用の検索語。3 文字未満は trigram が効かないので `None`。
+fn prompt_fts_query(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() < 3 {
+        return None;
+    }
+    // FTS の構文を壊す `"` は二重化して 1 つのフレーズとして扱う。
+    let mut cleaned = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if ch == '"' {
+            cleaned.push('"');
+        }
+        cleaned.push(ch);
+    }
+    Some(format!("\"{cleaned}\""))
+}
+
+fn prompt_unit_where(filter: &PromptUnitFilter) -> Result<(String, Vec<Value>)> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
+
+    if !filter.include_deleted {
+        clauses.push("u.deleted_at IS NULL".to_string());
+    }
+    if let Some(kind) = filter
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        clauses.push("u.kind = ?".to_string());
+        values.push(Value::Text(normalize_kind(kind)?));
+    }
+    for (column, value) in [
+        ("u.role = ?", filter.role.as_deref()),
+        ("u.lang = ?", filter.lang.as_deref()),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
+            clauses.push(column.to_string());
+            values.push(Value::Text(value.to_string()));
+        }
+    }
+    if let Some(favorite) = filter.favorite {
+        clauses.push("u.favorite = ?".to_string());
+        values.push(Value::Integer(i64::from(favorite)));
+    }
+    if filter.unused {
+        clauses.push("u.usage_count = 0".to_string());
+    }
+    if let Some(query) = filter
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        if let Some(match_query) = prompt_fts_query(query) {
+            clauses.push(
+                "u.id IN (SELECT rowid FROM prompt_units_fts
+                           WHERE prompt_units_fts MATCH ?)"
+                    .to_string(),
+            );
+            values.push(Value::Text(match_query));
+        } else if let Some(pattern) = search_pattern(Some(query)) {
+            // 2 文字以下（「髪」など）は trigram に載らないため LIKE で拾う。
+            clauses.push("u.text LIKE ? ESCAPE '\\'".to_string());
+            values.push(Value::Text(pattern));
+        }
+    }
+
+    let sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    Ok((sql, values))
+}
+
+/// 一覧（`query` があれば検索も兼ねる）。論理削除した候補は既定で除く。
+pub fn list_prompt_units(conn: &Connection, filter: &PromptUnitFilter) -> Result<PromptUnitPage> {
+    let (where_sql, values) = prompt_unit_where(filter)?;
+    let total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM prompt_units u{where_sql}"),
+        params_from_iter(values.iter()),
+        |row| row.get(0),
+    )?;
+
+    let limit = filter.limit.clamp(1, 1000);
+    let offset = filter.offset.max(0);
+    let sql = format!(
+        "SELECT {PROMPT_UNIT_COLUMNS} FROM prompt_units u{where_sql}
+          ORDER BY u.favorite DESC, u.created_at DESC, u.id DESC
+          LIMIT ? OFFSET ?"
+    );
+    let mut paged = values;
+    paged.push(Value::Integer(limit));
+    paged.push(Value::Integer(offset));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let units = stmt
+        .query_map(params_from_iter(paged.iter()), map_prompt_unit)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(PromptUnitPage { units, total })
+}
+
+/// 本文の部分一致検索。`filter.query` を上書きして一覧と同じ並びで返す。
+pub fn search_prompt_units(
+    conn: &Connection,
+    query: &str,
+    filter: &PromptUnitFilter,
+) -> Result<PromptUnitPage> {
+    let mut filter = filter.clone();
+    filter.query = Some(query.to_string());
+    list_prompt_units(conn, &filter)
+}
+
+// ---------------------------------------------------------------------------
+// コレクション（#132）
+// ---------------------------------------------------------------------------
+
+fn collection_item_count_sql(alias: &str) -> String {
+    format!(
+        "(SELECT COUNT(*) FROM collection_items ci
+            JOIN prompt_units u ON u.id = ci.unit_id
+           WHERE ci.collection_id = {alias}.id AND u.deleted_at IS NULL)"
+    )
+}
+
+fn map_collection(row: &Row<'_>) -> rusqlite::Result<Collection> {
+    Ok(Collection {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        deleted_at: row.get(3)?,
+        item_count: row.get(4)?,
+    })
+}
+
+fn collection_by_id(conn: &Connection, id: i64) -> Result<Collection> {
+    let sql = format!(
+        "SELECT c.id, c.name, c.created_at, c.deleted_at, {}
+           FROM collections c WHERE c.id = ?1",
+        collection_item_count_sql("c")
+    );
+    conn.query_row(&sql, [id], map_collection)
+        .optional()?
+        .ok_or(IndexError::CollectionNotFound(id))
+}
+
+fn normalize_collection_name(raw: &str) -> Result<String> {
+    let name = raw.trim().to_string();
+    if name.is_empty() {
+        return Err(IndexError::InvalidCollection(
+            "コレクション名が空です".to_string(),
+        ));
+    }
+    if name.chars().count() > COLLECTION_NAME_MAX {
+        return Err(IndexError::InvalidCollection(format!(
+            "コレクション名は {COLLECTION_NAME_MAX} 文字以内にしてください"
+        )));
+    }
+    Ok(name)
+}
+
+/// コレクションの一覧（新しく作った順）。`include_deleted` で論理削除も含める。
+pub fn list_collections(conn: &Connection, include_deleted: bool) -> Result<Vec<Collection>> {
+    let where_sql = if include_deleted {
+        ""
+    } else {
+        " WHERE c.deleted_at IS NULL"
+    };
+    let sql = format!(
+        "SELECT c.id, c.name, c.created_at, c.deleted_at, {}
+           FROM collections c{where_sql}
+          ORDER BY c.created_at DESC, c.id DESC",
+        collection_item_count_sql("c")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], map_collection)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn create_collection(conn: &Connection, name: &str) -> Result<Collection> {
+    let name = normalize_collection_name(name)?;
+    conn.execute(
+        "INSERT INTO collections(name, created_at) VALUES (?1, ?2)",
+        params![name, now_ms()],
+    )?;
+    collection_by_id(conn, conn.last_insert_rowid())
+}
+
+pub fn rename_collection(conn: &Connection, id: i64, name: &str) -> Result<Collection> {
+    collection_by_id(conn, id)?;
+    let name = normalize_collection_name(name)?;
+    conn.execute(
+        "UPDATE collections SET name = ?2 WHERE id = ?1",
+        params![id, name],
+    )?;
+    collection_by_id(conn, id)
+}
+
+/// 論理削除する。所属行は残すので、復元すれば元どおりになる。
+pub fn delete_collection(conn: &Connection, id: i64) -> Result<Collection> {
+    collection_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE collections SET deleted_at = COALESCE(deleted_at, ?2) WHERE id = ?1",
+        params![id, now_ms()],
+    )?;
+    collection_by_id(conn, id)
+}
+
+pub fn restore_collection(conn: &Connection, id: i64) -> Result<Collection> {
+    collection_by_id(conn, id)?;
+    conn.execute(
+        "UPDATE collections SET deleted_at = NULL WHERE id = ?1",
+        [id],
+    )?;
+    collection_by_id(conn, id)
+}
+
+/// コレクションの中身を `position` 順に返す。論理削除した候補は既定で除く。
+pub fn list_collection_units(
+    conn: &Connection,
+    collection_id: i64,
+    include_deleted: bool,
+) -> Result<Vec<PromptUnit>> {
+    collection_by_id(conn, collection_id)?;
+    let live = if include_deleted {
+        ""
+    } else {
+        " AND u.deleted_at IS NULL"
+    };
+    let sql = format!(
+        "SELECT {PROMPT_UNIT_COLUMNS}
+           FROM collection_items ci
+           JOIN prompt_units u ON u.id = ci.unit_id
+          WHERE ci.collection_id = ?1{live}
+          ORDER BY ci.position, ci.unit_id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([collection_id], map_prompt_unit)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 末尾に追加する。既に入っていれば何もしない。
+pub fn add_collection_item(conn: &Connection, collection_id: i64, unit_id: i64) -> Result<()> {
+    let collection = collection_by_id(conn, collection_id)?;
+    if collection.deleted_at.is_some() {
+        return Err(IndexError::CollectionNotFound(collection_id));
+    }
+    let unit = prompt_unit_by_id(conn, unit_id)?;
+    if unit.deleted_at.is_some() {
+        return Err(IndexError::InvalidPromptUnit(
+            "論理削除した候補はコレクションに追加できません".to_string(),
+        ));
+    }
+
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?1 AND unit_id = ?2",
+        params![collection_id, unit_id],
+        |row| row.get(0),
+    )?;
+    if exists > 0 {
+        return Ok(());
+    }
+    let position: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM collection_items WHERE collection_id = ?1",
+        [collection_id],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO collection_items(collection_id, unit_id, position) VALUES (?1, ?2, ?3)",
+        params![collection_id, unit_id, position],
+    )?;
+    Ok(())
+}
+
+/// コレクションから外す（所属行だけを消し、候補そのものは残す）。
+pub fn remove_collection_item(conn: &Connection, collection_id: i64, unit_id: i64) -> Result<()> {
+    collection_by_id(conn, collection_id)?;
+    conn.execute(
+        "DELETE FROM collection_items WHERE collection_id = ?1 AND unit_id = ?2",
+        params![collection_id, unit_id],
+    )?;
+    Ok(())
+}
+
+/// 渡された順に `position` を振り直す。含まれていない候補は末尾のまま残す。
+pub fn reorder_collection_items(
+    conn: &Connection,
+    collection_id: i64,
+    unit_ids: &[i64],
+) -> Result<()> {
+    collection_by_id(conn, collection_id)?;
+    let transaction = conn.unchecked_transaction()?;
+    for unit_id in unit_ids {
+        let exists: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?1 AND unit_id = ?2",
+            params![collection_id, unit_id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(IndexError::InvalidCollection(format!(
+                "候補 {unit_id} はコレクションに入っていません"
+            )));
+        }
+    }
+    for (position, unit_id) in unit_ids.iter().enumerate() {
+        transaction.execute(
+            "UPDATE collection_items SET position = ?3
+              WHERE collection_id = ?1 AND unit_id = ?2",
+            params![collection_id, unit_id, position as i64],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4258,7 +5465,7 @@ mod migration_tests {
         .unwrap();
 
         migrate(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 16);
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
 
         let table: i64 = conn
             .query_row(
@@ -4306,5 +5513,480 @@ mod migration_tests {
         let counts = favorite_file_counts(&conn).unwrap();
         assert_eq!(counts.all, 2);
         assert_eq!(counts.uncategorized, 1);
+    }
+
+    /// #118: 新規 DB は最新版で作られ、工房の表が揃う。
+    #[test]
+    fn new_database_is_created_at_latest_version() {
+        let conn = open_in_memory().unwrap();
+
+        assert_eq!(SCHEMA_VERSION, 19);
+        assert_eq!(schema_version(&conn).unwrap(), 19);
+
+        for table in [
+            "pl_batches",
+            "pl_items",
+            "pl_chunks",
+            "pl_bookmarks",
+            "pl_jobs",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{table} が作られていません");
+        }
+    }
+
+    /// #118: v16 の DB を開くと、既存の表に触らず工房の表だけが足される。
+    #[test]
+    fn v16_database_gains_prompt_lab_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '16')", [])
+            .unwrap();
+
+        migrate(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        for table in [
+            "pl_batches",
+            "pl_items",
+            "pl_chunks",
+            "pl_bookmarks",
+            "pl_jobs",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{table} が作られていません");
+        }
+
+        // 工房の子テーブルは親を消すと消える（`ON DELETE CASCADE`）。
+        for (table, parent) in [
+            ("pl_items", "pl_batches"),
+            ("pl_chunks", "pl_items"),
+            ("pl_bookmarks", "pl_items"),
+            ("pl_jobs", "pl_items"),
+        ] {
+            let cascades: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM pragma_foreign_key_list('{table}') \
+                              WHERE \"table\" = ?1 AND on_delete = 'CASCADE'"
+                    ),
+                    [parent],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(cascades, 1, "{table} -> {parent} が CASCADE ではありません");
+        }
+    }
+
+    /// #118: v16 → v17 の移行で既存テーブルの行が消えない。
+    #[test]
+    fn v16_migration_keeps_existing_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '16')", [])
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+       VALUES ('r', 'r', 'r', 1, 1, 0);
+       INSERT INTO works(root_id, rel_path, title, kind, cover_file_id, file_count, total_bytes, mtime, created_at, updated_at)
+       VALUES (1, 'w', 'w', 'image', NULL, 1, 1, 0, 0, 0);
+       INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+       VALUES (1, 'w/a.png', 'a.png', 'image', 1, 0, 1);
+       INSERT INTO tags(name, color, created_at) VALUES ('tag', '#000000', 0);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        let (roots, works, files, tags): (i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM roots),
+                        (SELECT COUNT(*) FROM works),
+                        (SELECT COUNT(*) FROM files),
+                        (SELECT COUNT(*) FROM tags)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((roots, works, files, tags), (1, 1, 1, 1));
+
+        let (name, favorite): (String, i64) = conn
+            .query_row("SELECT name, favorite FROM files", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(name, "a.png");
+        assert_eq!(favorite, 1, "既存の列の値は変わらない");
+    }
+
+    /// #118: 工房テーブルの基本 CRUD と、親削除に追随する削除。
+    #[test]
+    fn prompt_lab_tables_support_basic_crud() {
+        let conn = open_in_memory().unwrap();
+
+        // 作成: バッチ → 項目 → チャンク・ブックマーク・ジョブ
+        conn.execute(
+            "INSERT INTO pl_batches(root_path, batch, created_at) VALUES (?1, ?2, ?3)",
+            params!["D:/synthetic/root", "batch-a", 1_000_i64],
+        )
+        .unwrap();
+        let batch_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO pl_items(
+               batch_id, name, prompt, clip_path, thumb_key, ref, face_sim, mtime, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                batch_id,
+                "item-1",
+                "synthetic prompt",
+                "clips/item-1.mp4",
+                "thumb/item-1",
+                "ref-1",
+                0.75_f64,
+                1_234_i64,
+                1_000_i64
+            ],
+        )
+        .unwrap();
+        let item_id = conn.last_insert_rowid();
+
+        for (position, text, role, weight) in [
+            (0_i64, "synthetic chunk", "positive", 1.0_f64),
+            (1_i64, "synthetic negative", "negative", 0.5_f64),
+        ] {
+            conn.execute(
+                "INSERT INTO pl_chunks(item_id, position, text, role, weight)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![item_id, position, text, role, weight],
+            )
+            .unwrap();
+        }
+
+        conn.execute(
+            "INSERT INTO pl_bookmarks(
+               name, source_item_id, negative, chunks_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                "bookmark-1",
+                item_id,
+                0_i64,
+                r#"[{"role":"positive","text":"synthetic chunk","weight":1.0}]"#,
+                1_000_i64,
+                1_000_i64
+            ],
+        )
+        .unwrap();
+        let bookmark_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO pl_jobs(
+               item_id, state, progress, stage, params_json, results_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                item_id,
+                "queued",
+                0.0_f64,
+                "waiting",
+                r#"{"steps":4}"#,
+                Option::<String>::None,
+                1_000_i64
+            ],
+        )
+        .unwrap();
+        let job_id = conn.last_insert_rowid();
+
+        // 読み出し
+        let (prompt, face_sim): (String, f64) = conn
+            .query_row(
+                "SELECT prompt, face_sim FROM pl_items WHERE id = ?1",
+                [item_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(prompt, "synthetic prompt");
+        assert_eq!(face_sim, 0.75);
+
+        let chunks: Vec<(i64, String, f64)> = conn
+            .prepare(
+                "SELECT position, text, weight FROM pl_chunks WHERE item_id = ?1 ORDER BY position",
+            )
+            .unwrap()
+            .query_map([item_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            chunks,
+            vec![
+                (0, "synthetic chunk".to_string(), 1.0),
+                (1, "synthetic negative".to_string(), 0.5),
+            ]
+        );
+
+        // 更新
+        conn.execute(
+            "UPDATE pl_items SET prompt = ?1 WHERE id = ?2",
+            params!["updated prompt", item_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE pl_chunks SET weight = ?1 WHERE item_id = ?2 AND position = 0",
+            params![2.0_f64, item_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE pl_bookmarks SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params!["bookmark-1-edited", 2_000_i64, bookmark_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE pl_jobs SET state = 'done', progress = 1.0, finished_at = ?1 WHERE id = ?2",
+            params![2_000_i64, job_id],
+        )
+        .unwrap();
+
+        let (prompt, state, progress, finished): (String, String, f64, i64) = conn
+            .query_row(
+                "SELECT i.prompt, j.state, j.progress, j.finished_at
+                   FROM pl_items i JOIN pl_jobs j ON j.item_id = i.id
+                  WHERE j.id = ?1",
+                [job_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(prompt, "updated prompt");
+        assert_eq!(state, "done");
+        assert_eq!(progress, 1.0);
+        assert_eq!(finished, 2_000);
+
+        // 一意制約（root_path + batch）
+        assert!(
+            conn.execute(
+                "INSERT INTO pl_batches(root_path, batch, created_at) VALUES (?1, ?2, ?3)",
+                params!["D:/synthetic/root", "batch-a", 3_000_i64],
+            )
+            .is_err(),
+            "同じ root_path + batch は作れない"
+        );
+
+        // 削除: 項目を消すと子の行も消える
+        conn.execute("DELETE FROM pl_items WHERE id = ?1", [item_id])
+            .unwrap();
+        for table in ["pl_chunks", "pl_bookmarks", "pl_jobs"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table} は項目の削除に追随する");
+        }
+
+        // バッチを消すと項目も消える
+        conn.execute(
+            "INSERT INTO pl_items(batch_id, name, prompt, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![batch_id, "item-2", "synthetic prompt 2", 4_000_i64],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM pl_batches WHERE id = ?1", [batch_id])
+            .unwrap();
+        let items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pl_items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(items, 0, "バッチの削除で項目も消える");
+    }
+
+    /// #132: v17 の DB を開くと v18 になり、プロンプト候補の表と FTS が足される。
+    /// 既存の工房テーブル（`pl_*`）の行は消えない。
+    #[test]
+    fn v17_database_gains_prompt_unit_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '17')", [])
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO pl_batches(root_path, batch, created_at)
+             VALUES ('synthetic/root', 'batch', 1);
+             INSERT INTO pl_items(batch_id, name, prompt, created_at)
+             VALUES (1, 'item', 'synthetic prompt', 1);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        for table in [
+            "prompt_units",
+            "prompt_unit_versions",
+            "prompt_units_fts",
+            "collections",
+            "collection_items",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{table} が作られていません");
+        }
+        for trigger in [
+            "prompt_units_fts_ai",
+            "prompt_units_fts_ad",
+            "prompt_units_fts_au",
+        ] {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                    [trigger],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "{trigger} が作られていません");
+        }
+
+        let fts_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master
+                  WHERE type = 'table' AND name = 'prompt_units_fts'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            fts_sql.contains("trigram"),
+            "FTS は trigram トークナイザで作る: {fts_sql}"
+        );
+
+        let pl_items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pl_items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(pl_items, 1, "既存の工房データは残る");
+
+        // 新規作成した候補が FTS に載り、すぐ検索できる。
+        conn.execute(
+            "INSERT INTO prompt_units(kind, text, lang, role, tags, favorite, usage_count, created_at)
+             VALUES ('phrase', 'ポニーテール、長い黒髪', 'ja', 'hair', '[]', 0, 0, 1)",
+            [],
+        )
+        .unwrap();
+        let hit: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM prompt_units_fts WHERE prompt_units_fts MATCH ?1",
+                [r#""ポニー""#],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hit, 1, "INSERT 時に FTS へ同期される");
+    }
+
+    /// #149: v18 の `files.favorite` とフォルダ所属を `favorite_paths` へ移す。
+    /// お気に入りが 0 件でもエラーにならない。
+    #[test]
+    fn v18_database_backfills_favorite_paths() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17, SCHEMA_V18,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '18')", [])
+            .unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+               VALUES ('C:\Synthetic\Root', 'C:\Synthetic\Root', 'root', 1, 1, 0);
+               INSERT INTO works(root_id, rel_path, title, kind, cover_file_id,
+                                 file_count, total_bytes, mtime, created_at, updated_at)
+               VALUES (1, 'w', 'w', 'image', NULL, 2, 2, 0, 0, 0);
+               INSERT INTO favorite_folders(parent_id, name, sort_order, created_at)
+               VALUES (NULL, 'mio', 0, 0);
+               INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+               VALUES (1, 'w/a.png', 'a.png', 'image', 1, 0, 1);
+               INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+               VALUES (1, 'w/b.png', 'b.png', 'image', 1, 0, 0);
+               INSERT INTO favorite_folder_items(folder_id, file_id, created_at)
+               VALUES (1, 1, 0);"#,
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let expected = normalize_path_text(r"C:\Synthetic\Root\w\a.png");
+        let (path, path_key, folder_id, file_id): (String, String, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT path, path_key, folder_id, file_id FROM favorite_paths",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(path, expected, "絶対パスを正規化して保存する");
+        assert_eq!(path_key, expected.to_lowercase(), "照合キーは小文字");
+        assert_eq!(folder_id, Some(1));
+        assert_eq!(file_id, Some(1), "現在の索引行にリンクする");
+
+        let path_folders: Vec<(String, i64)> = conn
+            .prepare("SELECT path, folder_id FROM favorite_path_folders")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(path_folders, vec![(expected, 1)]);
+
+        // お気に入り 0 件の DB でも移行は成功する。
+        let empty = Connection::open_in_memory().unwrap();
+        configure(&empty).unwrap();
+        for batch in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5] {
+            empty.execute_batch(batch).unwrap();
+        }
+        empty
+            .execute("INSERT INTO meta(key, value) VALUES ('version', '5')", [])
+            .unwrap();
+        migrate(&empty).unwrap();
+        assert_eq!(schema_version(&empty).unwrap(), SCHEMA_VERSION);
+        let count: i64 = empty
+            .query_row("SELECT COUNT(*) FROM favorite_paths", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }

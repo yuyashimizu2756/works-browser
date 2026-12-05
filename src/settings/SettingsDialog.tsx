@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { getVersion } from '@tauri-apps/api/app'
 import { isTauri } from '@tauri-apps/api/core'
@@ -8,9 +8,11 @@ import {
   Copy,
   Eye,
   Film,
+  FlaskConical,
   FolderPlus,
   HardDrive,
   Info,
+  LayoutTemplate,
   RefreshCw,
   Settings2,
   ShieldCheck,
@@ -39,22 +41,38 @@ import type {
   MetaIndexSummary,
   MetaProgress,
   MetaReport,
+  PromptRootSummary,
+  PromptScanSummary,
   SettingsPatch,
+  TemplateEntry,
 } from '../api'
 import { describeError, formatBytes, formatCount, formatDate } from '../lib/format'
-import { comfySettingsPatch } from '../library/comfy'
+import {
+  comfySettingsPatch,
+  comfyStatusLabel,
+  comfyStatusReason,
+  COMFY_STATUS_DEBOUNCE_MS,
+  lastComfyStatus,
+  rememberComfyStatus,
+} from '../library/comfy'
 import { pickFolders } from '../library/rootPicker'
+import { applyPromptScan, failPromptScan } from '../promptlab/promptScan'
+import { TemplatePickerDialog } from '../promptlab/TemplatePickerDialog'
+import { templateStemFromPath } from '../promptlab/templates'
 import {
   cacheUsagePercent,
   DEFAULT_CACHE_LIMIT_MB,
   DEFAULT_EXCLUDE_PATTERNS,
   excludePatternsToText,
+  mergePromptRoots,
   normalizeCacheLimitMb,
   normalizeQuality,
   openSettingsFromUrl,
   parseExcludePatterns,
+  promptBatchHint,
   QUALITY_MAX,
   QUALITY_MIN,
+  removePromptRoot,
 } from './model'
 import { setRememberVolume as persistRememberVolume } from './playback'
 
@@ -79,7 +97,14 @@ const FALLBACK_SETTINGS: AppSettings = {
     show_intermediate_files: false,
     comfy_url: 'http://127.0.0.1:8188',
     comfy_workflows_dir: '',
+    comfy_output_dir: '',
+    comfy_template_path: '',
+    comfy_template_dir: '',
+    comfy_ref_image: '',
+    comfy_ref_image2: '',
+    comfy_demo: true,
     last_favorite_folder: null,
+    prompt_roots: [],
   },
   config_path: '%APPDATA%\\works-browser\\config.json',
   roots: [],
@@ -160,10 +185,25 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [rememberVolume, setRememberVolume] = useState(false)
   // #46: 中間ファイル（`segments/` の素材）も表示するか（既定 OFF）
   const [showIntermediate, setShowIntermediate] = useState(false)
+  // #116: プロンプト工房のライブラリ（索引 DB の roots とは独立）
+  const [promptRoots, setPromptRoots] = useState<string[]>([])
+  const [promptScan, setPromptScan] = useState<PromptScanSummary | null>(null)
+  const [promptScanning, setPromptScanning] = useState(false)
   // #73: ComfyUI 連携
   const [comfyUrl, setComfyUrl] = useState('http://127.0.0.1:8188')
   const [comfyWorkflowsDir, setComfyWorkflowsDir] = useState('')
-  const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(null)
+  const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(() => lastComfyStatus())
+  const [comfyChecking, setComfyChecking] = useState(false)
+  /** #136: 遅れて返った古い結果で新しい結果を上書きしないための連番。 */
+  const comfyStatusSeq = useRef(0)
+  // #123: H3 の生成（結果フォルダ・テンプレート・参照画像・DEMO）
+  const [comfyOutputDir, setComfyOutputDir] = useState('')
+  const [comfyTemplateDir, setComfyTemplateDir] = useState('')
+  // #139: テンプレート選択モーダル（工房と共用）。
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
+  const [comfyRefImage, setComfyRefImage] = useState('')
+  const [comfyRefImage2, setComfyRefImage2] = useState('')
+  const [comfyDemo, setComfyDemo] = useState(true)
   // #60: 生成情報の索引と付与率
   const [metaReport, setMetaReport] = useState<MetaReport | null>(null)
   const [metaProgress, setMetaProgress] = useState<MetaProgress | null>(null)
@@ -197,9 +237,47 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setShowIntermediate(next.config.show_intermediate_files)
     setComfyUrl(next.config.comfy_url)
     setComfyWorkflowsDir(next.config.comfy_workflows_dir)
+    setPromptRoots(next.config.prompt_roots ?? [])
+    setComfyOutputDir(next.config.comfy_output_dir)
+    setComfyTemplateDir(next.config.comfy_template_dir)
+    setComfyRefImage(next.config.comfy_ref_image)
+    setComfyRefImage2(next.config.comfy_ref_image2)
+    setComfyDemo(next.config.comfy_demo)
     // 保存済みの音量設定を次回の再生に効かせる
     persistRememberVolume(next.config.remember_volume)
   }, [])
+
+  /**
+   * #116: プロンプトルートを走査して件数を更新する。
+   *
+   * Rust は `config.json` の `prompt_roots` を読むので、設定を保存した後に呼ぶ。
+   * 走査はワーカースレッドなので、ここで UI が固まることはない。
+   * #152: 結果は工房と共有する（`promptScan` ストアへも渡す）。
+   */
+  const refreshPromptScan = useCallback(
+    async (roots: readonly string[]): Promise<PromptScanSummary | null> => {
+      if (roots.length === 0) {
+        setPromptScan(null)
+        applyPromptScan(null)
+        return null
+      }
+      setPromptScanning(true)
+      try {
+        const summary = await api.scanPromptRoots()
+        setPromptScan(summary)
+        applyPromptScan(summary)
+        return summary
+      } catch (cause) {
+        setPromptScan(null)
+        failPromptScan(cause)
+        if (isTauri()) setError(describeError(cause))
+        return null
+      } finally {
+        setPromptScanning(false)
+      }
+    },
+    [],
+  )
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -213,6 +291,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         .metaReport()
         .then(setMetaReport)
         .catch(() => undefined)
+      // #116: 開いた時点の件数を出す（ルート未設定なら走査しない）
+      void refreshPromptScan(next.config.prompt_roots ?? [])
     } catch (cause) {
       // Tauri 未接続（headless / ブラウザ単体）でも画面は表示する。
       // 接続できないこと自体は上の案内文で伝えるので、生のエラーは出さない。
@@ -221,7 +301,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     } finally {
       setLoading(false)
     }
-  }, [applySettings])
+  }, [applySettings, refreshPromptScan])
 
   useEffect(() => {
     if (!open) return
@@ -242,10 +322,20 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       rememberVolume !== config.remember_volume ||
       showIntermediate !== config.show_intermediate_files ||
       comfyUrl.trim() !== config.comfy_url ||
-      comfyWorkflowsDir.trim() !== config.comfy_workflows_dir
+      comfyWorkflowsDir.trim() !== config.comfy_workflows_dir ||
+      comfyOutputDir.trim() !== config.comfy_output_dir ||
+      comfyTemplateDir.trim() !== config.comfy_template_dir ||
+      comfyRefImage.trim() !== config.comfy_ref_image ||
+      comfyRefImage2.trim() !== config.comfy_ref_image2 ||
+      comfyDemo !== config.comfy_demo
     )
   }, [
     cacheLimit,
+    comfyDemo,
+    comfyOutputDir,
+    comfyRefImage,
+    comfyRefImage2,
+    comfyTemplateDir,
     comfyUrl,
     comfyWorkflowsDir,
     excludeText,
@@ -262,7 +352,6 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setSaving(true)
     setError(null)
     setNotice(null)
-    setComfyStatus(null)
     try {
       const nextPatterns = parseExcludePatterns(excludeText)
       const patch: SettingsPatch = {
@@ -275,6 +364,11 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         remember_volume: rememberVolume,
         show_intermediate_files: showIntermediate,
         ...comfySettingsPatch(comfyUrl, comfyWorkflowsDir),
+        comfy_output_dir: comfyOutputDir.trim(),
+        comfy_template_dir: comfyTemplateDir.trim(),
+        comfy_ref_image: comfyRefImage.trim(),
+        comfy_ref_image2: comfyRefImage2.trim(),
+        comfy_demo: comfyDemo,
       }
       const next = await api.updateSettings(patch)
       applySettings(next)
@@ -303,6 +397,11 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     applySettings,
     backgroundThumbs,
     cacheLimit,
+    comfyDemo,
+    comfyOutputDir,
+    comfyRefImage,
+    comfyRefImage2,
+    comfyTemplateDir,
     comfyUrl,
     comfyWorkflowsDir,
     excludeText,
@@ -314,6 +413,32 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     showIntermediate,
     startHidden,
   ])
+
+  // -------------------------------------------------------------------------
+  // #139: H3 テンプレートの選択（工房と共用のモーダル）
+  // -------------------------------------------------------------------------
+
+  const openTemplatePicker = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      // 一覧は config.json を読むので、入力中の置き場を先に保存してから開く。
+      const next = await api.updateSettings({ comfy_template_dir: comfyTemplateDir.trim() })
+      setSettings((previous) => ({ ...previous, config: next.config }))
+      setComfyTemplateDir(next.config.comfy_template_dir)
+      setTemplatePickerOpen(true)
+    } catch (cause) {
+      setError(describeError(cause))
+    }
+  }, [comfyTemplateDir])
+
+  const handleTemplateSelected = useCallback((entry: TemplateEntry) => {
+    setSettings((previous) => ({
+      ...previous,
+      config: { ...previous.config, comfy_template_path: entry.path },
+    }))
+    setNotice(`テンプレートを「${entry.label}」に切り替えました（選択は保存済み）`)
+  }, [])
 
   // -------------------------------------------------------------------------
   // ルート（即時反映）
@@ -409,6 +534,85 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   )
 
   // -------------------------------------------------------------------------
+  // プロンプト工房（#116・索引 DB とは独立）
+  // -------------------------------------------------------------------------
+
+  const savePromptRoots = useCallback(
+    async (nextRoots: string[], message: string) => {
+      const next = await api.updateSettings({ prompt_roots: nextRoots })
+      setSettings(next)
+      setPromptRoots(next.config.prompt_roots ?? [])
+      setNotice(message)
+      const summary = await refreshPromptScan(next.config.prompt_roots ?? [])
+      if (summary) {
+        setNotice(
+          `${message}（項目 ${formatCount(summary.totals.items)} 件 / クリップ ${formatCount(
+            summary.totals.clips,
+          )} 本）`,
+        )
+      }
+    },
+    [refreshPromptScan],
+  )
+
+  const addPromptRoots = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    setBusy('フォルダを選択しています…')
+    try {
+      const paths = await pickFolders()
+      if (paths.length === 0) return
+      const merged = mergePromptRoots(promptRoots, paths)
+      if (merged.length === promptRoots.length) {
+        setNotice('選択したフォルダは既に追加されています')
+        return
+      }
+      setBusy('プロンプトルートを保存しています…')
+      await savePromptRoots(merged, 'プロンプトルートを追加しました')
+    } catch (cause) {
+      setError(describeError(cause))
+    } finally {
+      setBusy(null)
+    }
+  }, [promptRoots, savePromptRoots])
+
+  const removePromptRootEntry = useCallback(
+    async (path: string) => {
+      setError(null)
+      setNotice(null)
+      setBusy('プロンプトルートを更新しています…')
+      try {
+        await savePromptRoots(
+          removePromptRoot(promptRoots, path),
+          'プロンプトルートを削除しました',
+        )
+      } catch (cause) {
+        setError(describeError(cause))
+      } finally {
+        setBusy(null)
+      }
+    },
+    [promptRoots, savePromptRoots],
+  )
+
+  const rescanPromptRoots = useCallback(async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      const summary = await refreshPromptScan(promptRoots)
+      if (summary) {
+        setNotice(
+          `プロンプトを走査しました（項目 ${formatCount(summary.totals.items)} 件 / クリップ ${formatCount(
+            summary.totals.clips,
+          )} 本）`,
+        )
+      }
+    } catch (cause) {
+      setError(describeError(cause))
+    }
+  }, [promptRoots, refreshPromptScan])
+
+  // -------------------------------------------------------------------------
   // ffmpeg・キャッシュ
   // -------------------------------------------------------------------------
 
@@ -427,29 +631,40 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     }
   }, [ffmpegPath])
 
-  // #73: ComfyUI の接続確認。Rust は設定値だけを使うので、入力中の値を
-  // 先に保存してから `GET /system_stats` を叩く（他の編集中の項目は触らない）。
+  // #136: ComfyUI の接続確認。入力中の URL を渡して確認だけ行う（保存はしない）。
+  // ネットワークは Rust 側の別スレッドで走るので、UI はブロックしない。
   const checkComfy = useCallback(async () => {
-    setError(null)
-    setNotice(null)
-    setComfyStatus(null)
-    setBusy('ComfyUI に接続しています…')
+    const seq = ++comfyStatusSeq.current
+    const url = comfyUrl.trim()
+    setComfyChecking(true)
     try {
-      const next = await api.updateSettings(comfySettingsPatch(comfyUrl, comfyWorkflowsDir))
-      // applySettings は使わない（編集中の除外パターン等を巻き戻さない）
-      setSettings(next)
-      setComfyUrl(next.config.comfy_url)
-      setComfyWorkflowsDir(next.config.comfy_workflows_dir)
-      const status = await api.comfyCheck()
-      setComfyStatus(status)
-      if (status.ok) setNotice(status.message)
-      else setError(status.message)
+      const status = await api.comfyStatus(url)
+      rememberComfyStatus(status)
+      if (seq === comfyStatusSeq.current) setComfyStatus(status)
     } catch (cause) {
-      setError(describeError(cause))
+      if (seq === comfyStatusSeq.current) {
+        setComfyStatus({
+          ok: false,
+          kind: 'error',
+          url,
+          version: null,
+          message: describeError(cause),
+        })
+      }
     } finally {
-      setBusy(null)
+      if (seq === comfyStatusSeq.current) setComfyChecking(false)
     }
-  }, [comfyUrl, comfyWorkflowsDir])
+  }, [comfyUrl])
+
+  // 設定画面を開いたとき / URL を変えたときは、デバウンスして 1 回だけ確認する
+  // （ポーリングはしない）。
+  useEffect(() => {
+    if (!open || loading || offline) return
+    const timer = window.setTimeout(() => {
+      void checkComfy()
+    }, COMFY_STATUS_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [open, loading, offline, comfyUrl, checkComfy])
 
   const clearCache = useCallback(async () => {
     if (!confirmClearCache) {
@@ -474,6 +689,15 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   }, [confirmClearCache])
 
   const usagePercent = cacheUsagePercent(settings.cache.bytes, settings.cache.limit_bytes)
+
+  // #116: ルートのパス → 走査結果（欠損表示に使う）
+  const promptScanByPath = useMemo(() => {
+    const map = new Map<string, PromptRootSummary>()
+    for (const root of promptScan?.roots ?? []) {
+      map.set(root.path.toLowerCase(), root)
+    }
+    return map
+  }, [promptScan])
 
   // -------------------------------------------------------------------------
   // 生成情報の索引（#60）
@@ -710,6 +934,157 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   </li>
                 ))}
               </ul>
+            )}
+
+            {confirmDeleteRoot !== null && (
+              <p
+                className="m-0 rounded-lg border border-warning/45 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                role="alert"
+              >
+                お気に入りはパス基準で保持されます（同じパスのルートを追加し直すと自動で復元されます）。もう一度「本当に削除」を押すと索引を削除します。
+              </p>
+            )}
+          </section>
+
+          <Separator />
+
+          {/* プロンプト工房（#116: 索引 DB の roots とは独立） */}
+          <section className="flex flex-col gap-2.5" aria-label="プロンプトルート">
+            <SectionTitle icon={<FlaskConical className="size-3.5" />} title="プロンプト工房" />
+            <p className="m-0 text-xs text-muted-foreground">
+              H3 のバッチフォルダ（<code>prompts/&lt;id&gt;.txt</code> +{' '}
+              <code>clips/&lt;id&gt;_*.mp4</code> + <code>index.json</code>
+              ）を読みます。ルート自身・直下・直下の子の直下（2 階層）まで探すので、
+              <code>ai\mio</code> のようなグループフォルダを指定できます。隠しフォルダと{' '}
+              <code>target</code> / <code>node_modules</code> は除きます。ライブラリの索引（上の走査ルート）とは別で、作品・ファイルの一覧は増えません。
+            </p>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="sm" onClick={() => void addPromptRoots()} disabled={busy !== null}>
+                <FolderPlus data-icon="inline-start" />
+                フォルダを選んで追加
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void rescanPromptRoots()}
+                disabled={busy !== null || promptScanning || promptRoots.length === 0}
+              >
+                <RefreshCw
+                  data-icon="inline-start"
+                  className={promptScanning ? 'animate-spin' : undefined}
+                />
+                再走査
+              </Button>
+            </div>
+
+            {promptRoots.length === 0 ? (
+              <p className="m-0 rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                プロンプトルートは未設定です。
+              </p>
+            ) : (
+              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                {promptRoots.map((path) => {
+                  const result = promptScanByPath.get(path.toLowerCase())
+                  return (
+                    <li
+                      key={path}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-2.5 py-2"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <code className="text-xs break-all text-foreground">{path}</code>
+                        {result ? (
+                          result.exists ? (
+                            <>
+                              <p className="m-0 text-xs text-muted-foreground">
+                                バッチ {formatCount(result.counts.batches)} / 項目{' '}
+                                {formatCount(result.counts.items)} / プロンプト{' '}
+                                {formatCount(result.counts.prompts)} / クリップ{' '}
+                                {formatCount(result.counts.clips)}
+                              </p>
+                              {result.batches.length > 0 && (
+                                <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+                                  <span>
+                                    見つかったバッチ（先頭 {result.batches.length} 件
+                                    {result.counts.batches > result.batches.length
+                                      ? ` / 全 ${formatCount(result.counts.batches)} 件`
+                                      : ''}
+                                    ）
+                                  </span>
+                                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                                    {result.batches.map((batch) => (
+                                      <li key={batch}>
+                                        <code className="break-all">{batch}</code>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {result.counts.batches === 0 && (
+                                <p className="m-0 text-xs text-warning">
+                                  {promptBatchHint(result.counts)}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="m-0 text-xs text-warning">
+                              {result.error ?? 'フォルダが見つかりません'}
+                            </p>
+                          )
+                        ) : (
+                          <p className="m-0 text-xs text-muted-foreground">
+                            {promptScanning ? '走査しています…' : 'まだ走査していません'}
+                          </p>
+                        )}
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => void removePromptRootEntry(path)}
+                        title="プロンプトルートから削除"
+                        disabled={busy !== null}
+                      >
+                        <Trash2 data-icon="inline-start" />
+                        削除
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+
+            {promptScan && (
+              <div className="rounded-lg border border-border bg-muted/25 px-2.5 py-2 text-xs">
+                <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                  <span>
+                    バッチ <strong>{formatCount(promptScan.totals.batches)}</strong>
+                  </span>
+                  <span>
+                    項目 <strong>{formatCount(promptScan.totals.items)}</strong>
+                  </span>
+                  <span>
+                    プロンプト <strong>{formatCount(promptScan.totals.prompts)}</strong>
+                  </span>
+                  <span>
+                    クリップ <strong>{formatCount(promptScan.totals.clips)}</strong>
+                  </span>
+                  <span>
+                    ref <strong>{formatCount(promptScan.totals.with_ref)}</strong>
+                  </span>
+                  <span>
+                    face_sim <strong>{formatCount(promptScan.totals.with_face_sim)}</strong>
+                  </span>
+                </p>
+                <p className="m-0 mt-1 text-muted-foreground">
+                  欠損: プロンプト {formatCount(promptScan.totals.missing_prompts)} / クリップ{' '}
+                  {formatCount(promptScan.totals.missing_clips)} / 空プロンプト{' '}
+                  {formatCount(promptScan.totals.empty_prompts)} / 欠損ルート{' '}
+                  {formatCount(promptScan.missing_roots)}（{formatCount(promptScan.duration_ms)} ms）
+                </p>
+                {promptScan.errors.length > 0 && (
+                  <p className="m-0 mt-1 break-all text-warning">{promptScan.errors[0]}</p>
+                )}
+              </div>
             )}
           </section>
 
@@ -994,7 +1369,6 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                 spellCheck={false}
                 onChange={(event) => {
                   setComfyWorkflowsDir(event.target.value)
-                  setComfyStatus(null)
                 }}
               />
             </label>
@@ -1004,33 +1378,159 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
               （ComfyUI の <code className="rounded bg-muted px-1">user/default/workflows</code>）。
               空欄なら保存せず、API 形式のコピーだけを使えます。
             </p>
+            {/* #136: 接続状態（開いたとき / URL 変更時に自動で 1 回確認） */}
+            <div
+              className="rounded-lg border border-border bg-muted/25 px-2.5 py-2 text-xs"
+              aria-live="polite"
+            >
+              <p className="m-0 flex flex-wrap items-center gap-1.5">
+                <span className="text-muted-foreground">接続状態:</span>
+                {!comfyStatus && comfyChecking ? (
+                  <span className="flex items-center gap-1 text-muted-foreground">
+                    <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
+                    確認しています…
+                  </span>
+                ) : (
+                  <>
+                    <Badge
+                      variant={comfyStatus?.ok ? 'default' : comfyStatus ? 'destructive' : 'outline'}
+                    >
+                      {comfyStatusLabel(comfyStatus)}
+                    </Badge>
+                    {comfyStatus && !comfyStatus.ok && (
+                      <span className="text-[var(--destructive)]">
+                        {comfyStatusReason(comfyStatus.kind)}
+                      </span>
+                    )}
+                    {comfyChecking && comfyStatus && (
+                      <RefreshCw
+                        className="size-3 animate-spin text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </>
+                )}
+              </p>
+              {comfyStatus ? (
+                <p
+                  className={`mt-1 mb-0 text-xs ${
+                    comfyStatus.ok ? 'text-[var(--success)]' : 'text-muted-foreground'
+                  }`}
+                  role="status"
+                >
+                  {comfyStatus.message}
+                </p>
+              ) : (
+                !comfyChecking && (
+                  <p className="mt-1 mb-0 text-xs text-muted-foreground">
+                    まだ確認していません（URL を入れると自動で確認します）。
+                  </p>
+                )
+              )}
+            </div>
+            <div className="mt-1 flex flex-col gap-1.5 rounded-md border border-border/60 p-2">
+              <p className="m-0 text-xs font-medium text-foreground">H3 生成（プロンプト工房）</p>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">出力フォルダ</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyOutputDir}
+                  placeholder="例: output\lab"
+                  aria-label="生成結果の保存先フォルダ"
+                  spellCheck={false}
+                  onChange={(event) => setComfyOutputDir(event.target.value)}
+                />
+              </label>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">置き場</span>
+                <Input
+                  className="min-w-0 flex-1 bg-black/25"
+                  value={comfyTemplateDir}
+                  placeholder="例: templates\h3"
+                  aria-label="H3 テンプレートの置き場"
+                  spellCheck={false}
+                  onChange={(event) => setComfyTemplateDir(event.target.value)}
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void openTemplatePicker()}
+                  disabled={offline}
+                  title="置き場を保存してから、工房と同じテンプレート選択モーダルを開きます"
+                  aria-label="テンプレートを選ぶ"
+                >
+                  <LayoutTemplate data-icon="inline-start" />
+                  テンプレートを選ぶ…
+                </Button>
+                <span className="text-muted-foreground">
+                  選択中:{' '}
+                  {settings.config.comfy_template_path
+                    ? templateStemFromPath(settings.config.comfy_template_path)
+                    : '未設定'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <label className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                  <span className="w-24 flex-none text-muted-foreground">参照 1</span>
+                  <Input
+                    className="min-w-0 flex-1 bg-black/25"
+                    value={comfyRefImage}
+                    placeholder="ref_image_1.png"
+                    aria-label="H3 の 1 枚目の参照画像"
+                    spellCheck={false}
+                    onChange={(event) => setComfyRefImage(event.target.value)}
+                  />
+                </label>
+                <label className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                  <span className="w-16 flex-none text-muted-foreground">参照 2</span>
+                  <Input
+                    className="min-w-0 flex-1 bg-black/25"
+                    value={comfyRefImage2}
+                    placeholder="任意"
+                    aria-label="H3 の 2 枚目の参照画像"
+                    spellCheck={false}
+                    onChange={(event) => setComfyRefImage2(event.target.value)}
+                  />
+                </label>
+              </div>
+              <label className="flex items-start gap-2 text-xs">
+                <Checkbox
+                  checked={comfyDemo}
+                  aria-label="DEMO 生成を使う"
+                  onCheckedChange={(value) => setComfyDemo(value === true)}
+                />
+                <span>
+                  DEMO 生成を使う（GPU が無い環境向け。進捗だけ動き、結果ファイルは作りません）
+                </span>
+              </label>
+              <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+                置き場の直下と <code className="rounded bg-muted px-1">advanced/</code> の{' '}
+                <code className="rounded bg-muted px-1">*.json</code> を一覧します。工房と同じ
+                モーダルで、検索・傾向（label / tags / note）・サンプル（既定は非表示）を確認して
+                選べます。選ぶとテンプレートのパスを保存し、次回起動でも同じ選択が残ります。
+                meta が無い・壊れている場合も一覧は表示されます。
+              </p>
+              <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+                テンプレートは H3（ref2v）の API 形式 JSON です。プロンプト・サイズ・フレーム数・
+                steps・seed を差し替え、出力は「出力フォルダ/&lt;job id&gt;/」へ保存します。参照画像は
+                ComfyUI の <code className="rounded bg-muted px-1">input</code> 内の名前を指定します
+                （空ならテンプレートの値のまま）。
+              </p>
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => void checkComfy()}
-                disabled={busy !== null || offline}
-                title="入力中の URL を保存してから GET /system_stats で確認します"
+                disabled={comfyChecking || offline}
+                title="入力中の URL に GET /system_stats で確認します（保存はしません）"
               >
-                <Wand2 data-icon="inline-start" />
-                {busy === 'ComfyUI に接続しています…' ? '確認しています…' : '接続確認'}
+                <RefreshCw data-icon="inline-start" />
+                {comfyChecking ? '確認しています…' : '再確認'}
               </Button>
-              {comfyStatus && (
-                <Badge variant={comfyStatus.ok ? 'default' : 'destructive'}>
-                  {comfyStatus.ok ? '接続 OK' : '接続できません'}
-                </Badge>
-              )}
             </div>
-            {comfyStatus && (
-              <p
-                className={`m-0 text-xs ${
-                  comfyStatus.ok ? 'text-[var(--success)]' : 'text-[var(--destructive)]'
-                }`}
-                role="status"
-              >
-                {comfyStatus.message}
-              </p>
-            )}
           </section>
 
           <Separator />
@@ -1121,6 +1621,14 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
             </Button>
           </DialogFooter>
         </DialogContent>
+
+        {/* #139: 工房と同じテンプレート選択モーダル（重複実装しない）。 */}
+        <TemplatePickerDialog
+          open={templatePickerOpen}
+          onOpenChange={setTemplatePickerOpen}
+          selectedPath={settings.config.comfy_template_path}
+          onSelected={handleTemplateSelected}
+        />
       </Dialog>
   )
 }

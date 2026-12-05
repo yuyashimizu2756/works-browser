@@ -35,6 +35,8 @@ describe('URL からの初期値（ベンチ / headless 用）', () => {
     expect(initialTabFromUrl('')).toBe('library')
     expect(initialTabFromUrl('?tab=library')).toBe('library')
     expect(initialTabFromUrl('?tab=bookmarks')).toBe('bookmarks')
+    // #115: プロンプト工房タブ
+    expect(initialTabFromUrl('?tab=prompt')).toBe('prompt')
     // 旧スクショ URL との互換
     expect(initialTabFromUrl('?mode=favorites')).toBe('bookmarks')
     expect(initialTabFromUrl('?mode=files')).toBe('library')

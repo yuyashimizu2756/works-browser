@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { CopyCheck, FolderPlus, FolderSearch, LayoutGrid, RotateCw, Shield, Star, X } from 'lucide-react'
+import { CopyCheck, FlaskConical, FolderPlus, FolderSearch, LayoutGrid, RotateCw, Shield, Star, X } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { ThumbBackgroundStatus } from '@/components/ThumbBackgroundStatus'
 import { ThumbStatus } from '@/components/ThumbStatus'
@@ -43,6 +43,7 @@ import {
   initialSearchFromUrl,
 } from './lib/emptyState'
 import { buildRootAccentMap, rootAccentFor } from './library/accents'
+import { rememberComfyStatus } from './library/comfy'
 import type { DeleteIntent, DeleteRequest } from './library/DeleteFlow'
 import { LibraryView } from './library/LibraryView'
 import type { CompareItem } from './library/compareItems'
@@ -57,6 +58,7 @@ import type { PendingRoots } from './library/rootPicker'
 import { useFolderDrop } from './library/useFolderDrop'
 import { useLibraryShortcuts } from './library/useLibraryShortcuts'
 import { ShortcutsHelp } from './library/ShortcutsHelp'
+import { ensurePromptScan, refreshPromptScan, usePromptScan } from './promptlab/promptScan'
 import { SettingsLauncher } from './settings/SettingsLauncher'
 import {
   RevealedFilesContext,
@@ -120,6 +122,10 @@ const DupesDialog = lazy(() =>
 /** #62: ブックマークタブ（フォルダツリー＋一覧）は開いたときだけ読み込む。 */
 const FavoritesView = lazy(() =>
   import('./library/FavoritesView').then((module) => ({ default: module.FavoritesView })),
+)
+/** #115: プロンプト工房タブも開いたときだけ読み込む。 */
+const PromptLabView = lazy(() =>
+  import('./promptlab/PromptLabView').then((module) => ({ default: module.PromptLabView })),
 )
 /** #71: ブックマークからの比較ビュー。 */
 const CompareView = lazy(() =>
@@ -254,7 +260,9 @@ export default function App() {
         ? { kind: 'work', workId: benchDetailId }
         : initialTabFromUrl() === 'bookmarks'
           ? { kind: 'bookmarks' }
-          : { kind: 'library' },
+          : initialTabFromUrl() === 'prompt'
+            ? { kind: 'prompt' }
+            : { kind: 'library' },
     [benchDetailId],
   )
   const {
@@ -439,6 +447,27 @@ export default function App() {
     })
   }, [bench, shielded])
 
+  // #136: 起動時に ComfyUI の接続状態を 1 回だけ確認する（UI はブロックしない）。
+  // 結果は生成ペイン / 設定画面の初期表示に使う。
+  useEffect(() => {
+    if (bench) return
+    void api
+      .comfyStatus()
+      .then(rememberComfyStatus)
+      .catch(() => {
+        // 未起動でも起動は止めない（設定画面の「再確認」でやり直せる）
+      })
+  }, [bench])
+
+  // #152: 工房タブを開いたら、未取得ならプロンプトルートを 1 回走査する。
+  // 走査結果は `promptScan` ストアで共有し、一覧と設定ダイアログの両方が使う。
+  const promptScan = usePromptScan()
+  const promptTabOpen = route.kind === 'prompt'
+  useEffect(() => {
+    if (!promptTabOpen) return
+    void ensurePromptScan()
+  }, [promptTabOpen])
+
   // 実行中のサムネイル生成も止める（購読は effectiveThumbnailsVisible で外れる）
   useEffect(() => {
     if (bench || !shielded) return
@@ -478,6 +507,11 @@ export default function App() {
   const handleShowLibrary = useCallback(() => {
     if (route.kind === 'library') return
     push({ kind: 'library' })
+  }, [push, route.kind])
+  /** #115: ヘッダーの「プロンプト工房」タブ。 */
+  const handleShowPrompt = useCallback(() => {
+    if (route.kind === 'prompt') return
+    push({ kind: 'prompt' })
   }, [push, route.kind])
   /** #62: ブックマークの空状態から「ファイル一覧を見る」。 */
   const handleOpenLibraryFiles = useCallback(() => {
@@ -1210,7 +1244,7 @@ export default function App() {
             <HeaderTab
               label="ライブラリ"
               icon={<LayoutGrid className="size-4" aria-hidden="true" />}
-              active={route.kind !== 'bookmarks'}
+              active={route.kind === 'library'}
               onClick={handleShowLibrary}
             />
             <HeaderTab
@@ -1218,6 +1252,13 @@ export default function App() {
               icon={<Star className="size-4" aria-hidden="true" />}
               active={route.kind === 'bookmarks'}
               onClick={handleShowBookmarks}
+            />
+            {/* #115: プロンプト工房。中身は #116 以降で実装する。 */}
+            <HeaderTab
+              label="プロンプト"
+              icon={<FlaskConical className="size-4" aria-hidden="true" />}
+              active={route.kind === 'prompt'}
+              onClick={handleShowPrompt}
             />
           </nav>
 
@@ -1454,6 +1495,16 @@ export default function App() {
                 />
               </Suspense>
             ) : null
+          ) : route.kind === 'prompt' ? (
+            /* #115: プロンプト工房タブ（骨格）。 */
+            <Suspense fallback={null}>
+              <PromptLabView
+                clips={promptScan.clips}
+                scanStatus={promptScan.status}
+                scanError={promptScan.error}
+                onRescan={() => void refreshPromptScan()}
+              />
+            </Suspense>
           ) : route.kind === 'bookmarks' ? (
             /* #62: 旧 FavoritesView をそのまま最上位タブの中身として使う。 */
             <Suspense fallback={null}>
@@ -1523,6 +1574,8 @@ export default function App() {
             <CompareView
               items={bookmarkCompare}
               bench={bench}
+              thumbnailsVisible={effectiveThumbnailsVisible}
+              onToggleThumbnails={() => handleToggleThumbnails({ kind: 'global' })}
               shielded={shielded}
               onClose={() => setBookmarkCompare(null)}
             />
@@ -1574,6 +1627,8 @@ export default function App() {
               open={dupesOpen}
               onOpenChange={setDupesOpen}
               onDelete={handleDeleteDuplicates}
+              thumbnailsVisible={effectiveThumbnailsVisible}
+              onToggleThumbnails={() => handleToggleThumbnails({ kind: 'global' })}
             />
           </Suspense>
         )}

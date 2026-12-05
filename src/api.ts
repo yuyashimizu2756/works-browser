@@ -194,12 +194,110 @@ export type ComfyQueueResult = {
   url: string
 }
 
-/** #73: 接続確認（`GET /system_stats`）の結果。 */
+/** #73 / #136: 接続確認（`GET /system_stats`）の結果。 */
 export type ComfyStatus = {
   ok: boolean
+  /**
+   * 失敗の種類（#136）。`ok` / `refused` / `timeout` / `dns` / `empty_url` /
+   * `invalid_url` / `http` / `error`。
+   */
+  kind: string
   url: string
   version: string | null
   message: string
+}
+
+/** #123: 生成ジョブの状態（`h3://progress` / `h3://done` のペイロード）。 */
+export type H3Job = {
+  id: string
+  prompt_id: string | null
+  state: 'queued' | 'running' | 'done' | 'cancelled' | 'error'
+  /** 0–100。 */
+  progress: number
+  stage: string
+  elapsed_secs: number
+  eta_secs: number | null
+  error: string | null
+  demo: boolean
+  positive: string
+  negative: string
+  width: number
+  height: number
+  frames: number
+  steps: number
+  seed: number
+  results: H3Result[]
+  created_at: number
+  finished_at: number | null
+}
+
+/** #123: 生成結果（テイク）。`rel_path` を `plmedia://` に渡す。 */
+export type H3Result = {
+  id: string
+  job_id: string
+  file_name: string
+  /** 出力フォルダからの相対パス（`job_x/file.mp4`）。 */
+  rel_path: string
+  /** 表示用の絶対パス。 */
+  path: string
+  bytes: number
+  label: string
+  at: number
+}
+
+/** #123: `h3_start` の入力。 */
+export type H3JobRequest = {
+  positive: string
+  negative?: string
+  width?: number
+  height?: number
+  frames?: number
+  steps?: number
+  seed?: number
+  /** `true` で DEMO（進捗だけ動く）。省略時は設定値。 */
+  demo?: boolean
+}
+
+/** #139: テンプレートのサンプル 1 件（Rust 側 `templates::TemplateSample`）。 */
+export type TemplateSample = {
+  /** テンプレ置き場からの相対パス。 */
+  file: string
+  /** 元にしたクリップ名（任意）。 */
+  clip: string | null
+}
+
+/** #139: テンプレート 1 件（Rust 側 `templates::TemplateEntry`）。 */
+export type TemplateEntry = {
+  /** 拡張子なしのファイル名。 */
+  name: string
+  /** meta の label（無ければ `name`）。 */
+  label: string
+  tags: string[]
+  note: string
+  samples: TemplateSample[]
+  /** JSON のフルパス（選択すると `comfy_template_path` に保存する）。 */
+  path: string
+  /** `root`（直下）| `advanced`（`advanced/` 配下）。 */
+  group: 'root' | 'advanced'
+  /** `<name>.meta.json` があったか。 */
+  meta_found: boolean
+  /** meta が壊れていたときの警告。 */
+  warning: string | null
+}
+
+/** #139: `comfy_template_list` の戻り値。 */
+export type TemplateList = {
+  dir: string
+  templates: TemplateEntry[]
+  /** 置き場が未設定・無いなどの全体の警告。 */
+  warnings: string[]
+}
+
+/** #139: `comfy_template_sample` の戻り値。 */
+export type TemplateSampleData = {
+  mime: string
+  /** `<img src>` にそのまま渡せる data URL。 */
+  data_url: string
 }
 
 /** `meta://progress` イベント（#60）。 */
@@ -548,8 +646,81 @@ export type AppConfig = {
   comfy_url: string
   /** #73: ComfyUI の workflows フォルダ。空なら未設定。 */
   comfy_workflows_dir: string
+  /** #123: 工房の生成結果（テイク）を置くフォルダ。空なら REAL 生成できない。 */
+  comfy_output_dir: string
+  /** #123: H3 の API 形式 workflow テンプレートのパス。 */
+  comfy_template_path: string
+  /** #137: H3 テンプレートの置き場。空なら一覧を出さない。 */
+  comfy_template_dir: string
+  /** #123: H3 の 1 枚目の参照画像（ComfyUI の input 内の名前）。 */
+  comfy_ref_image: string
+  /** #123: H3 の 2 枚目の参照画像。空なら 1 枚参照。 */
+  comfy_ref_image2: string
+  /** #123: DEMO 生成（進捗だけ動く）を使うか。 */
+  comfy_demo: boolean
   /** #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。null は未分類。 */
   last_favorite_folder: number | null
+  /** #116: プロンプト工房のライブラリとして走査するフォルダ（索引の roots とは独立）。 */
+  prompt_roots: string[]
+}
+
+/** #116: プロンプト工房の走査件数（Rust 側 `prompt_lab::PromptCounts`）。 */
+export type PromptCounts = {
+  /** 見つかったバッチフォルダ数。 */
+  batches: number
+  /** id の数（prompt / clip / index.json の和集合）。 */
+  items: number
+  /** 読めたプロンプトファイル数（空ファイルも含む）。 */
+  prompts: number
+  /** 一致したクリップファイル数。 */
+  clips: number
+  /** `index.json` に `ref` がある件数。 */
+  with_ref: number
+  /** `index.json` に `face_sim` がある件数。 */
+  with_face_sim: number
+  /** プロンプトが無い件数。 */
+  missing_prompts: number
+  /** クリップが無い件数。 */
+  missing_clips: number
+  /** プロンプトはあるが空の件数。 */
+  empty_prompts: number
+}
+
+/** #116: プロンプトルート 1 件分の走査結果。 */
+export type PromptRootSummary = {
+  path: string
+  exists: boolean
+  error: string | null
+  counts: PromptCounts
+  /** #146: 見つかったバッチフォルダのパス（先頭数件）。 */
+  batches: string[]
+}
+
+/** #116: 走査で見つかった 1 件（バッチ内の id）。 */
+export type PromptItem = {
+  id: string
+  root: string
+  batch: string
+  batch_path: string
+  /** プロンプト本文。ファイル欠損は null、空ファイルは ''。 */
+  prompt: string | null
+  prompt_path: string | null
+  clip_path: string | null
+  clips: string[]
+  /** `index.json` の `ref`。 */
+  reference: string | null
+  /** `index.json` の `face_sim`。 */
+  face_sim: number | null
+}
+
+/** #116: `scan_prompt_roots` の戻り値。 */
+export type PromptScanSummary = {
+  roots: PromptRootSummary[]
+  totals: PromptCounts
+  missing_roots: number
+  duration_ms: number
+  errors: string[]
+  entries: PromptItem[]
 }
 
 /** サムネイルキャッシュの使用量（#8）。 */
@@ -597,8 +768,18 @@ export type SettingsPatch = {
   /** #73: ComfyUI の URL / workflows フォルダ。 */
   comfy_url?: string
   comfy_workflows_dir?: string
+  /** #123: 工房の生成結果フォルダ・H3 テンプレート・参照画像・DEMO。 */
+  comfy_output_dir?: string
+  comfy_template_path?: string
+  /** #137: H3 テンプレートの置き場。 */
+  comfy_template_dir?: string
+  comfy_ref_image?: string
+  comfy_ref_image2?: string
+  comfy_demo?: boolean
   /** #46: 中間ファイル（`segments/`）も一覧に出すか。 */
   show_intermediate_files?: boolean
+  /** #116: プロンプト工房のライブラリとして走査するフォルダ。 */
+  prompt_roots?: string[]
 }
 
 /** `clear_thumb_cache` の結果（#8）。 */
@@ -635,6 +816,15 @@ export type FavoriteFolder = {
 export type FavoriteCounts = {
   all: number
   uncategorized: number
+}
+
+/** #149: 索引から見つからないお気に入り（パス基準で保持中）。 */
+export type MissingFavoritePath = {
+  /** 保存してある絶対パス。 */
+  path: string
+  /** 所属フォルダ（未分類は null）。 */
+  folder_id: number | null
+  created_at: number
 }
 
 /** `find_works` に渡すページング条件。 */
@@ -825,6 +1015,8 @@ export const api = {
   getSettings: () => invoke<AppSettings>('get_settings'),
   /** #8: 設定の差分を保存して更新後の内容を受け取る。 */
   updateSettings: (patch: SettingsPatch) => invoke<AppSettings>('update_settings', { patch }),
+  /** #116: プロンプト工房のライブラリ（`prompt_roots`）を走査して件数を返す。 */
+  scanPromptRoots: () => invoke<PromptScanSummary>('scan_prompt_roots'),
   /** #8: サムネイルキャッシュを削除する（DB の参照も外す）。 */
   clearThumbCache: () => invoke<ClearThumbCacheResult>('clear_thumb_cache'),
   /** #8: ffmpeg を確認する。`path` 省略で自動検出。 */
@@ -890,8 +1082,25 @@ export const api = {
   /** #73: 保存済みの API 形式プロンプトを ComfyUI のキューへ送る。 */
   comfyQueuePrompt: (fileId: number) =>
     invoke<ComfyQueueResult>('comfy_queue_prompt', { fileId }),
-  /** #73: 設定の URL に `GET /system_stats` して接続を確認する。 */
-  comfyCheck: () => invoke<ComfyStatus>('comfy_check'),
+  /**
+   * #136: `GET /system_stats` で ComfyUI の接続状態を確認する（2 秒で打ち切り）。
+   * `url` を渡すとその URL（設定画面の入力中の値）だけを確認し、保存はしない。
+   */
+  comfyStatus: (url?: string) =>
+    invoke<ComfyStatus>('comfy_status', { url: url ?? null }),
+  /** #123: H3 の生成を開始する（REAL / DEMO は request.demo か設定で決まる）。 */
+  h3Start: (request: H3JobRequest) => invoke<H3Job>('h3_start', { request }),
+  /** #123: 実行中の生成を中止する。 */
+  h3Cancel: () => invoke<H3Job>('h3_cancel'),
+  /** #123: 直近の生成ジョブ（再起動・再接続用）。 */
+  h3Status: () => invoke<H3Job | null>('h3_status'),
+  /** #123: 保存済みのテイク一覧（新しい順）。 */
+  h3Results: () => invoke<H3Result[]>('h3_results'),
+  /** #139: テンプレ置き場の一覧（meta 付き）。 */
+  comfyTemplateList: () => invoke<TemplateList>('comfy_template_list'),
+  /** #139: サンプル 1 枚を data URL で受け取る（非表示の間は呼ばない）。 */
+  comfyTemplateSample: (name: string, group: TemplateEntry['group'], sample: string) =>
+    invoke<TemplateSampleData>('comfy_template_sample', { name, group, sample }),
   /** #15: 作品 id から削除対象のファイル id を引く（UI はパスを渡さない）。 */
   workFileIds: (workIds: number[]) => invoke<number[]>('work_file_ids', { workIds }),
   /** #15: 選択したファイルを削除する。既定はゴミ箱、`permanent` で恒久削除。 */
@@ -929,6 +1138,8 @@ export const api = {
   listFavoriteFolders: () => invoke<FavoriteFolder[]>('list_favorite_folders'),
   /** #59: 「すべて」「未分類」の件数。 */
   favoriteFileCounts: () => invoke<FavoriteCounts>('favorite_file_counts'),
+  /** #149: 索引から見つからないお気に入り（同じパスが戻ると自動で再リンク）。 */
+  listMissingFavoritePaths: () => invoke<MissingFavoritePath[]>('list_missing_favorite_paths'),
   /** #57: フォルダを作る（同じ親に同名があると reject）。 */
   createFavoriteFolder: (parentId: number | null, name: string) =>
     invoke<FavoriteFolder>('create_favorite_folder', { parentId, name }),

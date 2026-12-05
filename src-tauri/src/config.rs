@@ -52,6 +52,9 @@ pub const THUMB_CACHE_LIMIT_RANGE_MB: RangeInclusive<u32> = 0..=102_400;
 /// #8: 品質の範囲。
 pub const THUMB_QUALITY_RANGE: RangeInclusive<f32> = 1.0..=100.0;
 
+/// #116: プロンプト工房のライブラリとして走査するフォルダの最大件数。
+pub const MAX_PROMPT_ROOTS: usize = 50;
+
 /// `config.json` の中身。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -104,11 +107,33 @@ pub struct AppConfig {
     /// #73: ComfyUI の workflows フォルダ（`ComfyUI/user/default/workflows`）。
     /// 空なら「ComfyUI へ」で workflow を保存できない。
     pub comfy_workflows_dir: String,
+    /// #123: 工房の生成結果（テイク）を置くフォルダ。空なら REAL 生成できない。
+    pub comfy_output_dir: String,
+    /// #123: H3 の API 形式 workflow（ref2v）テンプレートのパス。
+    /// 空なら REAL 生成できない（DEMO は動く）。
+    pub comfy_template_path: String,
+    /// #137: H3 テンプレートの置き場。直下と `advanced/` の `*.json` を
+    /// 候補として列挙する。空なら一覧は出さず、`comfy_template_path` を直接使う。
+    pub comfy_template_dir: String,
+    /// #123: H3 に渡す 1 枚目の参照画像（ComfyUI の `input` 内の名前）。
+    /// 空ならテンプレートの値をそのまま使う。
+    pub comfy_ref_image: String,
+    /// #123: H3 に渡す 2 枚目の参照画像。空なら 1 枚参照のまま。
+    pub comfy_ref_image2: String,
+    /// #123: GPU が無い環境向けの DEMO 生成（進捗だけ動く）。既定は ON。
+    pub comfy_demo: bool,
     /// #57: 最後に使ったお気に入りフォルダ（★の 1 クリックで入れる先）。
     ///
     /// `None` は未分類。存在しないフォルダが残っていても、読み込み時に
     /// [`AppConfig::normalized`] は消さない（DB 側の一覧と突き合わせて UI が未分類へ倒す）。
     pub last_favorite_folder: Option<i64>,
+    /// #116: プロンプト工房のライブラリとして走査するフォルダ。
+    ///
+    /// 索引 DB の `roots`（ライブラリの走査対象）とは独立。ここに追加しても
+    /// 作品・ファイルの索引は増えない。H3 のバッチフォルダ
+    /// （`<batch>/prompts/<id>.txt` + `clips/<id>_*.mp4` + `index.json`）を
+    /// 含むフォルダ、またはバッチフォルダそのものを指定する。
+    pub prompt_roots: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -137,7 +162,14 @@ impl Default for AppConfig {
             show_intermediate_files: false,
             comfy_url: DEFAULT_COMFY_URL.to_string(),
             comfy_workflows_dir: String::new(),
+            comfy_output_dir: String::new(),
+            comfy_template_path: String::new(),
+            comfy_template_dir: String::new(),
+            comfy_ref_image: String::new(),
+            comfy_ref_image2: String::new(),
+            comfy_demo: true,
             last_favorite_folder: None,
+            prompt_roots: Vec::new(),
         }
     }
 }
@@ -214,6 +246,36 @@ impl AppConfig {
             self.comfy_url = DEFAULT_COMFY_URL.to_string();
         }
         self.comfy_workflows_dir = self.comfy_workflows_dir.trim().to_string();
+        // #116: プロンプトルートは前後の空白・引用符を落とし、空・重複
+        // （大文字小文字と区切り文字の違いを無視）を畳む。索引 DB の
+        // `roots` とは別物なので、ここでは存在チェックをしない
+        // （フォルダが消えていても設定は残し、走査時に「欠損」として扱う）。
+        let mut prompt_roots: Vec<String> = Vec::new();
+        for root in self.prompt_roots {
+            let value = normalize_prompt_root(&root);
+            if value.is_empty() {
+                continue;
+            }
+            let key = prompt_root_key(&value);
+            if prompt_roots
+                .iter()
+                .any(|existing| prompt_root_key(existing) == key)
+            {
+                continue;
+            }
+            prompt_roots.push(value);
+            if prompt_roots.len() >= MAX_PROMPT_ROOTS {
+                break;
+            }
+        }
+        self.prompt_roots = prompt_roots;
+        // #123: 出力フォルダ・テンプレート・参照画像は前後の空白だけ落とす。
+        // パスの存在確認は生成開始時に行い、設定はユーザーの入力を勝手に書き換えない。
+        self.comfy_output_dir = self.comfy_output_dir.trim().to_string();
+        self.comfy_template_path = self.comfy_template_path.trim().to_string();
+        self.comfy_template_dir = self.comfy_template_dir.trim().to_string();
+        self.comfy_ref_image = self.comfy_ref_image.trim().to_string();
+        self.comfy_ref_image2 = self.comfy_ref_image2.trim().to_string();
         // #57: 0 以下は不正な id（SQLite の id は 1 以上）。未分類に戻す。
         self.last_favorite_folder = self.last_favorite_folder.filter(|id| *id > 0);
         self
@@ -223,6 +285,25 @@ impl AppConfig {
     pub fn thumb_cache_limit_bytes(&self) -> u64 {
         u64::from(self.thumb_cache_limit_mb) * 1024 * 1024
     }
+}
+
+/// #116: プロンプトルートの表示用の整形（空白・引用符・末尾の区切りを落とす）。
+fn normalize_prompt_root(value: &str) -> String {
+    let trimmed = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    let mut out = trimmed.to_string();
+    // `D:\` のようなドライブ直下は残す（3 文字以下は触らない）。
+    while out.len() > 3 && (out.ends_with('\\') || out.ends_with('/')) {
+        out.pop();
+    }
+    out
+}
+
+/// #116: 重複判定のキー（区切り文字と大文字小文字を無視する）。
+fn prompt_root_key(value: &str) -> String {
+    value
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 /// 設定ファイルの場所。`WORKS_BROWSER_CONFIG` があればそれを使う。
@@ -336,7 +417,14 @@ mod tests {
         );
         assert_eq!(config.comfy_url, DEFAULT_COMFY_URL);
         assert_eq!(config.comfy_workflows_dir, "");
+        assert_eq!(config.comfy_output_dir, "");
+        assert_eq!(config.comfy_template_path, "");
+        assert_eq!(config.comfy_template_dir, "");
+        assert_eq!(config.comfy_ref_image, "");
+        assert_eq!(config.comfy_ref_image2, "");
+        assert!(config.comfy_demo, "DEMO は既定 ON（GPU が無くても動く）");
         assert_eq!(config.last_favorite_folder, None);
+        assert!(config.prompt_roots.is_empty(), "プロンプトルートは既定で空");
     }
 
     #[test]
@@ -362,8 +450,15 @@ mod tests {
             index_mpeg_ts: true,
             show_intermediate_files: true,
             comfy_url: "http://127.0.0.1:9000".to_string(),
-            comfy_workflows_dir: r"D:\ComfyUI\user\default\workflows".to_string(),
+            comfy_workflows_dir: r"ComfyUI\user\default\workflows".to_string(),
+            comfy_output_dir: r"X:\out\lab".to_string(),
+            comfy_template_path: r"X:\work\h3_api.json".to_string(),
+            comfy_template_dir: r"X:\work\templates".to_string(),
+            comfy_ref_image: "ref_image_1.png".to_string(),
+            comfy_ref_image2: "ref_image_2.png".to_string(),
+            comfy_demo: false,
             last_favorite_folder: Some(42),
+            prompt_roots: vec![r"D:\work\prompts".to_string()],
         };
         save(&path, &config).unwrap();
         assert_eq!(load(&path), config);
@@ -606,6 +701,8 @@ mod tests {
     fn comfy_url_defaults_and_normalizes_without_breaking_old_config() {
         assert_eq!(AppConfig::default().comfy_url, DEFAULT_COMFY_URL);
         assert!(AppConfig::default().comfy_workflows_dir.is_empty());
+        // #137: 置き場は既定で未設定（従来どおりパス直指定も使える）
+        assert!(AppConfig::default().comfy_template_dir.is_empty());
 
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.json");
@@ -615,12 +712,18 @@ mod tests {
 
         fs::write(
             &path,
-            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  D:\\ComfyUI\\workflows  "}"#,
+            br#"{"comfy_url":"  http://192.168.0.5:8188/  ","comfy_workflows_dir":"  ComfyUI\\workflows  ","comfy_output_dir":"  X:\\out\\lab  ","comfy_template_path":"  X:\\work\\h3.json  ","comfy_template_dir":"  X:\\work\\templates  ","comfy_ref_image":"  ref1.png  ","comfy_ref_image2":"  ref2.png  ","comfy_demo":false}"#,
         )
         .unwrap();
         let config = load(&path);
         assert_eq!(config.comfy_url, "http://192.168.0.5:8188");
-        assert_eq!(config.comfy_workflows_dir, r"D:\ComfyUI\workflows");
+        assert_eq!(config.comfy_workflows_dir, r"ComfyUI\workflows");
+        assert_eq!(config.comfy_output_dir, r"X:\out\lab");
+        assert_eq!(config.comfy_template_path, r"X:\work\h3.json");
+        assert_eq!(config.comfy_template_dir, r"X:\work\templates");
+        assert_eq!(config.comfy_ref_image, "ref1.png");
+        assert_eq!(config.comfy_ref_image2, "ref2.png");
+        assert!(!config.comfy_demo);
 
         fs::write(&path, br#"{"comfy_url":"   "}"#).unwrap();
         assert_eq!(load(&path).comfy_url, DEFAULT_COMFY_URL);
@@ -649,6 +752,57 @@ mod tests {
         // 0 以下は未分類に丸める。
         fs::write(&path, br#"{"last_favorite_folder":-3}"#).unwrap();
         assert_eq!(load(&path).last_favorite_folder, None);
+    }
+
+    /// #116: プロンプトルートは索引 DB の roots と独立して config.json に残る。
+    #[test]
+    fn prompt_roots_default_empty_and_normalize() {
+        assert!(AppConfig::default().prompt_roots.is_empty());
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        // 項目の無い古い設定でも空配列に丸まる（マイグレーション不要）
+        fs::write(&path, br#"{"view_mode":"files"}"#).unwrap();
+        assert!(load(&path).prompt_roots.is_empty());
+
+        fs::write(
+            &path,
+            br#"{"prompt_roots":["  \"D:\\work\\prompts\"  ","", "  ","d:/work/PROMPTS","D:\\Other\\"]}"#,
+        )
+        .unwrap();
+        let config = load(&path);
+        assert_eq!(
+            config.prompt_roots,
+            vec![r"D:\work\prompts", r"D:\Other"],
+            "空白・引用符・末尾の区切りを落とし、大文字小文字と区切り文字の違いを重複として畳む"
+        );
+
+        save(
+            &path,
+            &AppConfig {
+                prompt_roots: vec![r"D:\work\prompts".to_string()],
+                ..AppConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            load(&path).prompt_roots,
+            vec![r"D:\work\prompts".to_string()],
+            "保存しても索引 DB の roots には影響しない"
+        );
+    }
+
+    #[test]
+    fn prompt_roots_are_capped() {
+        let config = AppConfig {
+            prompt_roots: (0..MAX_PROMPT_ROOTS + 10)
+                .map(|index| format!(r"D:\prompts\{index}"))
+                .collect(),
+            ..AppConfig::default()
+        };
+        let normalized = config.normalized();
+        assert_eq!(normalized.prompt_roots.len(), MAX_PROMPT_ROOTS);
+        assert_eq!(normalized.prompt_roots[0], r"D:\prompts\0");
     }
 
     #[test]

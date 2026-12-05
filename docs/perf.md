@@ -19,14 +19,14 @@ UI の初回表示・スクロール FPS・常駐メモリ・起動時間は GUI
 | ディスク | NVMe SSD（PS5027-E27T 1 TB） |
 | Rust | 1.100.0（stable-msvc） |
 | サムネイル | 長辺 512px / WebP 品質 75 / 並列 8（当時の既定。現在は CPU コア数 − 2） |
-| ffmpeg | `D:\Projects\08_media_tools\media-tools\bin\ffmpeg.exe`（fallback） |
+| ffmpeg | `<Projects>\08_media_tools\media-tools\bin\ffmpeg.exe`（fallback） |
 
 ## 目標との比較（サマリ）
 
 | 指標 | PLAN の目標 | 実測（ヘッドレス） | 判定 |
 |---|---|---|---|
-| 初回スキャン | 6.5 万ファイルで 90 秒以内 | 3 ルート合計 **31,442 ファイル / 13.97 秒**（約 2,250 ファイル/秒）。最大の `D:\Media\Gamma`（28,926 ファイル / 4.03 GB）が **12.57 秒**。6.5 万ファイル換算で約 **29 秒** | ✅ 目標内（換算値） |
-| 再スキャン（差分のみ） | 3 秒以内 | `D:\Media\Gamma` **0.27 秒** / `D:\Media\Alpha` 0.02 秒 / `D:\ComfyUI\output` 0.01 秒 | ✅ 10 倍以上の余裕 |
+| 初回スキャン | 6.5 万ファイルで 90 秒以内 | 3 ルート合計 **31,442 ファイル / 13.97 秒**（約 2,250 ファイル/秒）。最大の `<Media>\Gamma`（28,926 ファイル / 4.03 GB）が **12.57 秒**。6.5 万ファイル換算で約 **29 秒** | ✅ 目標内（換算値） |
+| 再スキャン（差分のみ） | 3 秒以内 | `<Media>\Gamma` **0.27 秒** / `<Media>\Alpha` 0.02 秒 / `<ComfyUI>\output` 0.01 秒 | ✅ 10 倍以上の余裕 |
 | サムネイル 1,000 枚 | 30 秒以内 | 画像 1,000 枚 **7.96 秒**（125.7 枚/秒）。動画 393 本 + 画像 34 枚 **12.38 秒**（34.5 枚/秒） | ✅ 画像・動画とも目標内 |
 | ライブラリ初回表示 | 200 ms | 10 万行の DB で一覧クエリは **0.2〜5.7 ms**（コールド）。描画・IPC を含む体感値は未計測 | ◐ クエリ部のみ達成 |
 | スクロール | 60 fps（1 万件） | **未計測**（GUI 必須） | — |
@@ -48,14 +48,14 @@ UI の初回表示・スクロール FPS・常駐メモリ・起動時間は GUI
 
 | ルート | 索引ファイル | 作品 | 索引サイズ | 初回 | 再走査 | 初回の速度 | ピーク RSS | DB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `D:\Media\Gamma` | 28,926 | 82 | 4.03 GB | **12.57 秒** | **0.27 秒** | 2,301 ファイル/秒 | 13.0 MB | 14.4 MB |
-| `D:\Media\Alpha` | 2,089 | 4 | 4.41 GB | 1.20 秒 | 0.02 秒 | 1,738 ファイル/秒 | 9.0 MB | 1.6 MB |
-| `D:\ComfyUI\output` | 427 | 34 | 628 MB | 0.20 秒 | 0.01 秒 | 2,146 ファイル/秒 | 7.5 MB | 0.6 MB |
+| `<Media>\Gamma` | 28,926 | 82 | 4.03 GB | **12.57 秒** | **0.27 秒** | 2,301 ファイル/秒 | 13.0 MB | 14.4 MB |
+| `<Media>\Alpha` | 2,089 | 4 | 4.41 GB | 1.20 秒 | 0.02 秒 | 1,738 ファイル/秒 | 9.0 MB | 1.6 MB |
+| `<ComfyUI>\output` | 427 | 34 | 628 MB | 0.20 秒 | 0.01 秒 | 2,146 ファイル/秒 | 7.5 MB | 0.6 MB |
 | **合計** | **31,442** | 120 | 9.06 GB | **13.97 秒** | **0.30 秒** | 2,251 ファイル/秒 | — | — |
 
 補足:
 
-- 索引に載るのは対応拡張子（画像・動画）だけ。`D:\Media\Gamma` は Explorer 上
+- 索引に載るのは対応拡張子（画像・動画）だけ。`<Media>\Gamma` は Explorer 上
   41,883 ファイル / 10.36 GB だが、画像 28,601 + 動画 1,770（うち `.ts` 1,589）のうち
   `node_modules` とドットディレクトリ配下を除いた **28,926 ファイル / 4.03 GB** が対象。
 - 初回と再走査の差は OS のメタデータキャッシュと SQLite への書き込み。再走査でも
@@ -70,17 +70,17 @@ UI の初回表示・スクロール FPS・常駐メモリ・起動時間は GUI
 
 | ルート | 対象 | 生成 | 失敗 | 内訳（未生成） | 時間 | 枚/秒 | 1,000 枚換算 | ピーク RSS |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `D:\Media\Alpha` | 1,000 | 1,000 | 0 | 画像 2,019 / 動画 70 | **7.96 秒** | **125.7** | 7.96 秒 | 125.7 MB |
-| `D:\Media\Gamma` | 1,000 | 854 | 146 | 画像 28,599 / 動画 327 | 9.73 秒 | 87.8 | 11.4 秒 | 145.6 MB |
-| `D:\ComfyUI\output` | 427 | 427 | 0 | 画像 34 / 動画 393 | 12.38 秒 | 34.5 | 29.0 秒 | 28.8 MB |
+| `<Media>\Alpha` | 1,000 | 1,000 | 0 | 画像 2,019 / 動画 70 | **7.96 秒** | **125.7** | 7.96 秒 | 125.7 MB |
+| `<Media>\Gamma` | 1,000 | 854 | 146 | 画像 28,599 / 動画 327 | 9.73 秒 | 87.8 | 11.4 秒 | 145.6 MB |
+| `<ComfyUI>\output` | 427 | 427 | 0 | 画像 34 / 動画 393 | 12.38 秒 | 34.5 | 29.0 秒 | 28.8 MB |
 
 補足:
 
 - **画像**: 1,000 枚 / 7.96 秒 = **125.7 枚/秒**（目標 100 枚/秒）。1,000 枚 30 秒の
   目標に対しても 4 倍近い余裕がある。
-- **動画**: `D:\ComfyUI\output` は 427 件中 393 件が動画で、12.38 秒。ffmpeg の起動と
+- **動画**: `<ComfyUI>\output` は 427 件中 393 件が動画で、12.38 秒。ffmpeg の起動と
   フレーム抽出を含めて **約 32 本/秒**（目標 10 本/秒）。
-- `D:\Media\Gamma` の失敗 146 件は、TypeScript の `.ts` ファイルを MPEG-TS と誤認して
+- `<Media>\Gamma` の失敗 146 件は、TypeScript の `.ts` ファイルを MPEG-TS と誤認して
   索引したものです（下記「所見」）。失敗時はプレースホルダを書くため、生成自体は
   止まらない（146 件の失敗込みでも 1,000 枚換算 11.4 秒）。
 - サムネイル生成のピーク RSS は 145.6 MB（8 並列で 1024px 級の JPEG を同時デコード）。
@@ -125,7 +125,7 @@ DB 59.2 MB（構築 2.18 秒）。各クエリを 1 回ウォームアップし�
 
 | 項目 | 目標 | 計測手順 |
 |---|---|---|
-| ライブラリ初回表示 | 200 ms | リリースビルドを起動し、DevTools（`Ctrl+Shift+I`）の Performance で「起動 → 最初のカードが描画」までを記録。`?bench=10000` 相当の合成データは本番ビルドでは使えないため、実ルート（例: `D:\Media\Gamma`）で測る。 |
+| ライブラリ初回表示 | 200 ms | リリースビルドを起動し、DevTools（`Ctrl+Shift+I`）の Performance で「起動 → 最初のカードが描画」までを記録。`?bench=10000` 相当の合成データは本番ビルドでは使えないため、実ルート（例: `<Media>\Gamma`）で測る。 |
 | スクロール FPS | 60 fps（1 万件） | ライブラリで 1 万件以上を表示し、DevTools コンソールで `window.__worksBench.start(4000)` を実行（`src/lib/library/bench.ts`）。Rust 側は関与しないため、既存の `?bench=10000`（`npm run preview`）の計測値を UI 側の参考値として使える（README 参照）。 |
 | 常駐メモリ | 150 MB 以下 | 起動して 60 秒放置したあと、PowerShell で `Get-Process works-browser \| Select-Object WorkingSet64,PrivateMemorySize64`。スクロール後・サムネイル生成後も同様に測る。 |
 | 起動時間 | 1 秒以内 | 画面録画（60fps）でダブルクリックから最初のフレームまでを数える。または `tauri::Builder::setup` の先頭と `RunEvent::Ready` に `Instant` を仕込んでログに出す（未実装）。 |
@@ -138,12 +138,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\bench.ps1
 
 # 出力先・上限・行数を変える
 powershell -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
-  -OutDir D:\Temp\works-browser-bench -ThumbLimit 2000 -QueryRows 200000
+  -OutDir <Temp>\works-browser-bench -ThumbLimit 2000 -QueryRows 200000
 
 # 個別に実行する（ビルド済みの bench.exe を使う）
-.\src-tauri\target\release\bench.exe scan D:\Media\Gamma --depth 1 --repeat 2 --db D:\Temp\bench\index.db
-.\src-tauri\target\release\bench.exe thumbs 1 --db D:\Temp\bench\index.db --cache D:\Temp\bench\thumbs --limit 1000
-.\src-tauri\target\release\bench.exe query --rows 100000 --db D:\Temp\bench\synthetic.db
+.\src-tauri\target\release\bench.exe scan <Media>\Gamma --depth 1 --repeat 2 --db <Temp>\bench\index.db
+.\src-tauri\target\release\bench.exe thumbs 1 --db <Temp>\bench\index.db --cache <Temp>\bench\thumbs --limit 1000
+.\src-tauri\target\release\bench.exe query --rows 100000 --db <Temp>\bench\synthetic.db
 ```
 
 - `--json` を付けると結果を JSON で stdout に出す（人間向けの要約は stderr）。
@@ -156,7 +156,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\bench.ps1 `
 ## 6. 所見とフォローアップ
 
 1. **`.ts`（TypeScript）が動画として索引される**: 対応拡張子に MPEG-TS の `ts` を
-   含めているため、`D:\Media\Gamma\mesh-avatar-studio` の TypeScript ソースが動画扱いに
+   含めているため、`<Media>\Gamma\mesh-avatar-studio` の TypeScript ソースが動画扱いに
    なり、サムネイル生成が ffmpeg で失敗してプレースホルダになった（1,000 枚中 146 件）。
    → **#39 で既定の索引対象から外した**。MPEG-TS を索引する場合だけ設定
    `index_mpeg_ts: true` を使う。
@@ -191,16 +191,16 @@ pm run tauri build\ で生成した \	arget\release\works-browser.exe\（portabl
 ## 9. 高速化 第2弾（#50）の前後比較（2026-11-26）
 
 Issue #50 の実装前後を、同じ計測環境・同じ `bench` CLI（`cargo build --release --features dev-tools --bin bench`）で
-測り直した記録。**Before** は実装前の値（この日に再計測できたものはその値、`D:\Media\Alpha` の
+測り直した記録。**Before** は実装前の値（この日に再計測できたものはその値、`<Media>\Alpha` の
 走査だけは 1 章の 2026-11-25 の値）。**After** は実装後の値。GUI はどちらも起動していない。
 
 ### 9.1 走査（`bench scan <path> --depth 1 --repeat 2`）
 
 | ルート | 索引ファイル | 初回 Before | 初回 After | 再走査 Before | 再走査 After | ピーク RSS Before → After |
 |---|---:|---:|---:|---:|---:|---:|
-| `D:\Media\Gamma` | 28,780 | 11.55 秒 | **6.36 秒** | 0.39 秒 | **0.16 秒** | 15.6 → 33.1 MB |
-| `D:\Media\Alpha` | 2,089 | 1.20 秒 | **0.91 秒** | 0.02 秒 | **0.01 秒** | 9.0 → 10.1 MB |
-| `D:\ComfyUI\output` | 427 | 0.17 秒 | **0.01 秒** | 0.01 秒 | **0.00 秒** | 7.5 → 8.6 MB |
+| `<Media>\Gamma` | 28,780 | 11.55 秒 | **6.36 秒** | 0.39 秒 | **0.16 秒** | 15.6 → 33.1 MB |
+| `<Media>\Alpha` | 2,089 | 1.20 秒 | **0.91 秒** | 0.02 秒 | **0.01 秒** | 9.0 → 10.1 MB |
+| `<ComfyUI>\output` | 427 | 0.17 秒 | **0.01 秒** | 0.01 秒 | **0.00 秒** | 7.5 → 8.6 MB |
 | **合計** | **31,296** | **12.92 秒** | **7.28 秒** | 0.42 秒 | **0.17 秒** | — |
 
 - 最大ルートは **11.55 秒 → 6.36 秒（−45%）**。目標「28,926 ファイルで 9 秒以下」に対して余裕がある。
@@ -216,14 +216,14 @@ Issue #50 の実装前後を、同じ計測環境・同じ `bench` CLI（`cargo 
 
 | 対象 | 内訳 | Before | After | Before 枚/秒 | After 枚/秒 |
 |---|---|---:|---:|---:|---:|
-| `D:\ComfyUI\output` 427 件 | 画像 34 / 動画 393 | 18.56 秒 | **6.88 秒** | 23.0 | **62.0** |
-| `D:\Media\Alpha` 1,000 件 | 画像 1,000 | 7.96 秒 | **4.14 秒** | 125.7 | **241.6** |
+| `<ComfyUI>\output` 427 件 | 画像 34 / 動画 393 | 18.56 秒 | **6.88 秒** | 23.0 | **62.0** |
+| `<Media>\Alpha` 1,000 件 | 画像 1,000 | 7.96 秒 | **4.14 秒** | 125.7 | **241.6** |
 
 尺が DB にある状態（`--force` で再生成、動画 1 プロセス）:
 
 | 対象 | Before | After | Before 枚/秒 | After 枚/秒 |
 |---|---:|---:|---:|---:|
-| `D:\ComfyUI\output` 427 件 | 7.72 秒 | **5.40 秒** | 55.3 | **79.1** |
+| `<ComfyUI>\output` 427 件 | 7.72 秒 | **5.40 秒** | 55.3 | **79.1** |
 
 - 目標「動画 31.7 本/秒 → 40 本/秒以上」に対して、初回生成で **62.0 枚/秒**。
   動画 393 本を含む 427 件を 6.88 秒で終えているので、動画だけでも
@@ -278,9 +278,9 @@ Issue #50 の実装前後を、同じ計測環境・同じ `bench` CLI（`cargo 
 ```powershell
 cd src-tauri
 cargo build --release --features dev-tools --bin bench
-.\target\release\bench.exe scan D:\Media\Gamma --depth 1 --repeat 2 --db D:\Temp\bench\index.db
-.\target\release\bench.exe query --rows 100000 --repeat 7 --db D:\Temp\bench\synthetic.db
-.\target\release\bench.exe thumbs 1 --db D:\Temp\bench\video.db --cache D:\Temp\bench\thumbs --limit 1000
+.\target\release\bench.exe scan <Media>\Gamma --depth 1 --repeat 2 --db <Temp>\bench\index.db
+.\target\release\bench.exe query --rows 100000 --repeat 7 --db <Temp>\bench\synthetic.db
+.\target\release\bench.exe thumbs 1 --db <Temp>\bench\video.db --cache <Temp>\bench\thumbs --limit 1000
 ```
 
 実データは読み取りのみ。`--db` / `--cache` の下だけに書き込む（GUI は起動しない）。

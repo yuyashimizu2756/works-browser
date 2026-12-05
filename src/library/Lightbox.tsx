@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
@@ -32,8 +32,9 @@ import {
 import { cn } from 'cn'
 import { listen } from '@tauri-apps/api/event'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { api } from '../api'
-import type { ConvertProgress, FileSummary, MediaProbe, WorkMark } from '../api'
+import type { ComfyStatus, ConvertProgress, FileSummary, MediaProbe, WorkMark } from '../api'
 import type { GenerationMeta } from '../api'
 import { reinitializeAudioOutput } from '../lib/audioOutput'
 import { formatBytes, formatDuration, formatFileDate, describeError } from '../lib/format'
@@ -57,7 +58,14 @@ import { matchesShortcut } from '../lib/shortcuts'
 import { useHoldRepeat } from '../lib/useHoldRepeat'
 import { volumeAfterMuteToggle, volumeAfterSlider } from '../lib/volume'
 import { readPlaybackPreference, rememberPlayback } from '../settings/playback'
-import { canQueuePrompt, comfyActionFor } from './comfy'
+import {
+  canQueuePrompt,
+  comfyActionFor,
+  comfyGenerationBlockedReason,
+  comfyStatusLabel,
+  lastComfyStatus,
+  rememberComfyStatus,
+} from './comfy'
 import { imageSrc, mediaSrc } from './mediaSrc'
 import { RatingStars } from './RatingStars'
 import { emptyMark, notifyMarkChanged, notifyTagsChanged, tagData } from './tagData'
@@ -249,6 +257,9 @@ export function Lightbox({
   const [comfyError, setComfyError] = useState<string | null>(null)
   const [comfyJson, setComfyJson] = useState<string | null>(null)
   const [confirmQueue, setConfirmQueue] = useState(false)
+  // #136: ComfyUI の接続状態（生成ペインを開いたとき 1 回だけ確認。ポーリングしない）
+  const [comfyStatus, setComfyStatus] = useState<ComfyStatus | null>(() => lastComfyStatus())
+  const [comfyStatusLoading, setComfyStatusLoading] = useState(false)
   // #8: 作品単位のマーク（評価）とタグ編集
   const [mark, setMark] = useState<WorkMark | null>(null)
   const [markBusy, setMarkBusy] = useState(false)
@@ -952,6 +963,29 @@ export function Lightbox({
     }
   }, [bench, metaOpen, file])
 
+  // #136: 生成ペインを開いたときに ComfyUI の接続状態を 1 回だけ確認する。
+  // （ポーリングはしない。再接続は設定画面の「再確認」で行う）
+  useEffect(() => {
+    if (!metaOpen || bench) return
+    let alive = true
+    setComfyStatusLoading(true)
+    void api
+      .comfyStatus()
+      .then((status) => {
+        rememberComfyStatus(status)
+        if (alive) setComfyStatus(status)
+      })
+      .catch(() => {
+        if (alive) setComfyStatus(null)
+      })
+      .finally(() => {
+        if (alive) setComfyStatusLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [bench, metaOpen])
+
   // #73: 「ComfyUI へ」。workflow は保存してブラウザで開き、API 形式はコピーする。
   const openInComfy = useCallback(async () => {
     if (!file) return
@@ -1001,6 +1035,8 @@ export function Lightbox({
 
   const comfyAction = comfyActionFor(meta)
   const comfyQueueable = canQueuePrompt(meta)
+  // #136: 未接続なら生成ボタンを理由付きで無効化する（未確認のうちは押せる）
+  const comfyBlockedReason = comfyGenerationBlockedReason(comfyStatus)
 
   // 閉じる / 別ファイルへ移動する前に位置を保存する
   const persistBefore = useCallback(() => {
@@ -2051,6 +2087,17 @@ export function Lightbox({
               {image && (
                 <div className="mt-1 flex flex-col gap-1.5 border-t border-white/10 pt-2">
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="ComfyUI へ">
+                    {/* #136: 接続状態のバッジ（未接続は生成ボタンを無効化） */}
+                    <Badge
+                      variant={comfyStatus?.ok ? 'default' : comfyStatus ? 'destructive' : 'outline'}
+                      className="h-5 px-1.5 text-xs"
+                      title={comfyStatus?.message}
+                      aria-live="polite"
+                    >
+                      {comfyStatusLoading && !comfyStatus
+                        ? '接続確認中…'
+                        : comfyStatusLabel(comfyStatus)}
+                    </Badge>
                     {comfyAction !== 'none' && (
                       <Button
                         variant="outline"
@@ -2073,18 +2120,24 @@ export function Lightbox({
                         variant="outline"
                         size="xs"
                         className="h-6 text-xs text-white"
-                        title="この画像の API 形式プロンプトを ComfyUI のキューへ送ります"
+                        title={
+                          comfyBlockedReason ??
+                          'この画像の API 形式プロンプトを ComfyUI のキューへ送ります'
+                        }
                         onClick={() => {
                           setComfyError(null)
                           setComfyNotice(null)
                           setComfyJson(null)
                           setConfirmQueue(true)
                         }}
-                        disabled={comfyBusy}
+                        disabled={comfyBusy || comfyBlockedReason !== null}
                       >
                         <RefreshCw data-icon="inline-start" />
                         この設定で再実行
                       </Button>
+                    )}
+                    {comfyQueueable && comfyBlockedReason && (
+                      <span className="text-xs text-white/60">{comfyBlockedReason}</span>
                     )}
                     {comfyAction === 'none' && (
                       <span className="text-xs text-white/60">
@@ -2778,7 +2831,12 @@ export function Lightbox({
               <Button variant="outline" size="sm" onClick={() => setConfirmQueue(false)}>
                 キャンセル
               </Button>
-              <Button size="sm" onClick={() => void queuePrompt()} disabled={comfyBusy}>
+              <Button
+                size="sm"
+                onClick={() => void queuePrompt()}
+                disabled={comfyBusy || comfyBlockedReason !== null}
+                title={comfyBlockedReason ?? undefined}
+              >
                 キューに追加
               </Button>
             </div>

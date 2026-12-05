@@ -91,13 +91,18 @@ export function initialViewModeFromUrl(search = window.location.search): Library
 /**
  * #62: ベンチ / スクショ用に開始タブを指定する。
  *
- * `?tab=bookmarks` でブックマークタブから開く（既定はライブラリ）。
- * 旧 `?mode=favorites` も互換のためブックマークタブとして受ける。
+ * `?tab=bookmarks` でブックマークタブ、`?tab=prompt` でプロンプト工房タブから開く
+ * （既定はライブラリ）。旧 `?mode=favorites` も互換のためブックマークタブとして受ける。
+ *
+ * #115: `prompt` を追加。
  */
-export function initialTabFromUrl(search = window.location.search): 'library' | 'bookmarks' {
+export function initialTabFromUrl(
+  search = window.location.search,
+): 'library' | 'bookmarks' | 'prompt' {
   const params = new URLSearchParams(search)
   const tab = params.get('tab')
   if (tab === 'bookmarks' || params.get('mode') === 'favorites') return 'bookmarks'
+  if (tab === 'prompt') return 'prompt'
   return 'library'
 }
 

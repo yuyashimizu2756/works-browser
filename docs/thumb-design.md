@@ -64,7 +64,7 @@ rename の間に落ちた場合は「キャッシュが無い」状態になる�
 
 - ffmpeg の探索順: 設定（`meta.thumbs.ffmpeg_path` / `WORKS_BROWSER_FFMPEG`）→
   アプリと同じフォルダの `ffmpeg.exe`（Tauri sidecar / `bundle.externalBin`）→
-  PATH → `D:\Projects\08_media_tools\media-tools\bin\ffmpeg.exe`。
+  PATH → `<Projects>\08_media_tools\media-tools\bin\ffmpeg.exe`。
   見つからなければ動画はプレースホルダ（アプリは落とさない）。
 - 10% 地点を狙うには尺が要る。`files.duration_ms` が無ければ `ffmpeg -i` の
   stderr（`Duration: HH:MM:SS.cc`）から読み、DB に書き戻す（UI でも使える）。
@@ -126,12 +126,12 @@ NULL に戻し、キャッシュ先の WebP も消す（キャッシュ先の外
 
 | 対象 | 枚数 | 生成 | 1,000 枚換算 | 2 回目 |
 |---|---:|---:|---:|---:|
-| `D:\ComfyUI\output`（動画 363 + 画像 34） | 397 | 11.1 s | 28.0 s | 0 生成 |
-| `D:\Media\Delta`（画像のみ） | 1,041 | 13.1 s | 12.6 s | 0 生成 |
+| `<ComfyUI>\output`（動画 363 + 画像 34） | 397 | 11.1 s | 28.0 s | 0 生成 |
+| `<Media>\Delta`（画像のみ） | 1,041 | 13.1 s | 12.6 s | 0 生成 |
 | 合成 1,024px JPEG | 1,000 | 4.6 s | 4.6 s | 0 生成 |
 
 キャッシュは 397 枚で 4.7 MB（平均 12.1 KB）。初回（OS キャッシュが冷えた状態）は
-`D:\ComfyUI\output` が 20.8 秒だった。
+`<ComfyUI>\output` が 20.8 秒だった。
 
 ## 10. テスト
 

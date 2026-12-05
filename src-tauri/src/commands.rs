@@ -6,6 +6,7 @@
 pub mod background;
 pub mod favorite;
 pub mod meta;
+pub mod prompt;
 pub mod smart;
 
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use crate::index::watch::{
 use crate::index::IndexError;
 use crate::media_probe::{self, ConvertProgress, ConvertedMedia, MediaProbe};
 use crate::move_work::MoveUndoBatch;
+use crate::promptlab::library::{self, PromptScanSummary};
 use crate::roots::{self, PathCheck, RootSuggestions};
 use crate::settings::{self, FfmpegProbe, Settings, SettingsPatch};
 use crate::thumbs::{
@@ -582,6 +584,20 @@ pub fn save_config(
         restart_watcher(&app);
     }
     Ok(normalized)
+}
+
+/// #116: プロンプト工房のライブラリ（`config.json` の `prompt_roots`）を走査する。
+///
+/// 索引 DB の `roots` とは独立。UI を固めないよう `spawn_blocking` で走らせ、
+/// 件数付きのサマリを返す。ルート未設定・フォルダ欠損・空プロンプトでも
+/// エラーにせず、欠損は件数と `errors` に残す。
+#[tauri::command]
+pub async fn scan_prompt_roots(state: State<'_, AppState>) -> Result<PromptScanSummary, String> {
+    let prompt_roots = config::load(&state.config_path).prompt_roots;
+    let summary = tauri::async_runtime::spawn_blocking(move || library::scan(&prompt_roots))
+        .await
+        .map_err(|error| format!("プロンプト走査タスクが異常終了しました: {error}"))?;
+    Ok(summary)
 }
 
 // ---------------------------------------------------------------------------

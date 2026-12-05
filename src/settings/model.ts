@@ -15,6 +15,61 @@ export const DEFAULT_CACHE_LIMIT_MB = 512
 export const QUALITY_MIN = 1
 export const QUALITY_MAX = 100
 
+/** #116: プロンプトルートの最大件数（Rust の `MAX_PROMPT_ROOTS` と対応）。 */
+export const MAX_PROMPT_ROOTS = 50
+
+/** #116: プロンプトルートの表示用の整形（Rust の `normalize_prompt_root` と同じ）。 */
+export function normalizePromptRoot(value: string): string {
+  const trimmed = value.trim().replace(/^["']+|["']+$/g, '').trim()
+  let result = trimmed
+  while (result.length > 3 && /[\\/]$/.test(result)) {
+    result = result.slice(0, -1)
+  }
+  return result
+}
+
+function promptRootKey(value: string): string {
+  return value.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+/**
+ * #116: プロンプトルートを追加する。
+ *
+ * 空白・引用符・末尾の区切りを落とし、大文字小文字と区切り文字の違いを
+ * 無視して重複を畳む。上限を超えた分は捨てる。
+ */
+export function mergePromptRoots(current: readonly string[], added: readonly string[]): string[] {
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (const value of [...current, ...added]) {
+    const normalized = normalizePromptRoot(value)
+    if (!normalized) continue
+    const key = promptRootKey(normalized)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(normalized)
+    if (result.length >= MAX_PROMPT_ROOTS) break
+  }
+  return result
+}
+
+/** #116: プロンプトルートを削除する（大文字小文字・区切り文字の違いは無視）。 */
+export function removePromptRoot(current: readonly string[], path: string): string[] {
+  const key = promptRootKey(normalizePromptRoot(path))
+  return current.filter((value) => promptRootKey(normalizePromptRoot(value)) !== key)
+}
+
+/**
+ * #146: バッチが 1 件も見つからなかったときのヒント。
+ *
+ * ルートが存在し、かつバッチ 0 件のときだけ文言を返す（それ以外は `null`）。
+ * `batches` は 2 階層まで探すので「直下」ではなく「2 階層以内」と伝える。
+ */
+export function promptBatchHint(counts: { batches: number }): string | null {
+  if (counts.batches > 0) return null
+  return 'このフォルダから 2 階層以内に prompts/ か clips/ を持つバッチがありません。ai\\mio のような親フォルダを指定してください'
+}
+
 /**
  * テキストエリア（1 行 1 パターン）を配列にする。
  *

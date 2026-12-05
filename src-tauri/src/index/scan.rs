@@ -124,6 +124,8 @@ struct FileRecord {
     volume_serial: Option<u32>,
     file_index: Option<u64>,
     is_intermediate: bool,
+    /// #149: お気に入りをパスで照合するための正規化した絶対パス。
+    path: String,
 }
 
 #[derive(Default)]
@@ -467,6 +469,7 @@ fn build_records(root_path: &Path, pending: &[PendingFile]) -> Vec<FileRecord> {
                 volume_serial: identity.map(|(volume, _)| volume),
                 file_index: identity.map(|(_, index)| index),
                 is_intermediate: pending.is_intermediate,
+                path: db::joined_path(root_path, &pending.rel_path),
             })
         })
         .collect()
@@ -524,8 +527,9 @@ fn write_chunk_inner(
      ON CONFLICT(root_id, rel_path) DO UPDATE SET updated_at = excluded.updated_at
      RETURNING id",
     )?;
-    let mut find_file = transaction
-        .prepare("SELECT id, bytes, mtime FROM files WHERE work_id = ?1 AND rel_path = ?2")?;
+    let mut find_file = transaction.prepare(
+        "SELECT id, bytes, mtime, favorite FROM files WHERE work_id = ?1 AND rel_path = ?2",
+    )?;
     let mut insert_file = transaction.prepare(
         "INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, volume_serial, file_index,
             is_intermediate)
@@ -577,15 +581,19 @@ fn write_chunk_inner(
             }
         };
 
-        let existing: Option<(i64, i64, i64)> = find_file
+        let existing: Option<(i64, i64, i64, i64)> = find_file
             .query_row(params![work_id, record.rel_path], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .optional()?;
 
         match existing {
-            Some((file_id, bytes, mtime)) => {
+            Some((file_id, bytes, mtime, favorite)) => {
                 mark_seen.execute([file_id])?;
+                // #149: 行が残っていて★だけ失われた場合もパスから戻す。
+                if favorite == 0 {
+                    db::restore_favorite_by_path(transaction, file_id, &record.path)?;
+                }
                 if bytes != record.bytes || mtime != record.mtime {
                     update_file.execute(params![
                         file_id,
@@ -612,7 +620,11 @@ fn write_chunk_inner(
                     record.file_index.map(|index| index as i64),
                     record.is_intermediate as i64
                 ])?;
-                mark_seen.execute([transaction.last_insert_rowid()])?;
+                let file_id = transaction.last_insert_rowid();
+                // #149: ルート変更・再走査で行を作り直しても、パスが同じなら
+                // ★とブックマークフォルダの所属を戻す。
+                db::restore_favorite_by_path(transaction, file_id, &record.path)?;
+                mark_seen.execute([file_id])?;
                 state.added += 1;
             }
         }

@@ -20,6 +20,8 @@ mod meta_tests;
 #[cfg(test)]
 mod perf;
 #[cfg(test)]
+mod prompt_unit_tests;
+#[cfg(test)]
 mod reconcile_tests;
 #[cfg(test)]
 mod smart_tests;
@@ -101,6 +103,18 @@ pub enum IndexError {
 
     #[error("お気に入りフォルダの内容が不正です: {0}")]
     InvalidFavoriteFolder(String),
+
+    #[error("プロンプト候補 {0} は存在しません")]
+    PromptUnitNotFound(i64),
+
+    #[error("プロンプト候補の内容が不正です: {0}")]
+    InvalidPromptUnit(String),
+
+    #[error("コレクション {0} は存在しません")]
+    CollectionNotFound(i64),
+
+    #[error("コレクションの内容が不正です: {0}")]
+    InvalidCollection(String),
 
     #[error(
         "DB のスキーマバージョン {found} がアプリの対応版 {supported} より新しいため開けません"

@@ -15,6 +15,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -32,7 +33,14 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ToastMessage, pushToast } from '@/components/ToastStack'
-import type { FavoriteFolder, FileKindFilter, FileSortKey, FileSummary, RootInfo } from '../api'
+import type {
+  FavoriteFolder,
+  FileKindFilter,
+  FileSortKey,
+  FileSummary,
+  MissingFavoritePath,
+  RootInfo,
+} from '../api'
 import { api } from '../api'
 import { favoriteFolderName, favoriteFolderPath, favoriteToastMessage, flattenFavoriteFolders } from '../lib/favorite'
 import type { FavoriteFolderNode } from '../lib/favorite'
@@ -506,6 +514,8 @@ export function FavoritesView({
   const [sort, setSort] = useState<FileSortKey>('mtime')
   const [dir, setDir] = useState<SortDir>('desc')
   const [counts, setCounts] = useState({ all: 0, uncategorized: 0 })
+  /** #149: ルート削除・移動で索引から見つからないお気に入り（記録は残っている）。 */
+  const [missingPaths, setMissingPaths] = useState<MissingFavoritePath[]>([])
   const [busy, setBusy] = useState(false)
   /** #61: フォルダの新規作成・名前変更はアプリ内ダイアログで行う。 */
   const [folderDialog, setFolderDialog] = useState<
@@ -554,10 +564,26 @@ export function FavoritesView({
     void reloadCounts()
   }, [reloadCounts, refreshToken, store.folders])
 
+  const reloadMissingPaths = useCallback(async () => {
+    if (bench) {
+      setMissingPaths([])
+      return
+    }
+    try {
+      setMissingPaths(await api.listMissingFavoritePaths())
+    } catch {
+      // ブラウザ単体（Tauri なし）ではバナーを出さない。
+    }
+  }, [bench])
+
+  useEffect(() => {
+    void reloadMissingPaths()
+  }, [reloadMissingPaths, refreshToken, store.folders])
+
   const reloadFoldersAndCounts = useCallback(async () => {
     if (!bench) await refreshFavoriteFolders()
-    await reloadCounts()
-  }, [bench, reloadCounts])
+    await Promise.all([reloadCounts(), reloadMissingPaths()])
+  }, [bench, reloadCounts, reloadMissingPaths])
 
   const scopeQuery = favoriteScopeQuery(scope)
   const feed = useFileFeed({
@@ -1640,6 +1666,39 @@ export function FavoritesView({
                 お気に入りから外す
               </Button>
             </div>
+          </div>
+        )}
+
+        {missingPaths.length > 0 && (
+          <div
+            data-favorite-missing-paths
+            className="flex flex-none flex-col gap-1 border-b border-[color-mix(in_srgb,var(--brand)_40%,transparent)] bg-[color-mix(in_srgb,var(--brand)_10%,transparent)] px-4 py-2 text-xs lg:px-6"
+            role="status"
+          >
+            <p className="m-0 flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              <AlertTriangle className="size-3.5 flex-none" aria-hidden="true" />
+              お気に入り {formatCount(missingPaths.length)} 件のファイルが見つかりません
+            </p>
+            <p className="m-0 text-[var(--text-secondary)]">
+              記録は消していません。同じパスのルートを戻して再スキャンすると、自動で再リンクします。
+            </p>
+            <details className="m-0">
+              <summary className="cursor-pointer text-[var(--text-secondary)]">
+                パスを表示
+              </summary>
+              <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
+                {missingPaths.slice(0, 20).map((missing) => (
+                  <li key={missing.path} className="break-all text-[var(--text-tertiary)]">
+                    <code>{missing.path}</code>
+                  </li>
+                ))}
+              </ul>
+              {missingPaths.length > 20 && (
+                <p className="m-0 mt-1 text-[var(--text-tertiary)]">
+                  ほか {formatCount(missingPaths.length - 20)} 件
+                </p>
+              )}
+            </details>
           </div>
         )}
 

@@ -4,16 +4,19 @@ pub mod config;
 pub mod delete;
 pub mod dupes;
 pub mod exclude;
+pub mod h3;
 pub mod index;
 pub mod media;
 pub mod media_probe;
 pub mod meta;
 mod move_work;
 pub mod playback_log;
+pub mod promptlab;
 pub mod roots;
 pub mod settings;
 pub mod shield;
 pub mod tagsuggest;
+pub mod templates;
 pub mod thumbs;
 
 use commands::AppState;
@@ -65,7 +68,19 @@ pub fn run() {
                 });
             }
         })
+        // #123: 工房の生成結果（設定の出力フォルダ内だけ）を Range で配信する。
+        .register_asynchronous_uri_scheme_protocol(h3::MEDIA_SCHEME, {
+            let config_path = config::default_config_path();
+            move |_ctx, request, responder| {
+                let config_path = config_path.clone();
+                std::thread::spawn(move || {
+                    responder.respond(h3::respond_media(&config_path, &request));
+                });
+            }
+        })
         .manage(AppState::new(db_path, config::default_config_path()))
+        // #123: H3 の生成ジョブは 1 本だけ。進捗は `h3://progress` / `h3://done`。
+        .manage(h3::H3State::new())
         // #67: 重複・類似の解析は 1 本だけ走らせる（キャンセルは `cancel_dupes`）。
         .manage(dupes::DupesState::default())
         // 起動時に config.json のホットキーを登録する（他アプリと衝突したら既定で再試行）
@@ -122,6 +137,8 @@ pub fn run() {
             commands::search_files,
             commands::load_config,
             commands::save_config,
+            // #116: プロンプト工房のライブラリ走査（config.json の prompt_roots）
+            commands::scan_prompt_roots,
             commands::get_settings,
             commands::update_settings,
             commands::clear_thumb_cache,
@@ -141,9 +158,29 @@ pub fn run() {
             commands::smart::save_smart_folder,
             commands::smart::rename_smart_folder,
             commands::smart::delete_smart_folder,
+            // #132: プロンプト候補のデータ層（4 粒度 CRUD + FTS5 検索）
+            commands::prompt::list_prompt_units,
+            commands::prompt::search_prompt_units,
+            commands::prompt::get_prompt_unit,
+            commands::prompt::create_prompt_unit,
+            commands::prompt::update_prompt_unit,
+            commands::prompt::delete_prompt_unit,
+            commands::prompt::restore_prompt_unit,
+            commands::prompt::record_prompt_unit_use,
+            commands::prompt::list_prompt_unit_versions,
+            commands::prompt::list_collections,
+            commands::prompt::create_collection,
+            commands::prompt::rename_collection,
+            commands::prompt::delete_collection,
+            commands::prompt::restore_collection,
+            commands::prompt::list_collection_units,
+            commands::prompt::add_collection_item,
+            commands::prompt::remove_collection_item,
+            commands::prompt::reorder_collection_items,
             // #57: お気に入りフォルダ（データと保存操作）
             commands::favorite::list_favorite_folders,
             commands::favorite::favorite_file_counts,
+            commands::favorite::list_missing_favorite_paths,
             commands::favorite::create_favorite_folder,
             commands::favorite::rename_favorite_folder,
             commands::favorite::move_favorite_folder,
@@ -153,9 +190,17 @@ pub fn run() {
             commands::favorite::add_file_to_folders,
             commands::favorite::remove_file_from_folders,
             // #73: ComfyUI 連携
-            comfy::comfy_check,
+            comfy::comfy_status,
             comfy::comfy_open,
             comfy::comfy_queue_prompt,
+            // #123: H3 の生成ジョブ（投入・進捗・中止・結果）
+            h3::h3_start,
+            h3::h3_cancel,
+            h3::h3_status,
+            h3::h3_results,
+            // #139: テンプレート一覧とサンプル（テンプレ置き場配下のみ）
+            templates::comfy_template_list,
+            templates::comfy_template_sample,
             commands::thumb_queue_size,
             commands::thumb_status,
             commands::retry_thumb,

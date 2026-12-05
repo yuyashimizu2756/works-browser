@@ -64,6 +64,18 @@
   --brand-contrast: #0a0a0c;
 
   /*
+   * #120: プロンプト工房のロール色（プロトタイプ public/styles.css と同じ）。
+   * 内容の分類を示す色で、操作状態のアクセント（紫）とは役割を分ける。
+   */
+  --role-identity: #6aa8ff;
+  --role-camera: #b08cff;
+  --role-style: #5fd6cf;
+  --role-light: #f2c46b;
+  --role-dialogue: #ff8fb8;
+  --role-audio: #93a1b8;
+  --role-action: #86d98c;
+
+  /*
    * #108: 21px 以上の見出しだけに使う表示用フォント。
    * Windows 標準の Segoe UI Variable Display（無ければ Segoe UI）。
    * 追加アセットは同梱しない。
