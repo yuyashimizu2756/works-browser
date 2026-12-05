@@ -15,6 +15,7 @@ import {
   type PromptComposition,
   type PromptRole,
 } from './composition'
+import { dialoguePromptText } from './dialogue'
 import { buildPositivePrompt, wrapWeight } from './weight'
 
 export type BlockFocus = {
@@ -261,10 +262,16 @@ export function effectivePrompt(composition: PromptComposition): string {
   return negative ? `${positive}\nAvoid: ${negative}`.trim() : positive
 }
 
-/** 生成 API に渡すポジティブ本文（`Avoid:` は含めない）。 */
+/**
+ * 生成 API に渡すポジティブ本文（`Avoid:` は含めない）。
+ * #206: セリフは本文の末尾へ時刻順に付加する（視覚ブロックには混ぜない）。
+ */
 export function effectivePositivePrompt(composition: PromptComposition): string {
-  if (!composition.blocks) return buildPositivePrompt(composition.adopted)
-  return effectivePromptText(composition.blocks)
+  const body = composition.blocks
+    ? effectivePromptText(composition.blocks)
+    : buildPositivePrompt(composition.adopted)
+  const dialogue = dialoguePromptText(composition.dialogue ?? [])
+  return [body, dialogue].filter((part) => part.trim().length > 0).join('\n')
 }
 
 /* ---------------------------------------------------------------- 比較 */

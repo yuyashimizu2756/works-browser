@@ -77,6 +77,7 @@ export function PromptBookmarksPanel({
             const editing = editingId === bookmark.id
             const chipCount = bookmark.composition.adopted.length
             const negativeCount = bookmark.composition.negative.length
+            const dialogueCount = bookmark.composition.dialogue?.length ?? 0
             return (
               <li
                 key={bookmark.id}
@@ -147,6 +148,7 @@ export function PromptBookmarksPanel({
                     )}
                     <span className="flex-none text-[11px] text-[var(--text-tertiary)]">
                       {chipCount} チップ
+                      {dialogueCount > 0 ? ` / セリフ ${dialogueCount}` : ''}
                       {negativeCount > 0 ? ` / ネガ ${negativeCount}` : ''}
                     </span>
                   </span>

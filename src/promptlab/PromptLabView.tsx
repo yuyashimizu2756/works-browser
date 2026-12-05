@@ -40,10 +40,13 @@ import {
   materializePromptComposition,
   promptCompositionFromText,
   withPromptBlocks,
+  withPromptDialogue,
   type PromptBlock,
   type PromptComposition,
+  type PromptDialogueLine,
 } from './composition'
 import { insertBlockAt, removeBlock } from './blocks'
+import { addDialogueLine, removeDialogueLine } from './dialogue'
 import { ClipPreview } from './ClipPreview'
 import { ClipFilterBar } from './ClipFilterBar'
 import {
@@ -314,6 +317,10 @@ export function PromptLabView({
   const [historyError, setHistoryError] = useState<string | null>(null)
   // #154: 選んだクリップの元プロンプト（「元に戻す」の戻り先）。
   const [clipOrigin, setClipOrigin] = useState<PromptBlock[] | null>(null)
+  // #206: 選んだクリップの元セリフ（同じく「元に戻す」の戻り先）。
+  const [clipOriginDialogue, setClipOriginDialogue] = useState<
+    PromptDialogueLine[] | null
+  >(null)
   // #121: 同じバッチの他クリップからの候補抽出中。
   const [extracting, setExtracting] = useState(false)
   // #166: 直前の退避（1 段階だけ取り消せる）。再走査で行が消えても
@@ -343,6 +350,7 @@ export function PromptLabView({
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const blocks = composition.blocks ?? []
+  const dialogue = composition.dialogue ?? []
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
   // #164: 選んだクリップの参照画像（`index.json` の `ref` / `refs`）を lint に渡す。
   const lintRefs = useMemo(
@@ -382,16 +390,17 @@ export function PromptLabView({
   const showEditor =
     !emptyComposition ||
     (initial.blocks?.length ?? 0) > 0 ||
+    (initial.dialogue?.length ?? 0) > 0 ||
     initial.negative.length > 0 ||
     hasPromptDraft(draftId)
   const adoptedTexts = useMemo(
     () =>
       new Set(
-        blocks
-          .filter((block) => block.text.trim().length > 0)
-          .map((block) => normalizeForSearch(block.text)),
+        [...blocks, ...dialogue]
+          .filter((entry) => entry.text.trim().length > 0)
+          .map((entry) => normalizeForSearch(entry.text)),
       ),
-    [blocks],
+    [blocks, dialogue],
   )
   // #121: 選んだクリップと同じバッチの他クリップ（抽出対象）。
   const batchSiblings = useMemo(
@@ -554,11 +563,12 @@ export function PromptLabView({
     setRightTab('preview')
     if (!clip) return
     const loaded = promptCompositionFromText(clip.prompt ?? '')
-    if ((loaded.blocks?.length ?? 0) === 0) {
+    if ((loaded.blocks?.length ?? 0) === 0 && (loaded.dialogue?.length ?? 0) === 0) {
       setStatus(`「${clip.name}」にはプロンプトがありません`)
       return
     }
     setClipOrigin(loaded.blocks ?? [])
+    setClipOriginDialogue(loaded.dialogue ?? [])
     setComposition(loaded)
     setStatus(`「${clip.name}」のプロンプトを読み込みました`)
   }
@@ -762,13 +772,29 @@ export function PromptLabView({
     [clips],
   )
 
-  /** 候補 → 文書。末尾（位置指定があればその位置）へブロックとして挿入する。 */
-  const handleAdoptCandidate = (candidate: PromptCandidate, index?: number) => {
+  /**
+   * 候補 → 文書。#206: `role = dialogue` の候補は音声枠（セリフ）へ入れる。
+   * それ以外は末尾（位置指定があればその位置）へブロックとして挿入する。
+   */
+  const adoptCandidate = (
+    candidate: PromptCandidate,
+    options: { index?: number; dialogue?: boolean } = {},
+  ) => {
     if (adoptedTexts.has(normalizeForSearch(candidate.text))) return
+    const asDialogue =
+      options.dialogue === true || candidateChipRole(candidate.role) === 'dialogue'
     candidates.adopt(candidate.id)
+    if (asDialogue) {
+      setComposition((current) => {
+        const added = addDialogueLine(current.dialogue ?? [], { text: candidate.text })
+        return withPromptDialogue(current, added.lines)
+      })
+      setStatus(`「${candidate.text}」をセリフに採用しました`)
+      return
+    }
     setComposition((current) => {
       const currentBlocks = current.blocks ?? []
-      const inserted = insertBlockAt(currentBlocks, index ?? currentBlocks.length, {
+      const inserted = insertBlockAt(currentBlocks, options.index ?? currentBlocks.length, {
         text: candidate.text,
         role: candidateChipRole(candidate.role),
       })
@@ -776,6 +802,9 @@ export function PromptLabView({
     })
     setStatus(`「${candidate.text}」を採用しました`)
   }
+
+  const handleAdoptCandidate = (candidate: PromptCandidate, index?: number) =>
+    adoptCandidate(candidate, { index })
 
   /**
    * ブロック → 候補。文書から外し、同じ本文を候補一覧へ戻す（重複は復元）。
@@ -794,6 +823,25 @@ export function PromptLabView({
     setStatus(`「${block.text}」を候補へ戻しました`)
   }
 
+  /** #206: セリフ → 候補。音声枠から外し、`role = dialogue` で候補へ戻す。 */
+  const handleDemoteDialogue = (dialogueId: string) => {
+    const line = dialogue.find((entry) => entry.id === dialogueId)
+    if (!line) return
+    candidates.add({ text: line.text, role: 'dialogue' })
+    setComposition((current) =>
+      withPromptDialogue(
+        current,
+        removeDialogueLine(current.dialogue ?? [], dialogueId),
+      ),
+    )
+    setStatus(`「${line.text}」を候補へ戻しました`)
+  }
+
+  /** #206: エディタのセリフ欄をそのまま構成へ反映する。 */
+  const handleDialogueChange = useCallback((next: PromptDialogueLine[]) => {
+    setComposition((current) => withPromptDialogue(current, next))
+  }, [])
+
   /** 範囲選択 / 行メニューの「候補に保存」。文書は変えない。 */
   const handleSaveCandidate = useCallback(
     (text: string, role: PromptCandidate['role']) => {
@@ -810,6 +858,17 @@ export function PromptLabView({
       if (candidate) handleAdoptCandidate(candidate, index)
     },
     // `handleAdoptCandidate` は最新の adoptedTexts / candidates を閉じ込める。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [candidates.board.candidates, adoptedTexts],
+  )
+
+  /** #206: 候補ペインからセリフ欄へドロップされた（音声枠へ入れる）。 */
+  const handleDropCandidateAsDialogue = useCallback(
+    (candidateId: string) => {
+      const candidate = candidates.board.candidates.find((row) => row.id === candidateId)
+      if (candidate) adoptCandidate(candidate, { dialogue: true })
+    },
+    // `adoptCandidate` は最新の adoptedTexts / candidates を閉じ込める。
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [candidates.board.candidates, adoptedTexts],
   )
@@ -1014,17 +1073,22 @@ export function PromptLabView({
       <PromptEditor
         key={draftId}
         blocks={blocks}
+        dialogue={dialogue}
         negative={composition.negative}
         original={clipOrigin ?? initial.blocks ?? []}
+        originalDialogue={clipOriginDialogue ?? initial.dialogue ?? []}
         draftId={draftId}
         onCollapse={() => setEditorCollapsed(true)}
         onBlocksChange={(next) =>
           setComposition((current) => withPromptBlocks(current, next))
         }
+        onDialogueChange={handleDialogueChange}
         onDemote={handleDemoteChip}
+        onDemoteDialogue={handleDemoteDialogue}
         onSaveBookmark={handleSave}
         onSaveCandidate={handleSaveCandidate}
         onDropCandidate={handleDropCandidate}
+        onDropCandidateAsDialogue={handleDropCandidateAsDialogue}
         onStatus={setStatus}
         lintChips={lintChips}
       />

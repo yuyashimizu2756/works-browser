@@ -43,6 +43,20 @@ export type PromptBlock = {
   weight: number
 }
 
+/**
+ * #206: セリフ・音声指示の 1 行。
+ *
+ * 視覚プロンプト（`blocks`）とは別枠で持ち、生成時にだけ
+ * `At 00:03.0 she whispers or murmurs, lips barely moving: <d>[Japanese] …</d>`
+ * の形へ合成する。`at` は `00:03.0`（MM:SS.s）に正規化して保存する。
+ */
+export type PromptDialogueLine = {
+  id: string
+  /** 正規化済みの時刻（`MM:SS.s`）。順序は生成時に時刻で並べる。 */
+  at: string
+  text: string
+}
+
 /** 画面の「採用 / ネガティブ」2 列ぶんの構成。候補は保存しない。 */
 export type PromptComposition = {
   adopted: PromptChip[]
@@ -52,6 +66,11 @@ export type PromptComposition = {
    * `blocksFromChips` で 1 チップ = 1 ブロックに移行する。
    */
   blocks?: PromptBlock[]
+  /**
+   * #206: セリフ・音声指示。`blocks` とは別配列で、視覚プロンプトには
+   * 混ぜない。未指定の旧データは、台詞だけのブロックを移行して作る。
+   */
+  dialogue?: PromptDialogueLine[]
 }
 
 export const MIN_PROMPT_WEIGHT = 0.5
@@ -90,6 +109,162 @@ export function normalizePromptChip(value: unknown): PromptChip | null {
     role: isPromptRole(raw.role) ? raw.role : 'action',
     weight: normalizePromptWeight(raw.weight),
   }
+}
+
+/* ------------------------------------------------------------------ dialogue */
+
+/** セリフの初期時刻（秒）と、次の行の刻み（#206）。 */
+export const DEFAULT_DIALOGUE_START_SECONDS = 3
+export const DIALOGUE_STEP_SECONDS = 5
+
+let dialogueIdCounter = 0
+
+/** セリフ行の安定キー。保存はしない（読み込み時に振り直してよい）。 */
+export function createDialogueId(): string {
+  dialogueIdCounter += 1
+  return `dlg-${Date.now().toString(36)}-${dialogueIdCounter.toString(36)}`
+}
+
+/**
+ * 秒を `MM:SS.s` へ。負数・NaN は `null`。
+ * 小数第 1 位へ丸め、分は 2 桁以上（60 分を超えてもよい）。
+ */
+export function formatDialogueTime(seconds: number): string | null {
+  if (!Number.isFinite(seconds) || seconds < 0) return null
+  const tenths = Math.round(seconds * 10)
+  const minutes = Math.floor(tenths / 600)
+  const rest = tenths % 600
+  const value = Math.floor(rest / 10)
+  const tenth = rest % 10
+  return `${String(minutes).padStart(2, '0')}:${String(value).padStart(2, '0')}.${tenth}`
+}
+
+/**
+ * 入力された時刻を `MM:SS.s` へ正規化する（#206）。
+ *
+ * `00:03.0` / `0:03` / `1:02.5` / `3` / `3.5` / 数値の秒を受け付ける。
+ * 全角の数字・コロンは NFKC で吸収する。解釈できなければ `null`。
+ */
+export function normalizeDialogueTime(value: unknown): string | null {
+  if (typeof value === 'number') return formatDialogueTime(value)
+  if (typeof value !== 'string') return null
+  const text = value.normalize('NFKC').trim()
+  if (!text) return null
+
+  const mmss = /^(\d{1,4}):(\d{1,2}(?:\.\d+)?)$/.exec(text)
+  if (mmss) {
+    const minutes = Number(mmss[1])
+    const seconds = Number(mmss[2])
+    if (!Number.isFinite(minutes) || !Number.isFinite(seconds) || seconds >= 60) return null
+    return formatDialogueTime(minutes * 60 + seconds)
+  }
+
+  if (/^\d+(?:\.\d+)?$/.test(text)) return formatDialogueTime(Number(text))
+  return null
+}
+
+/** 正規化済みの時刻を秒へ。壊れていれば `null`。 */
+export function dialogueSeconds(at: string): number | null {
+  const match = /^(\d+):(\d{2})\.(\d)$/.exec(at.trim())
+  if (!match) return null
+  return Number(match[1]) * 60 + Number(match[2]) + Number(match[3]) / 10
+}
+
+/** 台詞らしい本文か（移行の目安）。日本語で `……` を含む行、またはタグ付き。 */
+export function isDialogueBlockText(text: string): boolean {
+  const value = text.trim()
+  if (!value) return false
+  if (/<\/?d>|\[Japanese\]/i.test(value)) return true
+  return /[\u3040-\u30ff\u3400-\u9fff]/.test(value) && /…|\.{3,}/.test(value)
+}
+
+/**
+ * `<d>[Japanese] …</d>` 付きの 1 行を、時刻と本文へ分ける。
+ * 生成済みプロンプト（既存スクリプトと同じ形式）を読み戻すときに使う。
+ */
+export function parseDialogueTagLine(
+  text: string,
+): { at: string | null; text: string } | null {
+  const value = text.trim()
+  const tag = /<d>\s*\[Japanese\]\s*([\s\S]*?)\s*<\/d>/i.exec(value)
+  if (!tag) return null
+  const body = tag[1].trim()
+  if (!body) return null
+  const prefix = /^At\s+(\d{1,4}:\d{1,2}(?:\.\d+)?)\b/i.exec(value)
+  return { at: prefix ? normalizeDialogueTime(prefix[1]) : null, text: body }
+}
+
+function defaultDialogueAt(index: number): string {
+  return (
+    formatDialogueTime(DEFAULT_DIALOGUE_START_SECONDS + index * DIALOGUE_STEP_SECONDS) ??
+    '00:03.0'
+  )
+}
+
+function dialogueFromBlock(block: PromptBlock): { at: string | null; text: string } | null {
+  const tagged = parseDialogueTagLine(block.text)
+  if (tagged) return tagged
+  if (block.role === 'dialogue' || isDialogueBlockText(block.text)) {
+    return { at: null, text: block.text.trim() }
+  }
+  return null
+}
+
+/**
+ * 旧データの「台詞だけのブロック」を `dialogue` へ振り分ける（#206）。
+ *
+ * 時刻が無い行は 3.0 秒から 5 秒刻みで置く。台詞が 1 つも無ければ
+ * 引数のブロックをそのまま複製して返す（出力は従来と一致）。
+ */
+export function splitDialogueFromBlocks(blocks: readonly PromptBlock[]): {
+  blocks: PromptBlock[]
+  dialogue: PromptDialogueLine[]
+} {
+  const kept: PromptBlock[] = []
+  const dialogue: PromptDialogueLine[] = []
+  for (const block of blocks) {
+    const parsed = dialogueFromBlock(block)
+    if (!parsed) {
+      kept.push({ ...block })
+      continue
+    }
+    dialogue.push({
+      id: createDialogueId(),
+      at: parsed.at ?? defaultDialogueAt(dialogue.length),
+      text: parsed.text,
+    })
+  }
+  return { blocks: kept, dialogue }
+}
+
+/** 保存値・IPC 応答のセリフ 1 行を検証する。本文が空・時刻不明なら `null`。 */
+export function normalizePromptDialogue(value: unknown): PromptDialogueLine | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Partial<Record<keyof PromptDialogueLine, unknown>>
+  if (typeof raw.text !== 'string') return null
+  const text = raw.text.trim()
+  if (!text) return null
+  const at = normalizeDialogueTime(raw.at)
+  if (!at) return null
+  const id =
+    typeof raw.id === 'string' && raw.id.trim().length > 0
+      ? raw.id.trim()
+      : createDialogueId()
+  return { id, at, text }
+}
+
+function normalizePromptDialogueList(value: unknown): PromptDialogueLine[] {
+  if (!Array.isArray(value)) return []
+  const out: PromptDialogueLine[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    const line = normalizePromptDialogue(item)
+    if (!line) continue
+    if (seen.has(line.id)) line.id = createDialogueId()
+    seen.add(line.id)
+    out.push(line)
+  }
+  return out
 }
 
 /* ------------------------------------------------------------------ blocks */
@@ -165,6 +340,23 @@ export function withPromptBlocks(
     adopted: chipsFromBlocks(nextBlocks),
     negative: composition.negative.map((chip) => ({ ...chip })),
     blocks: nextBlocks,
+    ...(composition.dialogue
+      ? { dialogue: composition.dialogue.map((line) => ({ ...line })) }
+      : {}),
+  }
+}
+
+/** #206: セリフだけを差し替えた構成を返す（本文ブロックは触らない）。 */
+export function withPromptDialogue(
+  composition: PromptComposition,
+  dialogue: readonly PromptDialogueLine[],
+): PromptComposition {
+  return {
+    ...composition,
+    adopted: composition.adopted.map((chip) => ({ ...chip })),
+    negative: composition.negative.map((chip) => ({ ...chip })),
+    ...(composition.blocks ? { blocks: composition.blocks.map((block) => ({ ...block })) } : {}),
+    dialogue: dialogue.map((line) => ({ ...line })),
   }
 }
 
@@ -215,18 +407,48 @@ function normalizePromptChipList(value: unknown): PromptChip[] {
 /** 保存値・IPC 応答を、現在の構成の形へ丸める。 */
 export function normalizePromptComposition(value: unknown): PromptComposition {
   if (!value || typeof value !== 'object') return clonePromptComposition(EMPTY_PROMPT_COMPOSITION)
-  const raw = value as { adopted?: unknown; negative?: unknown; blocks?: unknown }
+  const raw = value as {
+    adopted?: unknown
+    negative?: unknown
+    blocks?: unknown
+    dialogue?: unknown
+  }
   const negative = normalizePromptChipList(raw.negative)
+  const rawDialogue = Array.isArray(raw.dialogue)
+    ? normalizePromptDialogueList(raw.dialogue)
+    : null
   // #208: `blocks` があるときは、有効なブロックを正として `adopted` を揃える。
   if (Array.isArray(raw.blocks)) {
-    const blocks = normalizePromptBlockList(raw.blocks)
-    if (blocks) {
-      return { adopted: chipsFromBlocks(blocks), negative, blocks }
+    const normalized = normalizePromptBlockList(raw.blocks) ?? []
+    // #206: `dialogue` を持たない旧データは、台詞だけのブロックを振り分ける。
+    const migrated = rawDialogue ? null : splitDialogueFromBlocks(normalized)
+    const blocks = migrated ? migrated.blocks : normalized
+    const dialogue = rawDialogue ?? migrated?.dialogue ?? []
+    const result: PromptComposition = {
+      adopted: chipsFromBlocks(blocks),
+      negative,
+      blocks,
+    }
+    if (dialogue.length > 0 || rawDialogue) result.dialogue = dialogue
+    return result
+  }
+  const adopted = normalizePromptChipList(raw.adopted)
+  // #206: 旧チップのみの構成も、台詞だけのチップがあればブロック化して移行する。
+  if (!rawDialogue) {
+    const migrated = splitDialogueFromBlocks(blocksFromChips(adopted))
+    if (migrated.dialogue.length > 0) {
+      return {
+        adopted: chipsFromBlocks(migrated.blocks),
+        negative,
+        blocks: migrated.blocks,
+        dialogue: migrated.dialogue,
+      }
     }
   }
   return {
-    adopted: normalizePromptChipList(raw.adopted),
+    adopted,
     negative,
+    ...(rawDialogue ? { dialogue: rawDialogue } : {}),
   }
 }
 
@@ -251,12 +473,19 @@ export function clonePromptComposition(composition: PromptComposition): PromptCo
     ...(composition.blocks
       ? { blocks: composition.blocks.map((block) => ({ ...block })) }
       : {}),
+    ...(composition.dialogue
+      ? { dialogue: composition.dialogue.map((line) => ({ ...line })) }
+      : {}),
   }
 }
 
-/** 構成が空か（有効なブロックもネガティブも無い）。 */
+/** 構成が空か（有効なブロック・ネガティブ・本文のあるセリフがどれも無い）。 */
 export function isEmptyPromptComposition(composition: PromptComposition): boolean {
-  return promptBlocks(composition).length === 0 && composition.negative.length === 0
+  return (
+    promptBlocks(composition).length === 0 &&
+    composition.negative.length === 0 &&
+    !(composition.dialogue ?? []).some((line) => line.text.trim().length > 0)
+  )
 }
 
 /**
@@ -266,6 +495,8 @@ export function isEmptyPromptComposition(composition: PromptComposition): boolea
  * 生成時と同じ本文をそのまま編集・再生成できるようにするのが目的で、
  * ロールは推定しない。
  *
+ * #206: `<d>[Japanese] …</d>` の行はセリフ枠へ戻す（視覚ブロックに混ぜない）。
+ *
  * #169: 履歴からはネガティブも戻せる。保存時は `, ` で連結しているので、
  * カンマ区切りの 1 行をネガティブのチップにする（本文は変えない）。
  */
@@ -273,13 +504,32 @@ export function promptCompositionFromText(
   text: string,
   negative = '',
 ): PromptComposition {
-  const blocks: PromptBlock[] = splitPromptSentences(text).map((sentence) => ({
-    id: createBlockId(),
-    text: sentence,
-    role: 'action',
-    enabled: true,
-    weight: DEFAULT_PROMPT_WEIGHT,
-  }))
+  const blocks: PromptBlock[] = []
+  const dialogue: PromptDialogueLine[] = []
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    // 生成済みの台詞行は文分割せず、1 行 = 1 セリフとして戻す。
+    const tagged = parseDialogueTagLine(trimmed)
+    if (tagged) {
+      dialogue.push({
+        id: createDialogueId(),
+        at: tagged.at ?? defaultDialogueAt(dialogue.length),
+        text: tagged.text,
+      })
+      continue
+    }
+    for (const sentence of splitPromptSentences(trimmed)) {
+      blocks.push({
+        id: createBlockId(),
+        text: sentence,
+        role: 'action',
+        enabled: true,
+        weight: DEFAULT_PROMPT_WEIGHT,
+      })
+    }
+  }
   const negativeChips: PromptChip[] = negative
     .split(/[,\n]/)
     .map((part) => part.trim())
@@ -289,6 +539,7 @@ export function promptCompositionFromText(
     adopted: chipsFromBlocks(blocks),
     negative: negativeChips,
     blocks,
+    ...(dialogue.length > 0 ? { dialogue } : {}),
   }
 }
 
@@ -315,8 +566,19 @@ function blocksEqualForCompare(a: readonly PromptBlock[], b: readonly PromptBloc
   })
 }
 
+function dialogueEqual(
+  a: readonly PromptDialogueLine[],
+  b: readonly PromptDialogueLine[],
+): boolean {
+  if (a.length !== b.length) return false
+  return a.every(
+    (line, index) =>
+      line.at === b[index].at && line.text.trim() === b[index].text.trim(),
+  )
+}
+
 /**
- * 2 つの構成が同じ内容か。並び順・weight・有効 / 無効まで含めて比較する
+ * 2 つの構成が同じ内容か。並び順・weight・有効 / 無効・セリフまで含めて比較する
  * （「復元して再生成しても内容が一致する」の判定に使う）。
  */
 export function promptCompositionsEqual(
@@ -325,7 +587,8 @@ export function promptCompositionsEqual(
 ): boolean {
   return (
     blocksEqualForCompare(promptBlocks(a), promptBlocks(b)) &&
-    chipsEqual(a.negative, b.negative)
+    chipsEqual(a.negative, b.negative) &&
+    dialogueEqual(a.dialogue ?? [], b.dialogue ?? [])
   )
 }
 
@@ -340,6 +603,7 @@ export function promptCompositionSignature(composition: PromptComposition): stri
       enabled,
     ]),
     negative: normalized.negative.map(({ text, role, weight }) => [text, role, weight]),
+    dialogue: (normalized.dialogue ?? []).map(({ at, text }) => [at, text]),
   })
 }
 

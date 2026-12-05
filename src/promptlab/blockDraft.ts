@@ -1,21 +1,32 @@
 /**
- * #208: ブロック文書の下書き（localStorage）。
+ * #208 / #206: ブロック文書の下書き（localStorage）。
  *
  * チップ編集の下書き（`editing.ts`）と同じキーを使う。旧形式の
  * `{ adopted: [...] }` は 1 チップ = 1 ブロックとして読み込み、
- * 保存し直すときは `{ version: 2, blocks: [...] }` にする。
+ * 保存し直すときは `{ version: 3, blocks: [...], dialogue: [...] }` にする。
  *
- * 空の本文も編集状態として保存する（空行の Backspace で結合できる）。
+ * #206: 台詞だけのブロックはセリフ枠（`dialogue`）へ振り分ける。
+ * 空の本文も編集状態として保存する（空行の Backspace・追加直後のセリフ）。
  */
 import {
   createBlockId,
+  createDialogueId,
   isPromptRole,
+  normalizeDialogueTime,
   normalizePromptWeight,
+  splitDialogueFromBlocks,
   type PromptBlock,
   type PromptChip,
+  type PromptDialogueLine,
 } from './composition'
 import { blocksEqual } from './blocks'
+import { dialogueLinesEqual } from './dialogue'
 import { promptDraftKey } from './editing'
+
+export type PromptBlockDocument = {
+  blocks: PromptBlock[]
+  dialogue: PromptDialogueLine[]
+}
 
 function storage(): Storage | null {
   if (typeof window === 'undefined') return null
@@ -64,6 +75,36 @@ function sanitizeBlockList(value: unknown): PromptBlock[] | null {
   return blocks
 }
 
+/** 下書きでは本文が空のセリフ行も残す（追加直後の編集中の行）。 */
+function sanitizeDialogueLine(
+  value: unknown,
+  seen: Set<string>,
+): PromptDialogueLine | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as { id?: unknown; at?: unknown; text?: unknown }
+  if (typeof raw.text !== 'string') return null
+  let id =
+    typeof raw.id === 'string' && raw.id.trim().length > 0 ? raw.id.trim() : ''
+  if (!id || seen.has(id)) id = createDialogueId()
+  seen.add(id)
+  return {
+    id,
+    at: normalizeDialogueTime(raw.at) ?? '00:03.0',
+    text: raw.text,
+  }
+}
+
+function sanitizeDialogueList(value: unknown): PromptDialogueLine[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const lines: PromptDialogueLine[] = []
+  for (const entry of value) {
+    const line = sanitizeDialogueLine(entry, seen)
+    if (line) lines.push(line)
+  }
+  return lines
+}
+
 /** 旧チップ形式の下書きを、1 チップ = 1 ブロックへ移行する。 */
 function blocksFromLegacyChips(value: unknown): PromptBlock[] | null {
   if (!Array.isArray(value)) return null
@@ -95,40 +136,61 @@ function blocksFromLegacyChips(value: unknown): PromptBlock[] | null {
   return blocks
 }
 
-function fallbackBlocks(fallback: readonly PromptBlock[]): PromptBlock[] {
-  return fallback.map((block) => ({ ...block }))
-}
-
-/** 保存済みの下書き。無い・壊れている場合は `fallback` を複製して返す。 */
-export function loadBlockDraft(
-  draftId: string,
-  fallback: readonly PromptBlock[],
-): PromptBlock[] {
-  const raw = storage()?.getItem(promptDraftKey(draftId))
-  if (!raw) return fallbackBlocks(fallback)
-
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return fallbackBlocks(fallback)
-    const record = parsed as { blocks?: unknown; adopted?: unknown }
-    const blocks = Array.isArray(record.blocks)
-      ? sanitizeBlockList(record.blocks)
-      : blocksFromLegacyChips(record.adopted)
-    return blocks ?? fallbackBlocks(fallback)
-  } catch {
-    return fallbackBlocks(fallback)
+function fallbackDocument(
+  fallbackBlocks: readonly PromptBlock[],
+  fallbackDialogue: readonly PromptDialogueLine[],
+): PromptBlockDocument {
+  return {
+    blocks: fallbackBlocks.map((block) => ({ ...block })),
+    dialogue: fallbackDialogue.map((line) => ({ ...line })),
   }
 }
 
-/** 下書きを保存する。元と同じなら保存キーを消す（「元に戻す」の後始末）。 */
-export function saveBlockDraft(
+/** 保存済みの下書き（本文 + セリフ）。無い・壊れている場合は `fallback`。 */
+export function loadBlockDocument(
   draftId: string,
-  original: readonly PromptBlock[],
-  blocks: readonly PromptBlock[],
+  fallbackBlocks: readonly PromptBlock[],
+  fallbackDialogue: readonly PromptDialogueLine[] = [],
+): PromptBlockDocument {
+  const fallback = fallbackDocument(fallbackBlocks, fallbackDialogue)
+  const raw = storage()?.getItem(promptDraftKey(draftId))
+  if (!raw) return fallback
+
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return fallback
+    const record = parsed as {
+      blocks?: unknown
+      adopted?: unknown
+      dialogue?: unknown
+    }
+    const blocks = Array.isArray(record.blocks)
+      ? sanitizeBlockList(record.blocks)
+      : blocksFromLegacyChips(record.adopted)
+    if (!blocks) return fallback
+    // #206: `dialogue` を持たない旧下書きは、台詞だけのブロックを移行する。
+    if (Array.isArray(record.dialogue)) {
+      return { blocks, dialogue: sanitizeDialogueList(record.dialogue) }
+    }
+    const migrated = splitDialogueFromBlocks(blocks)
+    return { blocks: migrated.blocks, dialogue: migrated.dialogue }
+  } catch {
+    return fallback
+  }
+}
+
+/** 下書き（本文 + セリフ）を保存する。元と同じならキーを消す。 */
+export function saveBlockDocument(
+  draftId: string,
+  original: PromptBlockDocument,
+  document: PromptBlockDocument,
 ): void {
   const store = storage()
   if (!store) return
-  if (blocksEqual(original, blocks)) {
+  if (
+    blocksEqual(original.blocks, document.blocks) &&
+    dialogueLinesEqual(original.dialogue, document.dialogue)
+  ) {
     store.removeItem(promptDraftKey(draftId))
     return
   }
@@ -136,14 +198,15 @@ export function saveBlockDraft(
     store.setItem(
       promptDraftKey(draftId),
       JSON.stringify({
-        version: 2,
-        blocks: blocks.map(({ id, text, role, enabled, weight }) => ({
+        version: 3,
+        blocks: document.blocks.map(({ id, text, role, enabled, weight }) => ({
           id,
           text,
           role,
           enabled,
           weight,
         })),
+        dialogue: document.dialogue.map(({ id, at, text }) => ({ id, at, text })),
         updatedAt: Date.now(),
       }),
     )
@@ -159,5 +222,26 @@ export function isLegacyChipDraft(value: unknown): boolean {
   return !Array.isArray(record.blocks) && Array.isArray(record.adopted)
 }
 
+/** 本文だけを読む旧 API（#208 のテスト・呼び出し互換）。 */
+export function loadBlockDraft(
+  draftId: string,
+  fallback: readonly PromptBlock[],
+): PromptBlock[] {
+  return loadBlockDocument(draftId, fallback).blocks
+}
+
+/** 本文だけを保存する旧 API（セリフは空として扱う）。 */
+export function saveBlockDraft(
+  draftId: string,
+  original: readonly PromptBlock[],
+  blocks: readonly PromptBlock[],
+): void {
+  saveBlockDocument(
+    draftId,
+    { blocks: [...original], dialogue: [] },
+    { blocks: [...blocks], dialogue: [] },
+  )
+}
+
 /** 型の再エクスポート（呼び出し側の import を短くする）。 */
-export type { PromptBlock, PromptChip }
+export type { PromptBlock, PromptChip, PromptDialogueLine }

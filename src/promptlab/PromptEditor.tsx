@@ -9,8 +9,11 @@
  * - 範囲選択 → フローティングツールバー（候補に保存 / weight / 無効化）
  * - lint はブロック単位で行を縁取る（本文のオフセットに依存しない）
  * - 生テキストは読み取り専用プレビュー＋コピー
+ * - #206: 「セリフ」欄（音声枠）は本文ブロックとは別。時刻＋本文の一覧で、
+ *   候補のドロップ・追加・編集・削除・並べ替えができる。プレビューとコピーには
+ *   生成時と同じ `<d>[Japanese] …</d>` の形で合成して出す。
  *
- * 保存先は #122 の `PromptComposition`（`blocks` + ネガティブ）で、
+ * 保存先は #122 の `PromptComposition`（`blocks` + `dialogue` + ネガティブ）で、
  * 下書きだけを localStorage に持つ（`blockDraft.ts`）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -18,10 +21,14 @@ import type { CSSProperties, DragEvent, KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
   BookmarkPlus,
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
   ChevronUp,
   Copy,
   GripVertical,
   MoreHorizontal,
+  Plus,
   RotateCcw,
   Trash2,
   Undo2,
@@ -31,8 +38,10 @@ import {
   formatPromptWeight,
   MAX_PROMPT_WEIGHT,
   MIN_PROMPT_WEIGHT,
+  normalizeDialogueTime,
   type PromptBlock,
   type PromptChip,
+  type PromptDialogueLine,
   type PromptRole,
 } from './composition'
 import {
@@ -50,7 +59,16 @@ import {
   splitBlock,
   updateBlockText,
 } from './blocks'
-import { loadBlockDraft, saveBlockDraft } from './blockDraft'
+import { loadBlockDocument, saveBlockDocument } from './blockDraft'
+import {
+  addDialogueLine,
+  dialogueLinesEqual,
+  dialogueSignature,
+  moveDialogueLineBy,
+  removeDialogueLine,
+  updateDialogueText,
+  updateDialogueTime,
+} from './dialogue'
 import { clearPromptDraft, hasPromptDraft } from './editing'
 import type { LintHighlight } from './lint'
 import { ROLE_COLORS, roleLabel } from './roleStyle'
@@ -62,21 +80,33 @@ const BLOCK_DRAG_TYPE = 'application/x-promptlab-block'
 export type PromptEditorProps = {
   /** 現在のブロック（#122 の構成にある文書）。 */
   blocks: readonly PromptBlock[]
+  /**
+   * #206: セリフ・音声指示。本文ブロックとは別枠で、生成時に末尾へ合成する。
+   */
+  dialogue?: readonly PromptDialogueLine[]
   /** ネガティブは表示のみ（編集はこのペインの対象外）。 */
   negative?: readonly PromptChip[]
   /** 「元に戻す」の戻り先（クリップの元プロンプト）。 */
   original: readonly PromptBlock[]
+  /** #206: セリフの「元に戻す」の戻り先。 */
+  originalDialogue?: readonly PromptDialogueLine[]
   /** 下書きの保存キー。未指定は構成全体の 1 本。 */
   draftId?: string
   onBlocksChange: (blocks: PromptBlock[]) => void
+  /** #206: セリフの追加・編集・削除・並べ替え。 */
+  onDialogueChange?: (dialogue: PromptDialogueLine[]) => void
   /** ブロックを候補へ戻す（#133 の候補ボードが受け取る）。 */
   onDemote: (blockId: string) => void
+  /** #206: セリフを候補へ戻す。 */
+  onDemoteDialogue?: (dialogueId: string) => void
   /** 現在の構成をブクマへ保存する（#122）。 */
   onSaveBookmark: () => void
   /** 選択範囲 / 行メニューから候補を作る（#208）。 */
   onSaveCandidate?: (text: string, role: PromptRole) => void
   /** 候補ペインからこの位置（挿入後の index）へドロップされた。 */
   onDropCandidate?: (index: number, candidateId: string) => void
+  /** #206: 候補がセリフ枠へドロップされた。 */
+  onDropCandidateAsDialogue?: (candidateId: string) => void
   /** 画面ヘッダーの status 表示に出す短い通知。 */
   onStatus?: (message: string) => void
   /** #164: lint の指摘があるブロック（本文とレベル）。 */
@@ -144,52 +174,148 @@ function cloneBlocks(blocks: readonly PromptBlock[]): PromptBlock[] {
   return blocks.map((block) => ({ ...block }))
 }
 
+/**
+ * #206: セリフの時刻入力。入力中は自由に書き、決定（Enter / blur）で
+ * `MM:SS.s` に正規化する。解釈できない値は元へ戻す。
+ */
+function DialogueTimeInput({
+  at,
+  label,
+  onCommit,
+}: {
+  at: string
+  label: string
+  onCommit: (at: string) => void
+}) {
+  const [text, setText] = useState(at)
+  useEffect(() => setText(at), [at])
+
+  const commit = () => {
+    const normalized = normalizeDialogueTime(text)
+    if (!normalized) {
+      setText(at)
+      return
+    }
+    setText(normalized)
+    if (normalized !== at) onCommit(normalized)
+  }
+
+  return (
+    <input
+      type="text"
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          commit()
+        } else if (event.key === 'Escape') {
+          setText(at)
+        }
+      }}
+      aria-label={label}
+      spellCheck={false}
+      className="w-14 flex-none rounded border border-[var(--line)] bg-[var(--bg)] px-1 py-0.5 text-center font-mono text-[11px] tabular-nums text-[var(--text-secondary)] outline-none focus-visible:border-[var(--brand)]"
+    />
+  )
+}
+
 export function PromptEditor({
   blocks,
+  dialogue = [],
   negative = [],
   original,
+  originalDialogue = [],
   draftId,
   onBlocksChange,
+  onDialogueChange,
   onDemote,
+  onDemoteDialogue,
   onSaveBookmark,
   onSaveCandidate,
   onDropCandidate,
+  onDropCandidateAsDialogue,
   onStatus,
   lintChips = [],
   onCollapse,
 }: PromptEditorProps) {
   const storageKey = draftId ?? 'composition'
-  const initialDraft = useRef<PromptBlock[] | null>(null)
-  if (initialDraft.current === null) {
-    initialDraft.current = loadBlockDraft(storageKey, blocks)
+  const initialDocument = useRef<{
+    blocks: PromptBlock[]
+    dialogue: PromptDialogueLine[]
+  } | null>(null)
+  if (initialDocument.current === null) {
+    initialDocument.current = loadBlockDocument(storageKey, blocks, dialogue)
   }
 
-  const [draft, setDraft] = useState<PromptBlock[]>(() => initialDraft.current!)
+  const [draft, setDraft] = useState<PromptBlock[]>(() => initialDocument.current!.blocks)
+  const [dialogueDraft, setDialogueDraft] = useState<PromptDialogueLine[]>(
+    () => initialDocument.current!.dialogue,
+  )
   const blocksRef = useRef(draft)
   blocksRef.current = draft
+  const dialogueRef = useRef(dialogueDraft)
+  dialogueRef.current = dialogueDraft
   const [openMenu, setOpenMenu] = useState<OpenMenu | null>(null)
   const [selection, setSelection] = useState<SelectionState | null>(null)
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean } | null>(null)
   const [candidateDropIndex, setCandidateDropIndex] = useState<number | null>(null)
+  const [dialogueDropActive, setDialogueDropActive] = useState(false)
+  const [dialogueOpen, setDialogueOpen] = useState(true)
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null)
   const textRefs = useRef(new Map<string, HTMLElement>())
+  const dialogueInputRefs = useRef(new Map<string, HTMLInputElement>())
   const lastSignature = useRef(blocksSignature(draft))
+  const lastDialogueSignature = useRef(dialogueSignature(dialogueDraft))
   const initialPropSignature = useRef<string | null>(blocksSignature(blocks))
+  const initialPropDialogueSignature = useRef<string | null>(dialogueSignature(dialogue))
   const hasLocalEdit = useRef(false)
   const onBlocksChangeRef = useRef(onBlocksChange)
+  const onDialogueChangeRef = useRef(onDialogueChange)
   const onStatusRef = useRef(onStatus)
   onBlocksChangeRef.current = onBlocksChange
+  onDialogueChangeRef.current = onDialogueChange
   onStatusRef.current = onStatus
 
-  const dirty = !blocksEqual(original, draft)
-  const preview = effectivePrompt({ adopted: [], negative: [...negative], blocks: draft })
+  const dirty =
+    !blocksEqual(original, draft) ||
+    !dialogueLinesEqual(originalDialogue, dialogueDraft)
+  const preview = effectivePrompt({
+    adopted: [],
+    negative: [...negative],
+    blocks: draft,
+    dialogue: dialogueDraft,
+  })
   const lintByText = new Map(lintChips.map((entry) => [entry.text.trim(), entry.level]))
+
+  const originalDocument = useCallback(
+    (): { blocks: PromptBlock[]; dialogue: PromptDialogueLine[] } => ({
+      blocks: cloneBlocks(original),
+      dialogue: originalDialogue.map((line) => ({ ...line })),
+    }),
+    [original, originalDialogue],
+  )
+  const currentDocument = useCallback(
+    (
+      nextBlocks: readonly PromptBlock[],
+      nextDialogue: readonly PromptDialogueLine[],
+    ) => ({
+      blocks: cloneBlocks(nextBlocks),
+      dialogue: nextDialogue.map((line) => ({ ...line })),
+    }),
+    [],
+  )
 
   // 保存済みの下書き（前回の並び・weight）があれば、親の構成へ 1 回だけ反映する。
   useEffect(() => {
-    if (blocksSignature(draft) === blocksSignature(blocks)) return
-    onBlocksChangeRef.current(cloneBlocks(draft))
+    if (blocksSignature(draft) !== blocksSignature(blocks)) {
+      onBlocksChangeRef.current(cloneBlocks(draft))
+    }
+    if (dialogueSignature(dialogueDraft) !== dialogueSignature(dialogue)) {
+      onDialogueChangeRef.current?.(dialogueDraft.map((line) => ({ ...line })))
+    }
     // マウント時だけ。以後は prop の変化を下の effect で拾う。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -207,8 +333,35 @@ export function PromptEditor({
     const next = cloneBlocks(blocks)
     setDraft(next)
     blocksRef.current = next
-    if (hasLocalEdit.current) saveBlockDraft(storageKey, original, next)
-  }, [blocks, original, storageKey])
+    if (hasLocalEdit.current) {
+      saveBlockDocument(
+        storageKey,
+        originalDocument(),
+        currentDocument(next, dialogueRef.current),
+      )
+    }
+  }, [blocks, currentDocument, originalDocument, storageKey])
+
+  // #206: セリフも同じく、外からの変更（ブクマ復元・履歴）を編集状態へ反映する。
+  useEffect(() => {
+    const signature = dialogueSignature(dialogue)
+    if (initialPropDialogueSignature.current !== null) {
+      if (signature === initialPropDialogueSignature.current) return
+      initialPropDialogueSignature.current = null
+    }
+    if (signature === lastDialogueSignature.current) return
+    lastDialogueSignature.current = signature
+    const next = dialogue.map((line) => ({ ...line }))
+    setDialogueDraft(next)
+    dialogueRef.current = next
+    if (hasLocalEdit.current) {
+      saveBlockDocument(
+        storageKey,
+        originalDocument(),
+        currentDocument(blocksRef.current, next),
+      )
+    }
+  }, [dialogue, currentDocument, originalDocument, storageKey])
 
   // 外から本文が変わったとき、フォーカスしていない行の表示だけ同期する。
   useEffect(() => {
@@ -241,10 +394,38 @@ export function PromptEditor({
       hasLocalEdit.current = true
       lastSignature.current = blocksSignature(copy)
       onBlocksChangeRef.current(cloneBlocks(copy))
-      saveBlockDraft(storageKey, original, copy)
+      saveBlockDocument(
+        storageKey,
+        originalDocument(),
+        currentDocument(copy, dialogueRef.current),
+      )
       if (nextFocus) setFocusRequest(nextFocus)
     },
-    [original, storageKey],
+    [currentDocument, originalDocument, storageKey],
+  )
+
+  /** #206: セリフの変更をまとめて反映する。本文ブロックは触らない。 */
+  const commitDialogue = useCallback(
+    (next: PromptDialogueLine[], focusId?: string) => {
+      const copy = next.map((line) => ({ ...line }))
+      setDialogueDraft(copy)
+      dialogueRef.current = copy
+      hasLocalEdit.current = true
+      lastDialogueSignature.current = dialogueSignature(copy)
+      onDialogueChangeRef.current?.(copy.map((line) => ({ ...line })))
+      saveBlockDocument(
+        storageKey,
+        originalDocument(),
+        currentDocument(blocksRef.current, copy),
+      )
+      if (focusId) {
+        // 追加直後の行へフォーカスする（描画後）。
+        window.setTimeout(() => {
+          dialogueInputRefs.current.get(focusId)?.focus()
+        }, 0)
+      }
+    },
+    [currentDocument, originalDocument, storageKey],
   )
 
   const closeMenu = useCallback(() => setOpenMenu(null), [])
@@ -252,16 +433,21 @@ export function PromptEditor({
   const handleReset = useCallback(() => {
     if (!dirty) return
     const next = cloneBlocks(original)
+    const nextDialogue = originalDialogue.map((line) => ({ ...line }))
     setDraft(next)
     blocksRef.current = next
+    setDialogueDraft(nextDialogue)
+    dialogueRef.current = nextDialogue
     lastSignature.current = blocksSignature(next)
+    lastDialogueSignature.current = dialogueSignature(nextDialogue)
     hasLocalEdit.current = false
     onBlocksChangeRef.current(cloneBlocks(next))
+    onDialogueChangeRef.current?.(nextDialogue.map((line) => ({ ...line })))
     clearPromptDraft(storageKey)
     onStatusRef.current?.('元のプロンプトに戻しました')
     setOpenMenu(null)
     setSelection(null)
-  }, [dirty, original, storageKey])
+  }, [dirty, original, originalDialogue, storageKey])
 
   const handleBookmark = useCallback(() => {
     setOpenMenu(null)
@@ -269,7 +455,12 @@ export function PromptEditor({
   }, [onSaveBookmark])
 
   const handleCopy = useCallback(() => {
-    const text = effectivePrompt({ adopted: [], negative: [...negative], blocks: draft })
+    const text = effectivePrompt({
+      adopted: [],
+      negative: [...negative],
+      blocks: draft,
+      dialogue: dialogueDraft,
+    })
     const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
     if (!clipboard?.writeText) {
       onStatusRef.current?.('この環境ではコピーできません')
@@ -279,7 +470,7 @@ export function PromptEditor({
       .writeText(text)
       .then(() => onStatusRef.current?.('生成されるプロンプトをコピーしました'))
       .catch(() => onStatusRef.current?.('コピーできませんでした'))
-  }, [draft, negative])
+  }, [dialogueDraft, draft, negative])
 
   /** 範囲選択からフローティングツールバーを出す（同じ行の中だけ）。 */
   const updateSelection = useCallback((block: PromptBlock, element: HTMLElement) => {
@@ -456,13 +647,84 @@ export function PromptEditor({
       blocksRef.current = next
       hasLocalEdit.current = true
       lastSignature.current = blocksSignature(next)
-      if (persistDraft) saveBlockDraft(storageKey, original, next)
+      if (persistDraft) {
+        saveBlockDocument(
+          storageKey,
+          originalDocument(),
+          currentDocument(next, dialogueRef.current),
+        )
+      }
       onDemote(block.id)
       setOpenMenu(null)
       setSelection(null)
       onStatusRef.current?.('候補へ移動しました')
     },
-    [onDemote, original, storageKey],
+    [currentDocument, onDemote, originalDocument, storageKey],
+  )
+
+  /* #206: セリフの操作。時刻は `MM:SS.s` に正規化して保存する。 */
+  const handleAddDialogue = useCallback(() => {
+    const result = addDialogueLine(dialogueRef.current)
+    commitDialogue(result.lines, result.line.id)
+    onStatusRef.current?.(`セリフを追加しました（${result.line.at}）`)
+  }, [commitDialogue])
+
+  const handleDialogueText = useCallback(
+    (id: string, text: string) => {
+      commitDialogue(updateDialogueText(dialogueRef.current, id, text))
+    },
+    [commitDialogue],
+  )
+
+  const handleDialogueTime = useCallback(
+    (id: string, at: string) => {
+      commitDialogue(updateDialogueTime(dialogueRef.current, id, at))
+    },
+    [commitDialogue],
+  )
+
+  const handleDialogueMove = useCallback(
+    (id: string, delta: number) => {
+      commitDialogue(moveDialogueLineBy(dialogueRef.current, id, delta), id)
+    },
+    [commitDialogue],
+  )
+
+  const handleDialogueRemove = useCallback(
+    (id: string) => {
+      commitDialogue(removeDialogueLine(dialogueRef.current, id))
+      onStatusRef.current?.('セリフを削除しました')
+    },
+    [commitDialogue],
+  )
+
+  const handleDialogueDemote = useCallback(
+    (line: PromptDialogueLine) => {
+      commitDialogue(removeDialogueLine(dialogueRef.current, line.id))
+      onDemoteDialogue?.(line.id)
+      onStatusRef.current?.('セリフを候補へ戻しました')
+    },
+    [commitDialogue, onDemoteDialogue],
+  )
+
+  const handleDialogueDragOver = useCallback((event: DragEvent<HTMLElement>) => {
+    if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'copy'
+    setDialogueDropActive(true)
+  }, [])
+
+  const handleDialogueDrop = useCallback(
+    (event: DragEvent<HTMLElement>) => {
+      if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
+      event.preventDefault()
+      event.stopPropagation()
+      setDialogueDropActive(false)
+      const id = event.dataTransfer.getData(CANDIDATE_DRAG_TYPE)
+      if (id && onDropCandidateAsDialogue) onDropCandidateAsDialogue(id)
+    },
+    [onDropCandidateAsDialogue],
   )
 
   const handleSaveCandidate = useCallback(
@@ -490,6 +752,7 @@ export function PromptEditor({
         </h2>
         <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
           {draft.length}
+          {dialogueDraft.length > 0 ? ` + セリフ ${dialogueDraft.length}` : ''}
         </span>
         <span className="ml-auto hidden text-[11px] text-[var(--text-tertiary)] sm:inline">
           1 文 = 1 ブロック / Enter で分割
@@ -707,6 +970,135 @@ export function PromptEditor({
             })}
           </ul>
         )}
+
+        {/* #206: セリフ・音声指示は本文ブロックとは別枠。 */}
+        <section
+          data-promptlab-dialogue-section
+          aria-label="セリフ"
+          className={[
+            'mt-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2',
+            dialogueDropActive ? 'ring-1 ring-[var(--brand)]' : '',
+          ].join(' ')}
+          onDragOver={handleDialogueDragOver}
+          onDragLeave={() => setDialogueDropActive(false)}
+          onDrop={handleDialogueDrop}
+        >
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDialogueOpen((value) => !value)}
+              aria-expanded={dialogueOpen}
+              aria-label="セリフ欄を折りたたむ"
+              title="セリフ欄を折りたたむ"
+              className="grid size-6 flex-none place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)]"
+            >
+              {dialogueOpen ? (
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronUp className="size-3.5 rotate-180" aria-hidden="true" />
+              )}
+            </button>
+            <h3 className="m-0 text-[11px] font-semibold text-[var(--text-secondary)]">
+              セリフ
+            </h3>
+            <span className="text-[10px] tabular-nums text-[var(--text-tertiary)]">
+              {dialogueDraft.length}
+            </span>
+            <button
+              type="button"
+              onClick={handleAddDialogue}
+              className="ml-auto inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="size-3" aria-hidden="true" />
+              セリフを追加
+            </button>
+          </div>
+          {dialogueOpen ? (
+            <>
+              <p className="mt-1 mb-1.5 text-[10px] leading-relaxed text-[var(--text-tertiary)]">
+                台詞は生成時に <code>&lt;d&gt;</code> タグとして付加されます（再生位置の目安
+                5〜9 秒）。本文ブロックには入りません。
+              </p>
+              {dialogueDraft.length === 0 ? (
+                <p className="m-0 rounded-md border border-dashed border-[var(--line-strong)] px-2 py-2 text-center text-[11px] text-[var(--text-tertiary)]">
+                  セリフはありません。候補をここへドラッグするか「セリフを追加」から書けます。
+                </p>
+              ) : (
+                <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="セリフ一覧">
+                  {dialogueDraft.map((line, index) => (
+                    <li
+                      key={line.id}
+                      data-promptlab-dialogue={line.id}
+                      className="flex items-start gap-1 rounded-md border border-[var(--line)] bg-[var(--raised)] px-1 py-1"
+                    >
+                      <div className="flex flex-none flex-col gap-0.5">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => handleDialogueMove(line.id, -1)}
+                          aria-label={`セリフ ${index + 1} を上へ`}
+                          title="上へ"
+                          className="grid size-4 place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-30"
+                        >
+                          <ArrowUp className="size-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === dialogueDraft.length - 1}
+                          onClick={() => handleDialogueMove(line.id, 1)}
+                          aria-label={`セリフ ${index + 1} を下へ`}
+                          title="下へ"
+                          className="grid size-4 place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-30"
+                        >
+                          <ArrowDown className="size-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <DialogueTimeInput
+                        at={line.at}
+                        label={`セリフ ${index + 1} の時刻`}
+                        onCommit={(at) => handleDialogueTime(line.id, at)}
+                      />
+                      <input
+                        ref={(element) => {
+                          if (!element) {
+                            dialogueInputRefs.current.delete(line.id)
+                            return
+                          }
+                          dialogueInputRefs.current.set(line.id, element)
+                        }}
+                        type="text"
+                        value={line.text}
+                        onChange={(event) => handleDialogueText(line.id, event.target.value)}
+                        aria-label={`セリフ ${index + 1} の本文`}
+                        placeholder="……ん……"
+                        spellCheck={false}
+                        className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-[12px] leading-relaxed text-[var(--text-primary)] outline-none focus-visible:border-[var(--brand)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleDialogueDemote(line)}
+                        aria-label={`「${line.text}」を候補へ戻す`}
+                        title="候補へ戻す"
+                        className="mt-0.5 grid size-6 flex-none place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+                      >
+                        <Undo2 className="size-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDialogueRemove(line.id)}
+                        aria-label={`「${line.text}」のセリフを削除`}
+                        title="削除"
+                        className="mt-0.5 grid size-6 flex-none place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : null}
+        </section>
 
         {negative.length > 0 ? (
           <div className="mt-3">
