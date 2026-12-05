@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, DragEvent, KeyboardEvent } from 'react'
-import { RotateCcw, Undo2 } from 'lucide-react'
+import { ChevronUp, RotateCcw, Undo2 } from 'lucide-react'
 import {
   formatPromptWeight,
   type PromptChip,
@@ -57,6 +57,13 @@ export type PromptEditorProps = {
   onStatus?: (message: string) => void
   /** #164: lint の指摘があるチップ（本文とレベル）。 */
   lintChips?: readonly LintHighlight[]
+  /**
+   * #189: 採用チップの並べ方。`wrap` は横並び・折返し（工房のプロンプトタブ）、
+   * 既定の `stack` は縦 1 列（単体利用）。
+   */
+  chipLayout?: 'stack' | 'wrap'
+  /** #189: `Ctrl+E` の折りたたみ。指定するとヘッダーに折りたたむボタンを出す。 */
+  onCollapse?: () => void
 }
 
 type OpenChip = {
@@ -74,6 +81,8 @@ export function PromptEditor({
   onSaveBookmark,
   onStatus,
   lintChips = [],
+  chipLayout = 'stack',
+  onCollapse,
 }: PromptEditorProps) {
   const storageKey = draftId ?? 'composition'
   const initialDraft = useRef<EditableDraft | null>(null)
@@ -287,6 +296,18 @@ export function PromptEditor({
         <span className="ml-auto hidden text-[11px] text-[var(--text-tertiary)] sm:inline">
           ドラッグ / Alt+↑↓ で並べ替え
         </span>
+        {onCollapse ? (
+          <button
+            type="button"
+            onClick={onCollapse}
+            aria-label="エディタを折りたたむ（Ctrl+E）"
+            title="エディタを折りたたむ（Ctrl+E）"
+            className="ml-2 inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+          >
+            <ChevronUp className="size-3" aria-hidden="true" />
+            折りたたむ
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={handleReset}
@@ -311,12 +332,19 @@ export function PromptEditor({
             採用チップがありません。
           </p>
         ) : (
-          <ul className="m-0 flex list-none flex-col gap-1.5 p-0" aria-label="採用チップ">
+          <ul
+            className={[
+              'm-0 flex list-none gap-1.5 p-0',
+              chipLayout === 'wrap' ? 'flex-row flex-wrap items-start' : 'flex-col',
+            ].join(' ')}
+            aria-label="採用チップ"
+          >
             {draft.adopted.map((chip, index) => (
-              <li key={chip.id} className="m-0">
+              <li key={chip.id} className="m-0 max-w-full">
                 <ChipButton
                   chip={chip}
                   index={index}
+                  compact={chipLayout === 'wrap'}
                   lintLevel={lintByText.get(chip.text)}
                   dragging={draggingId === chip.id}
                   dropTarget={dropTarget?.id === chip.id ? dropTarget.after : null}
@@ -426,6 +454,8 @@ type ChipButtonProps = {
   index: number
   /** #164: lint の指摘レベル（無ければハイライトしない）。 */
   lintLevel?: LintLevel
+  /** #189: 横並びのときは内容幅に合わせる（縦 1 列のときは幅いっぱい）。 */
+  compact?: boolean
   dragging: boolean
   dropTarget: boolean | null
   buttonRef: ((element: HTMLButtonElement | null) => void) | undefined
@@ -442,6 +472,7 @@ type ChipButtonProps = {
 function ChipButton({
   chip,
   index,
+  compact = false,
   lintLevel,
   dragging,
   dropTarget,
@@ -485,7 +516,8 @@ function ChipButton({
       onDragEnd={onDragEnd}
       style={style}
       className={[
-        'flex w-full min-w-0 cursor-grab items-start gap-1 rounded-md border border-[var(--line)] border-l-2 bg-[var(--raised)] transition-colors hover:border-[var(--line-strong)]',
+        'flex min-w-0 cursor-grab items-start gap-1 rounded-md border border-[var(--line)] border-l-2 bg-[var(--raised)] transition-colors hover:border-[var(--line-strong)]',
+        compact ? 'w-auto max-w-[22rem]' : 'w-full',
         lintClass,
         dragging ? 'opacity-40' : '',
         dropClass,

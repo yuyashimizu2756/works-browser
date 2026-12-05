@@ -76,6 +76,13 @@ import { groupClipsByBatch, hasBatchHeader, nextTakeStatus } from './takes'
 import type { PromptBatchGroup } from './takes'
 import { usePromptBookmarks } from './usePromptBookmarks'
 import { usePromptLabThumbnails } from './usePromptLabThumbnails'
+import {
+  RIGHT_TABS,
+  readPromptLabTabs,
+  savePromptLabTabs,
+  type CenterTab,
+  type RightTab,
+} from './viewLayout'
 import { resolvePromptBookmarkTarget } from './bookmarks'
 import { normalizePathForCompare } from './outputRoot'
 import { refreshPromptScan } from './promptScan'
@@ -146,14 +153,14 @@ function samePath(left: string | null | undefined, right: string | null | undefi
  * #115 / #122 / #123 / #133: プロンプト工房タブ。
  *
  * H3 のプロンプトを「文単位のチップ」に分けて組み替える画面。
- * 3 ペインの配置は #115 のまま。中央ペインは上から:
+ * 3 ペインの配置は #115 のまま。#189 で中央と右をタブ化した:
  *
- * - **採用プロンプト**: #122 の現在の構成（採用・weight・ネガティブ）。
- *   #120 でチップをクリックすると編集ポップオーバー、行末の戻す / ドラッグで
- *   候補へ戻せる（候補ボードは #133）。
- * - **候補**: #133 の検索・フィルタ・追加・採用。候補行のクリック / Enter /
- *   上の採用エリアへのドラッグで構成へ積む。
- * - **H3 生成**: #123。構成を `POST /prompt` へ投入し、進捗・中止・結果テイクを表示。
+ * - **左**: クリップ一覧。フィルタは常設で、見出しに件数（`12 / 395`）。
+ * - **中央**: 「プロンプト / 生成」のタブ。
+ *   プロンプトは採用チップ（横並び・折返し）＋エディタ（`Ctrl+E` で折りたたみ）
+ *   ＋候補ボード。生成は H3 の設定（#180 のアコーディオン）。
+ * - **右**: 「プレビュー / 結果 / 履歴」のタブ。
+ * - **下部**: 中央 + 右にまたがる生成バー。状態・進捗・生成 / 中止を 1 か所に集約。
  *
  * ブクマと画像の表示 / 非表示は #122 の実装をそのまま使う。
  */
@@ -180,9 +187,49 @@ export function PromptLabView({
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [status, setStatus] = useState('')
   const [adoptDropActive, setAdoptDropActive] = useState(false)
-  // #154: 一覧の見た目（リスト / グリッド）と、右ペインのタブ。
+  // #154: 一覧の見た目（リスト / グリッド）。
   const [listView, setListView] = useState<PromptMediaVariant>(readListViewMode)
-  const [rightTab, setRightTab] = useState<'results' | 'preview' | 'history'>('results')
+  // #189: 中央 / 右ペインのタブ。選んだタブは再起動後も復元する。
+  const [tabs, setTabs] = useState(readPromptLabTabs)
+  const centerTab = tabs.center
+  const rightTab = tabs.right
+  const setCenterTab = useCallback((center: CenterTab) => {
+    setTabs((current) => (current.center === center ? current : { ...current, center }))
+  }, [])
+  const setRightTab = useCallback((right: RightTab) => {
+    setTabs((current) => (current.right === right ? current : { ...current, right }))
+  }, [])
+  useEffect(() => {
+    savePromptLabTabs(tabs)
+  }, [tabs])
+  // #189: `Ctrl+E` でエディタを折りたたむ / 開く。プロンプトタブのときだけ。
+  // 入力欄・ダイアログの中では奪わない（ブラウザ / OS の独自動作を残す）。
+  useEffect(() => {
+    if (centerTab !== 'prompt') return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'e' || event.repeat) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      if (event.defaultPrevented) return
+      const target = event.target as Element | null
+      if (
+        typeof target?.closest === 'function' &&
+        target.closest(
+          'input, textarea, select, [contenteditable="true"], [role="dialog"], [data-promptlab-ignore-selection]',
+        )
+      ) {
+        return
+      }
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"]')) return
+      event.preventDefault()
+      setEditorCollapsed((current) => !current)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [centerTab])
+  // #189: プロンプトタブのエディタ折りたたみ（`Ctrl+E`）。セッション内だけ保持。
+  const [editorCollapsed, setEditorCollapsed] = useState(false)
+  // #189: 生成バー（中央 + 右ペインの下）を描く先。H3 パネルがここへ portal する。
+  const [generationBarHost, setGenerationBarHost] = useState<HTMLDivElement | null>(null)
   // #170: クリップ一覧の検索・絞り込み・並び順（再起動後も復元）。
   const [clipFilters, setClipFilters] = useState<ClipFilters>(readClipFilters)
   const updateClipFilters = useCallback((patch: Partial<ClipFilters>) => {
@@ -802,7 +849,8 @@ export function PromptLabView({
         onDelete={handleDelete}
       />
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(200px,260px)_minmax(0,1fr)_minmax(260px,340px)] divide-x divide-[var(--line)]">
+      <div className="flex min-h-0 flex-1 flex-col" data-promptlab-workspace>
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(200px,260px)_minmax(0,1fr)_minmax(260px,340px)] divide-x divide-[var(--line)]">
         <section className="flex min-h-0 flex-col" aria-label="クリップ">
           <PaneHeader
             title="クリップ"
@@ -942,181 +990,188 @@ export function PromptLabView({
           )}
         </section>
 
-        <section className="flex min-h-0 flex-col" aria-label="プロンプト">
-          <PaneHeader title="採用プロンプト" count={composition.adopted.length} />
-          <PromptLintBar findings={lintFindings} />
+        <section className="flex min-h-0 flex-col" aria-label="プロンプトと生成">
+          {/* #189: 中央は「プロンプト / 生成」のタブ。縦に積まず、切り替えで広く使う。 */}
+          <PaneTabs
+            label="中央ペイン"
+            active={centerTab}
+            onChange={(id) => setCenterTab(id as CenterTab)}
+            tabs={[
+              { id: 'prompt', label: 'プロンプト', count: composition.adopted.length },
+              { id: 'gen', label: '生成' },
+            ]}
+          />
           <div
-            className="flex min-h-0 flex-1 flex-col"
-            data-promptlab-adopt-zone
-            onDragOver={handleAdoptDragOver}
-            onDragLeave={() => setAdoptDropActive(false)}
-            onDrop={handleAdoptDrop}
+            role="tabpanel"
+            id="promptlab-panel-prompt"
+            aria-labelledby="promptlab-tab-prompt"
+            className={cn(
+              'min-h-0 flex-1 flex-col',
+              centerTab === 'prompt' ? 'flex' : 'hidden',
+            )}
           >
-            {showEditor ? (
+            <PromptLintBar findings={lintFindings} />
+            <div
+              className="flex min-h-0 flex-1 flex-col"
+              data-promptlab-adopt-zone
+              onDragOver={handleAdoptDragOver}
+              onDragLeave={() => setAdoptDropActive(false)}
+              onDrop={handleAdoptDrop}
+            >
+              {editorCollapsed ? (
+                <div
+                  data-promptlab-editor-collapsed
+                  className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-1.5 text-[11px] text-[var(--text-tertiary)]"
+                >
+                  <Inbox className="size-3.5 flex-none" aria-hidden="true" />
+                  <span className="min-w-0 truncate">
+                    エディタは折りたたみ中（採用 {composition.adopted.length} チップ）
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="ml-auto flex-none"
+                    aria-label="エディタを表示（Ctrl+E）"
+                    title="エディタを表示（Ctrl+E）"
+                    onClick={() => setEditorCollapsed(false)}
+                  >
+                    <ChevronDown aria-hidden="true" />
+                    エディタを表示
+                  </Button>
+                </div>
+              ) : showEditor ? (
+                <div
+                  className={cn(
+                    'h-[44%] min-h-0 flex-none overflow-hidden border-b border-[var(--line)]',
+                    adoptDropActive
+                      ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]'
+                      : '',
+                  )}
+                >
+                  <PromptEditor
+                    key={draftId}
+                    adopted={composition.adopted}
+                    negative={composition.negative}
+                    original={clipOrigin ?? initial.adopted}
+                    draftId={draftId}
+                    chipLayout="wrap"
+                    onCollapse={() => setEditorCollapsed(true)}
+                    onAdoptedChange={(adopted) =>
+                      setComposition((current) => ({ ...current, adopted }))
+                    }
+                    onDemote={handleDemoteChip}
+                    onSaveBookmark={handleSave}
+                    onStatus={setStatus}
+                    lintChips={lintChips}
+                  />
+                </div>
+              ) : (
+                <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
+                  <Inbox className="size-3.5" aria-hidden="true" />
+                  <span>
+                    左のクリップを選ぶか、下の候補をクリックするとここへ採用されます。
+                  </span>
+                </div>
+              )}
+
               <div
                 className={cn(
-                  'h-[44%] min-h-0 flex-none overflow-hidden border-b border-[var(--line)]',
-                  adoptDropActive ? 'bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]' : '',
+                  'min-h-0 flex-1 border-t border-[var(--line)]',
+                  adoptDropActive ? 'ring-1 ring-[var(--brand)] ring-inset' : '',
                 )}
+                data-promptlab-adopt-list
               >
-                <PromptEditor
-                  key={draftId}
-                  adopted={composition.adopted}
-                  negative={composition.negative}
-                  original={clipOrigin ?? initial.adopted}
-                  draftId={draftId}
-                  onAdoptedChange={(adopted) =>
-                    setComposition((current) => ({ ...current, adopted }))
-                  }
+                <CandidatePane
+                  board={candidates.board}
+                  adoptedTexts={adoptedTexts}
+                  onAdd={candidates.add}
+                  onAdopt={handleAdoptCandidate}
                   onDemote={handleDemoteChip}
-                  onSaveBookmark={handleSave}
-                  onStatus={setStatus}
-                  lintChips={lintChips}
+                  onDelete={candidates.softDelete}
+                  onRestore={candidates.restore}
+                  onToggleFavorite={candidates.toggleFavorite}
+                  onExtractBatch={handleExtractBatch}
+                  extracting={extracting}
+                  canExtractBatch={Boolean(selectedClip) && batchSiblings.length > 0}
+                  batchSiblingCount={batchSiblings.length}
                 />
               </div>
-            ) : (
-              <div className="flex flex-none items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-[11px] text-[var(--text-tertiary)]">
-                <Inbox className="size-3.5" aria-hidden="true" />
-                <span>
-                  左のクリップを選ぶか、下の候補をクリックするとここへ採用されます。
-                </span>
-              </div>
-            )}
-
-            <div
-              className={cn(
-                'min-h-0 flex-1 border-t border-[var(--line)]',
-                adoptDropActive ? 'ring-1 ring-[var(--brand)] ring-inset' : '',
-              )}
-              data-promptlab-adopt-list
-            >
-              <CandidatePane
-                board={candidates.board}
-                adoptedTexts={adoptedTexts}
-                onAdd={candidates.add}
-                onAdopt={handleAdoptCandidate}
-                onDemote={handleDemoteChip}
-                onDelete={candidates.softDelete}
-                onRestore={candidates.restore}
-                onToggleFavorite={candidates.toggleFavorite}
-                onExtractBatch={handleExtractBatch}
-                extracting={extracting}
-                canExtractBatch={Boolean(selectedClip) && batchSiblings.length > 0}
-                batchSiblingCount={batchSiblings.length}
-              />
             </div>
           </div>
-          <H3GenerationPanel
-            composition={composition}
-            onResults={setJobResults}
-            onFinished={handleGenerationFinished}
-            templatePath={templatePath}
-            templateEntries={templateEntries}
-            onTemplateSelected={handleTemplateSelected}
-            lintFindings={lintFindings}
-            thumbnails={thumbnails}
-            takeLabel={selectedClip?.title ?? selectedClip?.name}
-            takeRefs={takeRefs}
-            templateButton={
-              <Button
-                variant="outline"
-                size="sm"
-                className="max-w-full"
-                aria-label="テンプレートを選ぶ"
-                title="テンプレートを選択（検索・傾向・サンプル）"
-                onClick={() => setPickerOpen(true)}
-              >
-                <LayoutTemplate data-icon="inline-start" aria-hidden="true" />
-                <span className="text-[var(--text-tertiary)]">テンプレ:</span>
-                <span className="max-w-[14ch] truncate text-[var(--text-primary)]">
-                  {templateLabel}
-                </span>
-                <ChevronDown className="size-3.5" aria-hidden="true" />
-              </Button>
-            }
-          />
+          {/* #189: 生成タブ。設定だけを出し、生成 / 中止は下部の全幅バーへ移す。 */}
+          <div
+            role="tabpanel"
+            id="promptlab-panel-gen"
+            aria-labelledby="promptlab-tab-gen"
+            className={cn('min-h-0 flex-1 flex-col', centerTab === 'gen' ? 'flex' : 'hidden')}
+          >
+            <H3GenerationPanel
+              composition={composition}
+              onResults={setJobResults}
+              onFinished={handleGenerationFinished}
+              templatePath={templatePath}
+              templateEntries={templateEntries}
+              onTemplateSelected={handleTemplateSelected}
+              lintFindings={lintFindings}
+              thumbnails={thumbnails}
+              takeLabel={selectedClip?.title ?? selectedClip?.name}
+              takeRefs={takeRefs}
+              barHost={generationBarHost}
+              templateButton={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="max-w-full"
+                  aria-label="テンプレートを選ぶ"
+                  title="テンプレートを選択（検索・傾向・サンプル）"
+                  onClick={() => setPickerOpen(true)}
+                >
+                  <LayoutTemplate data-icon="inline-start" aria-hidden="true" />
+                  <span className="text-[var(--text-tertiary)]">テンプレ:</span>
+                  <span className="max-w-[14ch] truncate text-[var(--text-primary)]">
+                    {templateLabel}
+                  </span>
+                  <ChevronDown className="size-3.5" aria-hidden="true" />
+                </Button>
+              }
+            />
+          </div>
         </section>
 
         <section className="flex min-h-0 flex-col" aria-label="プレビューと生成結果">
-          {/* #154: 生成結果とプレビューをタブで切り替える。クリップを選ぶとプレビューへ。 */}
-          <div
-            role="tablist"
-            aria-label="右ペイン"
-            className="flex h-9 flex-none items-center gap-1 border-b border-[var(--line)] px-2"
-          >
-            <button
-              type="button"
-              role="tab"
-              id="promptlab-tab-results"
-              aria-selected={rightTab === 'results'}
-              aria-controls="promptlab-panel-results"
-              onClick={() => setRightTab('results')}
-              className={cn(
-                'flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
-                rightTab === 'results'
-                  ? 'bg-[var(--surface)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-              )}
-            >
-              生成結果
-              <span className="text-[11px] font-normal tabular-nums text-[var(--text-tertiary)]">
-                {resultCount}
-              </span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="promptlab-tab-preview"
-              aria-selected={rightTab === 'preview'}
-              aria-controls="promptlab-panel-preview"
-              onClick={() => setRightTab('preview')}
-              className={cn(
-                'flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
-                rightTab === 'preview'
-                  ? 'bg-[var(--surface)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-              )}
-            >
-              プレビュー
-            </button>
-            {/* #169: 生成履歴（追記のみ）。行を押すと当時のプロンプトを開く。 */}
-            <button
-              type="button"
-              role="tab"
-              id="promptlab-tab-history"
-              aria-selected={rightTab === 'history'}
-              aria-controls="promptlab-panel-history"
-              onClick={() => setRightTab('history')}
-              className={cn(
-                'flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
-                rightTab === 'history'
-                  ? 'bg-[var(--surface)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
-              )}
-            >
-              履歴
-            </button>
-            {/* #187: プレビュー（ClipPreview / 生成結果）の表示切替。 */}
-            <button
-              type="button"
-              data-preview-toggle
-              aria-pressed={thumbnails.allVisible}
-              aria-label={
-                thumbnails.allVisible
-                  ? 'プレビューを非表示にする'
-                  : 'プレビューを表示する'
-              }
-              title={`プレビューの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
-              onClick={thumbnails.toggleAll}
-              className="ml-auto flex size-7 flex-none items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
-            >
-              {thumbnails.allVisible ? (
-                <Eye className="size-3.5" aria-hidden="true" />
-              ) : (
-                <EyeOff className="size-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </div>
+          {/* #189: 右は「プレビュー / 結果 / 履歴」。クリップを選ぶとプレビューへ。 */}
+          <PaneTabs
+            label="右ペイン"
+            active={rightTab}
+            onChange={(id) => setRightTab(id as RightTab)}
+            tabs={RIGHT_TABS.map((id) => ({
+              id,
+              label: id === 'preview' ? 'プレビュー' : id === 'results' ? '結果' : '履歴',
+              count: id === 'results' ? resultCount : undefined,
+            }))}
+            trailing={
+              /* #187: プレビュー（ClipPreview / 生成結果）の表示切替。 */
+              <button
+                type="button"
+                data-preview-toggle
+                aria-pressed={thumbnails.allVisible}
+                aria-label={
+                  thumbnails.allVisible
+                    ? 'プレビューを非表示にする'
+                    : 'プレビューを表示する'
+                }
+                title={`プレビューの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
+                onClick={thumbnails.toggleAll}
+                className="ml-auto flex size-7 flex-none items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+              >
+                {thumbnails.allVisible ? (
+                  <Eye className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <EyeOff className="size-3.5" aria-hidden="true" />
+                )}
+              </button>
+            }
+          />
           {rightTab === 'results' && (
             <div
               role="tabpanel"
@@ -1244,6 +1299,23 @@ export function PromptLabView({
             </div>
           )}
         </section>
+        </div>
+
+        {/*
+          #189: 生成バー。中央と右ペインの下にまたがる全幅で、左ペインは含めない。
+          中身は H3 パネルがここへ portal する（タブを切り替えても同じ位置に残る）。
+        */}
+        <div
+          data-promptlab-gen-bar-row
+          className="grid flex-none grid-cols-[minmax(200px,260px)_minmax(0,1fr)_minmax(260px,340px)]"
+        >
+          <div aria-hidden="true" />
+          <div
+            ref={setGenerationBarHost}
+            data-promptlab-gen-bar
+            className="col-span-2 min-w-0"
+          />
+        </div>
       </div>
 
       {compareOpen && selectedCompareTakes.length >= MIN_COMPARE_TAKES && (
@@ -1261,6 +1333,56 @@ export function PromptLabView({
         selectedPath={templatePath}
         onSelected={handleTemplateSelected}
       />
+    </div>
+  )
+}
+
+/** #189: ペイン上部のタブ（中央 / 右で同じ見た目を使う）。 */
+function PaneTabs({
+  label,
+  tabs,
+  active,
+  onChange,
+  trailing,
+}: {
+  label: string
+  tabs: readonly { id: string; label: string; count?: number }[]
+  active: string
+  onChange: (id: string) => void
+  /** 右端に置く操作（プレビューの目など）。 */
+  trailing?: ReactNode
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label={label}
+      className="flex h-9 flex-none items-center gap-1 overflow-x-auto border-b border-[var(--line)] px-2"
+    >
+      {tabs.map((tab) => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+          id={`promptlab-tab-${tab.id}`}
+          aria-selected={active === tab.id}
+          aria-controls={`promptlab-panel-${tab.id}`}
+          onClick={() => onChange(tab.id)}
+          className={cn(
+            'flex flex-none items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
+            active === tab.id
+              ? 'bg-[var(--surface)] text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+          )}
+        >
+          {tab.label}
+          {tab.count !== undefined && (
+            <span className="text-[11px] font-normal tabular-nums text-[var(--text-tertiary)]">
+              {tab.count}
+            </span>
+          )}
+        </button>
+      ))}
+      {trailing}
     </div>
   )
 }
