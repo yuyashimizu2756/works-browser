@@ -32,6 +32,14 @@ import {
   X,
 } from 'lucide-react'
 import {
+  CANDIDATE_FILTER_MODE_LABELS,
+  normalizeForFilterMode,
+  readCandidateFilterMode,
+  saveCandidateFilterMode,
+  toggleFilterChoice,
+  type CandidateFilterMode,
+} from './candidateFilterMode'
+import {
   formatImportResult,
   importPromptUnits,
   pickPromptUnitsFile,
@@ -115,12 +123,6 @@ function shortText(text: string, max = 28): string {
   return singleLine.length > max ? `${singleLine.slice(0, max)}…` : singleLine
 }
 
-function toggleValue<T>(values: readonly T[], value: T): T[] {
-  return values.includes(value)
-    ? values.filter((current) => current !== value)
-    : [...values, value]
-}
-
 function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
   const types = event.dataTransfer.types
   if (!types) return false
@@ -148,6 +150,8 @@ export function CandidatePane({
   const [languages, setLanguages] = useState<CandidateLanguage[]>([])
   const [favoriteOnly, setFavoriteOnly] = useState(false)
   const [unusedOnly, setUnusedOnly] = useState(false)
+  // #207: チップは既定で単独選択。モードは保存し、再起動後も維持する。
+  const [filterMode, setFilterMode] = useState<CandidateFilterMode>(readCandidateFilterMode)
   const [showDeleted, setShowDeleted] = useState(false)
   const [draft, setDraft] = useState('')
   const [selectedText, setSelectedText] = useState('')
@@ -477,6 +481,62 @@ export function CandidatePane({
     [onDemote],
   )
 
+  /* ------------------------------------------------------------- filters */
+
+  const multiMode = filterMode === 'multi'
+
+  const toggleFilterMode = useCallback(() => {
+    const next: CandidateFilterMode = filterMode === 'single' ? 'multi' : 'single'
+    setFilterMode(next)
+    saveCandidateFilterMode(next)
+    if (next === 'single') {
+      // 複数モードで重ねていた条件は、単独へ戻すときに先頭の 1 つだけ残す。
+      setRoles((current) => normalizeForFilterMode(current, 'single'))
+      setKinds((current) => normalizeForFilterMode(current, 'single'))
+      setLanguages((current) => normalizeForFilterMode(current, 'single'))
+      if (favoriteOnly && unusedOnly) setUnusedOnly(false)
+    }
+  }, [favoriteOnly, filterMode, unusedOnly])
+
+  const toggleRole = useCallback(
+    (role: CandidateRole) =>
+      setRoles((current) => toggleFilterChoice(current, role, filterMode)),
+    [filterMode],
+  )
+
+  const toggleKind = useCallback(
+    (kind: CandidateKind) =>
+      setKinds((current) => toggleFilterChoice(current, kind, filterMode)),
+    [filterMode],
+  )
+
+  const toggleLanguage = useCallback(
+    (language: CandidateLanguage) =>
+      setLanguages((current) => toggleFilterChoice(current, language, filterMode)),
+    [filterMode],
+  )
+
+  // 「お気に入り」と「未使用」は同じ系列（状態）として扱う。
+  const toggleFavoriteOnly = useCallback(() => {
+    const next = !favoriteOnly
+    setFavoriteOnly(next)
+    if (next && filterMode === 'single') setUnusedOnly(false)
+  }, [favoriteOnly, filterMode])
+
+  const toggleUnusedOnly = useCallback(() => {
+    const next = !unusedOnly
+    setUnusedOnly(next)
+    if (next && filterMode === 'single') setFavoriteOnly(false)
+  }, [filterMode, unusedOnly])
+
+  const clearFilters = useCallback(() => {
+    setRoles([])
+    setKinds([])
+    setLanguages([])
+    setFavoriteOnly(false)
+    setUnusedOnly(false)
+  }, [])
+
   /* -------------------------------------------------------------- render */
 
   const roleCount = roles.length
@@ -629,7 +689,7 @@ export function CandidatePane({
             key={role}
             label={ROLE_LABELS[role]}
             active={roles.includes(role)}
-            onClick={() => setRoles((current) => toggleValue(current, role))}
+            onClick={() => toggleRole(role)}
             color={ROLE_COLORS[role]}
           />
         ))}
@@ -639,7 +699,7 @@ export function CandidatePane({
             key={kind}
             label={KIND_LABELS[kind]}
             active={kinds.includes(kind)}
-            onClick={() => setKinds((current) => toggleValue(current, kind))}
+            onClick={() => toggleKind(kind)}
           />
         ))}
         <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
@@ -648,35 +708,48 @@ export function CandidatePane({
             key={language}
             label={LANGUAGE_LABELS[language]}
             active={languages.includes(language)}
-            onClick={() => setLanguages((current) => toggleValue(current, language))}
+            onClick={() => toggleLanguage(language)}
           />
         ))}
         <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
         <FilterChip
           label="★ お気に入り"
           active={favoriteOnly}
-          onClick={() => setFavoriteOnly((current) => !current)}
+          onClick={toggleFavoriteOnly}
         />
-        <FilterChip
-          label="未使用"
-          active={unusedOnly}
-          onClick={() => setUnusedOnly((current) => !current)}
-        />
-        {hasFilters ? (
+        <FilterChip label="未使用" active={unusedOnly} onClick={toggleUnusedOnly} />
+        <span className="mx-0.5 h-4 w-px flex-none bg-[var(--line)]" aria-hidden="true" />
+        <div className="ml-auto flex flex-none items-center gap-1">
+          {hasFilters ? (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex h-6 items-center rounded-full px-2 text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+            >
+              すべて解除
+            </button>
+          ) : null}
+          {/* #207: 既定は単独。オンにすると従来の加算式になる（保存される）。 */}
           <button
             type="button"
-            onClick={() => {
-              setRoles([])
-              setKinds([])
-              setLanguages([])
-              setFavoriteOnly(false)
-              setUnusedOnly(false)
-            }}
-            className="inline-flex h-6 items-center rounded-full px-2 text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+            aria-pressed={multiMode}
+            data-candidate-filter-mode
+            title={
+              multiMode
+                ? '複数モード: 条件を重ねて絞り込みます'
+                : '単独モード: 1 つの条件だけを選びます（ここで複数に切り替え）'
+            }
+            onClick={toggleFilterMode}
+            className={cn(
+              'inline-flex h-6 flex-none items-center rounded-full border px-2 text-[11px] transition-colors',
+              multiMode
+                ? 'border-[var(--brand)] bg-[var(--raised)] text-[var(--text-primary)]'
+                : 'border-dashed border-[var(--line-strong)] text-[var(--text-tertiary)] hover:border-[var(--brand)] hover:text-[var(--text-secondary)]',
+            )}
           >
-            解除
+            {CANDIDATE_FILTER_MODE_LABELS.multi}
           </button>
-        ) : null}
+        </div>
       </div>
 
       {selectedText ? (
