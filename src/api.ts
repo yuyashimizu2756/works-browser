@@ -773,6 +773,14 @@ export type PromptItem = {
   reference: string | null
   /** `index.json` の `face_sim`。 */
   face_sim: number | null
+  /** #170: クリップ / プロンプトの最終更新（UNIX エポックからのミリ秒）。 */
+  modified_ms: number | null
+  /** #170: 先頭クリップの尺（ミリ秒）。 */
+  duration_ms: number | null
+  /** #170: 先頭クリップの幅（px）。 */
+  width: number | null
+  /** #170: 先頭クリップの高さ（px）。 */
+  height: number | null
   /** #166: 採用 / 却下（`index.json` の `status`）。 */
   status: TakeStatus
 }

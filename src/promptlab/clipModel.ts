@@ -25,6 +25,14 @@ export type PromptLabClip = PromptMediaItem & {
   reference?: string | null
   /** `index.json` の `face_sim`。 */
   faceSim?: number | null
+  /** #170: クリップ / プロンプトの最終更新（UNIX エポックからのミリ秒）。 */
+  modifiedMs?: number | null
+  /** #170: 先頭クリップの尺（ミリ秒）。 */
+  durationMs?: number | null
+  /** #170: 先頭クリップの幅（px）。 */
+  width?: number | null
+  /** #170: 先頭クリップの高さ（px）。 */
+  height?: number | null
   /** #166: バッチ内の id（`index.json` の状態更新に使う）。 */
   takeId?: string
   /** #166: 採用 / 却下。未指定は neutral。 */
@@ -67,6 +75,10 @@ export function promptLabClipFromItem(item: PromptItem): PromptLabClip {
     clips: item.clips,
     reference: item.reference,
     faceSim: item.face_sim,
+    modifiedMs: item.modified_ms,
+    durationMs: item.duration_ms,
+    width: item.width,
+    height: item.height,
     takeId: item.id,
     status: item.status,
   }
