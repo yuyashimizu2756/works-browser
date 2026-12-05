@@ -35,6 +35,10 @@ pub const SHIELD_APPEARANCE_PLAIN: &str = "plain";
 pub const DEFAULT_SHIELD_HOTKEY: &str = "Ctrl+Shift+P";
 /// #73: ComfyUI の既定 URL（ローカルの ComfyUI）。
 pub const DEFAULT_COMFY_URL: &str = "http://127.0.0.1:8188";
+/// #155: 生成結果の保存形式（バッチ形式。既定）。
+pub const OUTPUT_LAYOUT_BATCH: &str = "batch";
+/// #155: 生成結果の保存形式（従来のジョブフォルダ形式）。
+pub const OUTPUT_LAYOUT_FLAT: &str = "flat";
 
 /// #8: 除外パターンの既定値（1 行 1 glob）。`.*` はドットで始まる名前すべて。
 pub const DEFAULT_EXCLUDE_PATTERNS: [&str; 3] = ["node_modules", "__pycache__", ".*"];
@@ -112,6 +116,10 @@ pub struct AppConfig {
     /// #155: 生成結果を入れるバッチフォルダの名前。空なら日付＋連番
     /// （`YYYYMMDD_a` → `_b` …）を自動で決める。
     pub comfy_batch_name: String,
+    /// #155: 生成結果の保存形式。`batch`（既定）は
+    /// `<出力フォルダ>/<batch>/{prompts,clips,index.json}`、
+    /// `flat` は従来どおり `<出力フォルダ>/<job id>/<file>`。
+    pub output_layout: String,
     /// #123: H3 の API 形式 workflow（ref2v）テンプレートのパス。
     /// 空なら REAL 生成できない（DEMO は動く）。
     pub comfy_template_path: String,
@@ -167,6 +175,7 @@ impl Default for AppConfig {
             comfy_workflows_dir: String::new(),
             comfy_output_dir: String::new(),
             comfy_batch_name: String::new(),
+            output_layout: OUTPUT_LAYOUT_BATCH.to_string(),
             comfy_template_path: String::new(),
             comfy_template_dir: String::new(),
             comfy_ref_image: String::new(),
@@ -279,6 +288,16 @@ impl AppConfig {
         // #155: バッチ名はフォルダ名なので前後の空白だけ落とす。不正な文字は
         // 保存時に `_` へ置き換える（ユーザーの入力を勝手に書き換えない）。
         self.comfy_batch_name = self.comfy_batch_name.trim().to_string();
+        // #155: 保存形式は `flat` だけを特別扱いし、未知の値は既定（batch）へ寄せる。
+        self.output_layout = if self
+            .output_layout
+            .trim()
+            .eq_ignore_ascii_case(OUTPUT_LAYOUT_FLAT)
+        {
+            OUTPUT_LAYOUT_FLAT.to_string()
+        } else {
+            OUTPUT_LAYOUT_BATCH.to_string()
+        };
         self.comfy_template_path = self.comfy_template_path.trim().to_string();
         self.comfy_template_dir = self.comfy_template_dir.trim().to_string();
         self.comfy_ref_image = self.comfy_ref_image.trim().to_string();
@@ -460,6 +479,7 @@ mod tests {
             comfy_workflows_dir: r"ComfyUI\user\default\workflows".to_string(),
             comfy_output_dir: r"X:\out\lab".to_string(),
             comfy_batch_name: "night_shift".to_string(),
+            output_layout: OUTPUT_LAYOUT_FLAT.to_string(),
             comfy_template_path: r"X:\work\h3_api.json".to_string(),
             comfy_template_dir: r"X:\work\templates".to_string(),
             comfy_ref_image: "ref_image_1.png".to_string(),
@@ -727,6 +747,8 @@ mod tests {
         assert_eq!(config.comfy_url, "http://192.168.0.5:8188");
         assert_eq!(config.comfy_workflows_dir, r"ComfyUI\workflows");
         assert_eq!(config.comfy_output_dir, r"X:\out\lab");
+        // #155: 項目の無い古い設定はバッチ形式（既定）になる。
+        assert_eq!(config.output_layout, OUTPUT_LAYOUT_BATCH);
         assert_eq!(config.comfy_template_path, r"X:\work\h3.json");
         assert_eq!(config.comfy_template_dir, r"X:\work\templates");
         assert_eq!(config.comfy_ref_image, "ref1.png");
@@ -735,6 +757,22 @@ mod tests {
 
         fs::write(&path, br#"{"comfy_url":"   "}"#).unwrap();
         assert_eq!(load(&path).comfy_url, DEFAULT_COMFY_URL);
+    }
+
+    #[test]
+    fn output_layout_accepts_flat_and_falls_back_to_batch() {
+        assert_eq!(AppConfig::default().output_layout, OUTPUT_LAYOUT_BATCH);
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"output_layout":" flat "}"#).unwrap();
+        assert_eq!(load(&path).output_layout, OUTPUT_LAYOUT_FLAT);
+
+        fs::write(&path, br#"{"output_layout":"BATCH"}"#).unwrap();
+        assert_eq!(load(&path).output_layout, OUTPUT_LAYOUT_BATCH);
+
+        fs::write(&path, br#"{"output_layout":"unknown"}"#).unwrap();
+        assert_eq!(load(&path).output_layout, OUTPUT_LAYOUT_BATCH);
     }
 
     #[test]

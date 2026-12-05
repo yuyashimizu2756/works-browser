@@ -100,6 +100,7 @@ const FALLBACK_SETTINGS: AppSettings = {
     comfy_workflows_dir: '',
     comfy_output_dir: '',
     comfy_batch_name: '',
+    output_layout: 'batch',
     comfy_template_path: '',
     comfy_template_dir: '',
     comfy_ref_image: '',
@@ -202,6 +203,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   const [comfyOutputDir, setComfyOutputDir] = useState('')
   // #155: 生成結果を入れるバッチフォルダ（空 = 日付＋連番で自動）
   const [comfyBatchName, setComfyBatchName] = useState('')
+  const [outputLayout, setOutputLayout] = useState<'batch' | 'flat'>('batch')
   const [comfyTemplateDir, setComfyTemplateDir] = useState('')
   // #139: テンプレート選択モーダル（工房と共用）。
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
@@ -244,6 +246,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     setPromptRoots(next.config.prompt_roots ?? [])
     setComfyOutputDir(next.config.comfy_output_dir)
     setComfyBatchName(next.config.comfy_batch_name)
+    setOutputLayout(next.config.output_layout === 'flat' ? 'flat' : 'batch')
     setComfyTemplateDir(next.config.comfy_template_dir)
     setComfyRefImage(next.config.comfy_ref_image)
     setComfyRefImage2(next.config.comfy_ref_image2)
@@ -330,6 +333,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
       comfyWorkflowsDir.trim() !== config.comfy_workflows_dir ||
       comfyOutputDir.trim() !== config.comfy_output_dir ||
       comfyBatchName.trim() !== config.comfy_batch_name ||
+      outputLayout !== (config.output_layout === 'flat' ? 'flat' : 'batch') ||
       comfyTemplateDir.trim() !== config.comfy_template_dir ||
       comfyRefImage.trim() !== config.comfy_ref_image ||
       comfyRefImage2.trim() !== config.comfy_ref_image2 ||
@@ -340,6 +344,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     comfyDemo,
     comfyOutputDir,
     comfyBatchName,
+    outputLayout,
     comfyRefImage,
     comfyRefImage2,
     comfyTemplateDir,
@@ -356,8 +361,8 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
   ])
 
   const outputWarning = useMemo(
-    () => outputDirWarning(comfyOutputDir, promptRoots),
-    [comfyOutputDir, promptRoots],
+    () => outputDirWarning(comfyOutputDir, promptRoots, outputLayout),
+    [comfyOutputDir, promptRoots, outputLayout],
   )
 
   const save = useCallback(async () => {
@@ -378,6 +383,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
         ...comfySettingsPatch(comfyUrl, comfyWorkflowsDir),
         comfy_output_dir: comfyOutputDir.trim(),
         comfy_batch_name: comfyBatchName.trim(),
+        output_layout: outputLayout,
         comfy_template_dir: comfyTemplateDir.trim(),
         comfy_ref_image: comfyRefImage.trim(),
         comfy_ref_image2: comfyRefImage2.trim(),
@@ -413,6 +419,7 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
     comfyDemo,
     comfyOutputDir,
     comfyBatchName,
+    outputLayout,
     comfyRefImage,
     comfyRefImage2,
     comfyTemplateDir,
@@ -1465,6 +1472,20 @@ export function SettingsDialog({ defaultOpen, open: controlledOpen, onOpenChange
                   spellCheck={false}
                   onChange={(event) => setComfyBatchName(event.target.value)}
                 />
+              </label>
+              <label className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-24 flex-none text-muted-foreground">保存形式</span>
+                <select
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-black/25 px-2 text-xs text-foreground"
+                  value={outputLayout}
+                  aria-label="生成結果の保存形式"
+                  onChange={(event) =>
+                    setOutputLayout(event.target.value === 'flat' ? 'flat' : 'batch')
+                  }
+                >
+                  <option value="batch">バッチ（工房のクリップ一覧に出る）</option>
+                  <option value="flat">フラット（従来のジョブフォルダ）</option>
+                </select>
               </label>
               {outputWarning && (
                 <p

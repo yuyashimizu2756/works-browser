@@ -654,6 +654,8 @@ export type AppConfig = {
   comfy_output_dir: string
   /** #155: 生成結果を入れるバッチフォルダ名。空なら日付＋連番で自動。 */
   comfy_batch_name: string
+  /** #155: 生成結果の保存形式。`batch`（既定）または従来の `flat`。 */
+  output_layout: 'batch' | 'flat'
   /** #123: H3 の API 形式 workflow テンプレートのパス。 */
   comfy_template_path: string
   /** #137: H3 テンプレートの置き場。空なら一覧を出さない。 */
@@ -778,6 +780,8 @@ export type SettingsPatch = {
   comfy_output_dir?: string
   /** #155: 生成結果を入れるバッチフォルダ名（空 = 自動）。 */
   comfy_batch_name?: string
+  /** #155: 生成結果の保存形式（`batch` / `flat`）。 */
+  output_layout?: 'batch' | 'flat'
   comfy_template_path?: string
   /** #137: H3 テンプレートの置き場。 */
   comfy_template_dir?: string
