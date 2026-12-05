@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { api } from '../src/api'
 import {
   createCandidate,
   makeCandidates,
@@ -7,6 +8,7 @@ import {
   type CandidateBoard,
 } from '../src/promptlab/candidateModel'
 import type { PromptComposition } from '../src/promptlab/composition'
+import type { PromptLabClip } from '../src/promptlab/clipModel'
 import { PromptLabView } from '../src/promptlab/PromptLabView'
 
 beforeAll(() => {
@@ -304,5 +306,97 @@ describe('#133 候補ペイン', () => {
 
     expect(within(listbox()).getAllByRole('option').length).toBeGreaterThan(0)
     expect(screen.getByText(/下の候補をクリックするとここへ採用されます/)).toBeInTheDocument()
+  })
+
+  it('候補の「＋」でも採用できる', async () => {
+    renderPane()
+
+    fireEvent.click(screen.getByRole('button', { name: '「cinematic lighting」を採用' }))
+
+    expect(
+      await screen.findByRole('button', { name: '「cinematic lighting」を候補へ戻す' }),
+    ).toBeInTheDocument()
+    expect(within(listbox()).queryByText('cinematic lighting')).not.toBeInTheDocument()
+  })
+
+  it('#121 同じバッチの他のクリップから候補を追加できる', async () => {
+    const chunkSpy = vi.spyOn(api, 'chunkPrompt').mockImplementation(async (text) =>
+      text === 'other prompt'
+        ? [
+            { text: 'A lamp casts a warm light.', role: 'light' },
+            { text: 'cinematic lighting', role: 'style' },
+          ]
+        : [],
+    )
+
+    const clips: PromptLabClip[] = [
+      {
+        id: 'a',
+        name: 'cut-a',
+        thumbSrc: null,
+        batch: 'batch_01',
+        batchPath: 'D:/dummy/batch_01',
+        prompt: 'cut a prompt',
+      },
+      {
+        id: 'b',
+        name: 'cut-b',
+        thumbSrc: null,
+        batch: 'batch_01',
+        batchPath: 'D:/dummy/batch_01',
+        prompt: 'other prompt',
+      },
+    ]
+
+    const { container } = render(
+      <PromptLabView
+        clips={clips}
+        initialCandidates={{ candidates: [createCandidate({ id: 'c1', text: 'cinematic lighting', now: 1 })] }}
+      />,
+    )
+
+    const extract = screen.getByRole('button', { name: 'このバッチから候補を追加' })
+    expect(extract).toBeDisabled()
+
+    fireEvent.click(container.querySelector<HTMLElement>('[data-prompt-media-id="a"] button')!)
+    await waitFor(() => expect(extract).toBeEnabled())
+    expect(extract).toHaveTextContent('他の 1 カット')
+
+    fireEvent.click(extract)
+
+    await waitFor(() =>
+      expect(within(listbox()).getByText('A lamp casts a warm light.')).toBeInTheDocument(),
+    )
+    // 採用中（読み込んだ cut a のプロンプト）と既存候補は増えない。
+    expect(screen.getByRole('status')).toHaveTextContent('このバッチから 1 件を候補に追加しました')
+    expect(chunkSpy).toHaveBeenCalledWith('other prompt')
+    chunkSpy.mockRestore()
+  })
+
+  it('#121 候補が 0 件のバッチでも表示が崩れない', async () => {
+    vi.spyOn(api, 'chunkPrompt').mockResolvedValue([])
+
+    const { container } = render(
+      <PromptLabView
+        clips={[
+          {
+            id: 'only',
+            name: 'cut-only',
+            thumbSrc: null,
+            batch: 'batch_solo',
+            batchPath: 'D:/dummy/batch_solo',
+            prompt: 'only prompt',
+          },
+        ]}
+        initialCandidates={{ candidates: [] }}
+      />,
+    )
+
+    const extract = screen.getByRole('button', { name: 'このバッチから候補を追加' })
+    fireEvent.click(container.querySelector<HTMLElement>('[data-prompt-media-id="only"] button')!)
+
+    await waitFor(() => expect(extract).toBeDisabled())
+    expect(screen.getByText(/候補がまだありません/)).toBeInTheDocument()
+    expect(within(listbox()).queryAllByRole('option')).toHaveLength(0)
   })
 })

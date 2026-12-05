@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { MediaProbe } from './lib/mediaCodec'
+import type { PromptRole } from './promptlab/composition'
 
 export type { MediaProbe }
 
@@ -721,6 +722,12 @@ export type PromptItem = {
   face_sim: number | null
 }
 
+/** #121: #117 の規則で分割したプロンプトの 1 文（ロール付き）。 */
+export type PromptChunk = {
+  text: string
+  role: PromptRole
+}
+
 /** #116: `scan_prompt_roots` の戻り値。 */
 export type PromptScanSummary = {
   roots: PromptRootSummary[]
@@ -1036,6 +1043,8 @@ export const api = {
   updateSettings: (patch: SettingsPatch) => invoke<AppSettings>('update_settings', { patch }),
   /** #116: プロンプト工房のライブラリ（`prompt_roots`）を走査して件数を返す。 */
   scanPromptRoots: () => invoke<PromptScanSummary>('scan_prompt_roots'),
+  /** #121: プロンプトを #117 の規則で文単位に分け、ロールを付けて返す。 */
+  chunkPrompt: (text: string) => invoke<PromptChunk[]>('chunk_prompt', { text }),
   /**
    * #154: クリップ 1 件のサムネイル（キャッシュのフルパス）。
    * 索引外のクリップはパス基準で 1 枚だけ作る。失敗は `null`。

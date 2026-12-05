@@ -13,6 +13,8 @@ export type PromptLabClip = PromptMediaItem & {
   title?: string
   /** バッチフォルダの名前。 */
   batch?: string
+  /** #121: バッチフォルダの絶対パス（同名バッチの取り違えを防ぐ）。 */
+  batchPath?: string | null
   /** プロンプト本文。ファイル欠損は null、空ファイルは ''。 */
   prompt?: string | null
   promptPath?: string | null
@@ -54,6 +56,7 @@ export function promptLabClipFromItem(item: PromptItem): PromptLabClip {
     detail: promptClipDetail(item),
     path: item.clip_path ?? item.prompt_path ?? null,
     batch: item.batch,
+    batchPath: item.batch_path,
     prompt: item.prompt,
     promptPath: item.prompt_path,
     clipPath: item.clip_path,

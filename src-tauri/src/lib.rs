@@ -188,6 +188,8 @@ pub fn run() {
             commands::prompt::add_collection_item,
             commands::prompt::remove_collection_item,
             commands::prompt::reorder_collection_items,
+            // #121: 同一バッチの候補抽出（#117 のチャンク分割）
+            commands::prompt::chunk_prompt,
             // #57: お気に入りフォルダ（データと保存操作）
             commands::favorite::list_favorite_folders,
             commands::favorite::favorite_file_counts,
