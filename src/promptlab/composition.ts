@@ -105,6 +105,21 @@ export function isEmptyPromptComposition(composition: PromptComposition): boolea
   return composition.adopted.length === 0 && composition.negative.length === 0
 }
 
+/**
+ * #155: 生成時のプロンプト（`prompts/<id>.txt`）を画面の構成へ戻す。
+ *
+ * 行単位で 1 チップにする（改行・空行は畳む）。生成時と同じ本文を
+ * そのまま編集・再生成できるようにするのが目的で、ロールは推定しない。
+ */
+export function promptCompositionFromText(text: string): PromptComposition {
+  const adopted: PromptChip[] = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => ({ text: line, role: 'action', weight: DEFAULT_PROMPT_WEIGHT }))
+  return { adopted, negative: [] }
+}
+
 function chipsEqual(a: readonly PromptChip[], b: readonly PromptChip[]): boolean {
   if (a.length !== b.length) return false
   return a.every(

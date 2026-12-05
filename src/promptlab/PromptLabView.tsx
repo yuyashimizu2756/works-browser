@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
 import {
   Bookmark,
@@ -23,6 +23,7 @@ import {
   clonePromptComposition,
   isEmptyPromptComposition,
   normalizePromptComposition,
+  promptCompositionFromText,
   type PromptComposition,
 } from './composition'
 import { H3GenerationPanel } from './H3GenerationPanel'
@@ -37,6 +38,8 @@ import { TakeList } from './TakeList'
 import { usePromptBookmarks } from './usePromptBookmarks'
 import { usePromptLabThumbnails } from './usePromptLabThumbnails'
 import { resolvePromptBookmarkTarget } from './bookmarks'
+import { normalizePathForCompare } from './outputRoot'
+import { refreshPromptScan } from './promptScan'
 import type { H3Result, TemplateEntry } from '../api'
 import { api } from '../api'
 import type { PromptLabClip } from './clipModel'
@@ -224,6 +227,45 @@ export function PromptLabView({
     // 画面の構成は消さない。ブクマだけを消し、編集中の内容はそのまま残す。
     setStatus(name ? `「${name}」を削除しました` : 'ブクマを削除しました')
   }
+
+  /**
+   * #155: 生成結果の行から、対応するクリップ（`prompts/<id>.txt`）を開く。
+   * まだ走査に無ければ 1 回だけ走査し直してから探す。
+   */
+  const handleOpenTakePrompt = useCallback(
+    async (take: H3Result) => {
+      const samePath = (left: string | null | undefined, right: string | null | undefined) =>
+        Boolean(
+          left &&
+            right &&
+            normalizePathForCompare(left) === normalizePathForCompare(right),
+        )
+      const findClip = (list: readonly PromptLabClip[]) =>
+        list.find(
+          (clip) =>
+            samePath(clip.promptPath, take.prompt_path) ||
+            samePath(clip.clipPath, take.path) ||
+            samePath(clip.path, take.path),
+        )
+      let clip = findClip(clips)
+      if (!clip) {
+        const next = await refreshPromptScan()
+        clip = findClip(next.clips)
+      }
+      if (!clip) {
+        setStatus('このテイクのクリップはまだ一覧にありません（再走査で更新されます）')
+        return
+      }
+      setSelectedClipId(String(clip.id))
+      if (clip.prompt) {
+        setComposition(promptCompositionFromText(clip.prompt))
+        setStatus(`「${clip.title ?? clip.name}」のプロンプトを開きました`)
+      } else {
+        setStatus(`「${clip.title ?? clip.name}」を選びました（プロンプトが空です）`)
+      }
+    },
+    [clips],
+  )
 
   /** 候補 → 採用。構成の末尾へ weight 1 で足す（#122 の形へ載せる）。 */
   const handleAdoptCandidate = (candidate: PromptCandidate) => {
@@ -491,7 +533,12 @@ export function PromptLabView({
                   ))}
                 </ul>
               )}
-              {jobResults.length > 0 && <TakeList results={jobResults} />}
+              {jobResults.length > 0 && (
+                <TakeList
+                  results={jobResults}
+                  onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
+                />
+              )}
             </div>
           )}
         </section>
