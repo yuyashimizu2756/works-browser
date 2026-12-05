@@ -60,6 +60,7 @@ import {
   updateBlockText,
 } from './blocks'
 import { loadBlockDocument, saveBlockDocument } from './blockDraft'
+import { CANDIDATE_SERIES_DRAG_TYPE, parseCandidateSeries, type CandidateSeries } from './candidateSeries'
 import {
   addDialogueLine,
   dialogueLinesEqual,
@@ -104,9 +105,9 @@ export type PromptEditorProps = {
   /** 選択範囲 / 行メニューから候補を作る（#208）。 */
   onSaveCandidate?: (text: string, role: PromptRole) => void
   /** 候補ペインからこの位置（挿入後の index）へドロップされた。 */
-  onDropCandidate?: (index: number, candidateId: string) => void
-  /** #206: 候補がセリフ枠へドロップされた。 */
-  onDropCandidateAsDialogue?: (candidateId: string) => void
+  onDropCandidate?: (index: number, candidateId: string, series?: CandidateSeries) => void
+  /** #206: 候補がセリフ枠へドロップされた（採用先はドラッグ元の系列で決める）。 */
+  onDropCandidateAsDialogue?: (candidateId: string, series?: CandidateSeries) => void
   /** 画面ヘッダーの status 表示に出す短い通知。 */
   onStatus?: (message: string) => void
   /** #164: lint の指摘があるブロック（本文とレベル）。 */
@@ -136,6 +137,15 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
   const types = event.dataTransfer?.types
   if (!types) return false
   return Array.from(types).includes(type)
+}
+
+/** #206: ドラッグ元の系列（見た目 / セリフ）。読めなければ undefined。 */
+function candidateSeriesFromDrag(event: DragEvent<HTMLElement>): CandidateSeries | undefined {
+  try {
+    return parseCandidateSeries(event.dataTransfer?.getData(CANDIDATE_SERIES_DRAG_TYPE)) ?? undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** contenteditable 内のキャレット位置（先頭からの文字数）。 */
@@ -600,8 +610,12 @@ export function PromptEditor({
         const rect = event.currentTarget.getBoundingClientRect()
         const after = event.clientY > rect.top + rect.height / 2
         const id = event.dataTransfer.getData(CANDIDATE_DRAG_TYPE)
+        const series = candidateSeriesFromDrag(event)
         clearDrag()
-        if (id && onDropCandidate) onDropCandidate(index + (after ? 1 : 0), id)
+        if (id && onDropCandidate) {
+          if (series) onDropCandidate(index + (after ? 1 : 0), id, series)
+          else onDropCandidate(index + (after ? 1 : 0), id)
+        }
         return
       }
       if (!draggingId || draggingId === block.id) return
@@ -626,8 +640,12 @@ export function PromptEditor({
       if (hasDragType(event, CANDIDATE_DRAG_TYPE)) {
         event.preventDefault()
         const id = event.dataTransfer.getData(CANDIDATE_DRAG_TYPE)
+        const series = candidateSeriesFromDrag(event)
         clearDrag()
-        if (id && onDropCandidate) onDropCandidate(blocksRef.current.length, id)
+        if (id && onDropCandidate) {
+          if (series) onDropCandidate(blocksRef.current.length, id, series)
+          else onDropCandidate(blocksRef.current.length, id)
+        }
         return
       }
       if (!draggingId) return
@@ -722,7 +740,11 @@ export function PromptEditor({
       event.stopPropagation()
       setDialogueDropActive(false)
       const id = event.dataTransfer.getData(CANDIDATE_DRAG_TYPE)
-      if (id && onDropCandidateAsDialogue) onDropCandidateAsDialogue(id)
+      const series = candidateSeriesFromDrag(event)
+      if (id && onDropCandidateAsDialogue) {
+        if (series) onDropCandidateAsDialogue(id, series)
+        else onDropCandidateAsDialogue(id)
+      }
     },
     [onDropCandidateAsDialogue],
   )

@@ -47,6 +47,12 @@ import {
 } from './composition'
 import { insertBlockAt, removeBlock } from './blocks'
 import { addDialogueLine, removeDialogueLine } from './dialogue'
+import {
+  CANDIDATE_SERIES_DRAG_TYPE,
+  candidateSeriesOf,
+  parseCandidateSeries,
+  type CandidateSeries,
+} from './candidateSeries'
 import { ClipPreview } from './ClipPreview'
 import { ClipFilterBar } from './ClipFilterBar'
 import {
@@ -180,6 +186,15 @@ function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
   const types = event.dataTransfer.types
   if (!types) return false
   return Array.from(types).includes(type)
+}
+
+/** #206: ドラッグ元の系列（見た目 / セリフ）。読めなければ undefined。 */
+function candidateSeriesFromDrag(event: DragEvent<HTMLElement>): CandidateSeries | undefined {
+  try {
+    return parseCandidateSeries(event.dataTransfer?.getData(CANDIDATE_SERIES_DRAG_TYPE)) ?? undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** パスが同じファイルを指すか（区切り・大文字小文字を無視）。 */
@@ -773,18 +788,17 @@ export function PromptLabView({
   )
 
   /**
-   * 候補 → 文書。#206: `role = dialogue` の候補は音声枠（セリフ）へ入れる。
-   * それ以外は末尾（位置指定があればその位置）へブロックとして挿入する。
+   * 候補 → 文書。#206: 採用先は候補の系列（見た目 / セリフ）で決める。
+   * セリフは音声枠へ、見た目は末尾（位置指定があればその位置）へブロックとして入れる。
    */
   const adoptCandidate = (
     candidate: PromptCandidate,
-    options: { index?: number; dialogue?: boolean } = {},
+    options: { index?: number; series?: CandidateSeries } = {},
   ) => {
     if (adoptedTexts.has(normalizeForSearch(candidate.text))) return
-    const asDialogue =
-      options.dialogue === true || candidateChipRole(candidate.role) === 'dialogue'
+    const targetSeries = options.series ?? candidateSeriesOf(candidate)
     candidates.adopt(candidate.id)
-    if (asDialogue) {
+    if (targetSeries === 'dialogue') {
       setComposition((current) => {
         const added = addDialogueLine(current.dialogue ?? [], { text: candidate.text })
         return withPromptDialogue(current, added.lines)
@@ -851,22 +865,22 @@ export function PromptLabView({
     [candidates],
   )
 
-  /** 候補ペインからブロック行へドロップされた（その位置に挿入）。 */
+  /** 候補ペインからブロック行へドロップされた（採用先はドラッグ元の系列）。 */
   const handleDropCandidate = useCallback(
-    (index: number, candidateId: string) => {
+    (index: number, candidateId: string, series?: CandidateSeries) => {
       const candidate = candidates.board.candidates.find((row) => row.id === candidateId)
-      if (candidate) handleAdoptCandidate(candidate, index)
+      if (candidate) adoptCandidate(candidate, { index, series })
     },
-    // `handleAdoptCandidate` は最新の adoptedTexts / candidates を閉じ込める。
+    // `adoptCandidate` は最新の adoptedTexts / candidates を閉じ込める。
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [candidates.board.candidates, adoptedTexts],
   )
 
-  /** #206: 候補ペインからセリフ欄へドロップされた（音声枠へ入れる）。 */
+  /** #206: セリフ欄へドロップされた（見た目の候補ならブロックへ入れる）。 */
   const handleDropCandidateAsDialogue = useCallback(
-    (candidateId: string) => {
+    (candidateId: string, series?: CandidateSeries) => {
       const candidate = candidates.board.candidates.find((row) => row.id === candidateId)
-      if (candidate) adoptCandidate(candidate, { dialogue: true })
+      if (candidate) adoptCandidate(candidate, { series })
     },
     // `adoptCandidate` は最新の adoptedTexts / candidates を閉じ込める。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -946,8 +960,9 @@ export function PromptLabView({
     event.preventDefault()
     setAdoptDropActive(false)
     const id = event.dataTransfer.getData(CANDIDATE_DRAG_TYPE)
+    const series = candidateSeriesFromDrag(event)
     const candidate = candidates.board.candidates.find((row) => row.id === id)
-    if (candidate) handleAdoptCandidate(candidate)
+    if (candidate) adoptCandidate(candidate, { series })
   }
 
   const resultCount = takes.length + jobResults.length

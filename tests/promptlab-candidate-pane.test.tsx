@@ -451,6 +451,9 @@ describe('#206 セリフの採用', () => {
     const blockList = screen.getByRole('list', { name: 'プロンプトブロック' })
     expect(within(blockList).getAllByRole('textbox')).toHaveLength(1)
 
+    // #206: セリフは「セリフ」タブにだけ出る。
+    expect(within(listbox()).queryByText('……ん……')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /セリフ/ }))
     fireEvent.click(within(listbox()).getByText('……ん……'))
 
     const section = await screen.findByRole('region', { name: 'セリフ' })
