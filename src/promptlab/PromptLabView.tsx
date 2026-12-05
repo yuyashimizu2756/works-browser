@@ -19,6 +19,11 @@ import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { ThumbnailToggle } from '../library/Toolbar'
 import { CandidatePane } from './CandidatePane'
+import {
+  batchSiblingClips,
+  collectUnusedChunks,
+  type ChunkedClip,
+} from './batchCandidates'
 import { normalizeForSearch, type CandidateBoard, type PromptCandidate } from './candidateModel'
 import {
   EMPTY_PROMPT_COMPOSITION,
@@ -44,6 +49,7 @@ import { usePromptLabThumbnails } from './usePromptLabThumbnails'
 import { resolvePromptBookmarkTarget } from './bookmarks'
 import { normalizePathForCompare } from './outputRoot'
 import { refreshPromptScan } from './promptScan'
+import { describeError } from '../lib/format'
 import type { H3Result, TemplateEntry } from '../api'
 import { api } from '../api'
 import type { PromptLabClip } from './clipModel'
@@ -141,6 +147,8 @@ export function PromptLabView({
   const [rightTab, setRightTab] = useState<'results' | 'preview'>('results')
   // #154: 選んだクリップの元プロンプト（「元に戻す」の戻り先）。
   const [clipOrigin, setClipOrigin] = useState<PromptChip[] | null>(null)
+  // #121: 同じバッチの他クリップからの候補抽出中。
+  const [extracting, setExtracting] = useState(false)
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
@@ -168,6 +176,15 @@ export function PromptLabView({
   const adoptedTexts = useMemo(
     () => new Set(composition.adopted.map((chip) => normalizeForSearch(chip.text))),
     [composition.adopted],
+  )
+  // #121: 選んだクリップと同じバッチの他クリップ（抽出対象）。
+  const batchSiblings = useMemo(
+    () => (selectedClip ? batchSiblingClips(clips, selectedClip) : []),
+    [clips, selectedClip],
+  )
+  const existingCandidateTexts = useMemo(
+    () => new Set(candidates.board.candidates.map((candidate) => normalizeForSearch(candidate.text))),
+    [candidates.board.candidates],
   )
   const [jobResults, setJobResults] = useState<H3Result[]>([])
   // #139: 生成ペイン上部のテンプレート選択。選択はモーダルが
@@ -356,6 +373,58 @@ export function PromptLabView({
     }))
     setStatus(`「${chip.text}」を候補へ戻しました`)
   }
+
+  /**
+   * #121: 同じバッチの他クリップのプロンプトを、#117 のチャンク分割で候補にする。
+   *
+   * 採用中（いまの構成）と同じ本文と、既に候補ボードにある本文は除く。
+   * 分割は Rust の `chunk_prompt` に任せ、ここは集計だけを行う。
+   */
+  const handleExtractBatch = useCallback(async () => {
+    if (!selectedClip) {
+      setStatus('クリップを選ぶと、同じバッチの他のカットから候補を抽出できます')
+      return
+    }
+    if (batchSiblings.length === 0) {
+      setStatus('同じバッチに他のクリップがありません')
+      return
+    }
+
+    setExtracting(true)
+    try {
+      const prompts = [
+        ...new Set(
+          batchSiblings
+            .map((clip) => (clip.prompt ?? '').trim())
+            .filter((prompt) => prompt.length > 0),
+        ),
+      ]
+      const pairs = await Promise.all(
+        prompts.map(async (prompt) => [prompt, await api.chunkPrompt(prompt)] as const),
+      )
+      const chunksByPrompt = new Map(pairs)
+      const chunked: ChunkedClip[] = batchSiblings.map((clip) => {
+        const prompt = (clip.prompt ?? '').trim()
+        return { clipId: String(clip.id), chunks: chunksByPrompt.get(prompt) ?? [] }
+      })
+
+      const inputs = collectUnusedChunks(chunked, {
+        adoptedTexts,
+        existingTexts: existingCandidateTexts,
+      })
+      if (inputs.length === 0) {
+        setStatus('同じバッチから追加できる候補はありませんでした')
+        return
+      }
+
+      candidates.addMany(inputs)
+      setStatus(`このバッチから ${inputs.length} 件を候補に追加しました`)
+    } catch (error) {
+      setStatus(`候補を抽出できませんでした: ${describeError(error)}`)
+    } finally {
+      setExtracting(false)
+    }
+  }, [adoptedTexts, batchSiblings, candidates, existingCandidateTexts, selectedClip])
 
   const handleAdoptDragOver = (event: DragEvent<HTMLElement>) => {
     if (!hasDragType(event, CANDIDATE_DRAG_TYPE)) return
@@ -579,6 +648,10 @@ export function PromptLabView({
                 onDelete={candidates.softDelete}
                 onRestore={candidates.restore}
                 onToggleFavorite={candidates.toggleFavorite}
+                onExtractBatch={handleExtractBatch}
+                extracting={extracting}
+                canExtractBatch={Boolean(selectedClip) && batchSiblings.length > 0}
+                batchSiblingCount={batchSiblings.length}
               />
             </div>
           </div>

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   EMPTY_FILTERS,
   addCandidate,
+  addCandidates,
   cleanCandidateText,
   createCandidate,
   filterCandidates,
@@ -193,6 +194,27 @@ describe('#133 追加・採用・論理削除', () => {
     expect(new Set(rows.map((row) => row.id)).size).toBe(1000)
     expect(new Set(rows.map((row) => normalizeForSearch(row.text))).size).toBe(1000)
     expect(filterCandidates(rows, { ...EMPTY_FILTERS, query: '#0500' })).toHaveLength(1)
+  })
+})
+
+describe('#121 候補のまとめ追加', () => {
+  it('複数件を 1 回で追加し、同じ本文は増やさない', () => {
+    const board: CandidateBoard = { candidates: [] }
+    const result = addCandidates(
+      board,
+      [
+        { text: 'neon light', role: 'light' },
+        { text: 'ＮＥＯＮ　ＬＩＧＨＴ', role: 'light' },
+        { text: 'soft rim light', role: 'light' },
+      ],
+      10,
+    )
+
+    expect(result.added).toBe(2)
+    expect(result.merged).toBe(1)
+    expect(result.board.candidates).toHaveLength(2)
+    expect(result.board.candidates[0].text).toBe('soft rim light')
+    expect(result.board.candidates[1].updatedAt).toBe(10)
   })
 })
 

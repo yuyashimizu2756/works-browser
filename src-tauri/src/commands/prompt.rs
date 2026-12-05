@@ -268,3 +268,12 @@ pub fn reorder_collection_items(
     let conn = open(&state)?;
     db::reorder_collection_items(&conn, collection_id, &unit_ids).map_err(|error| error.to_string())
 }
+
+/// #121: プロンプトを #117 の規則で文単位に分け、ロールを付ける。
+///
+/// 工房の「このバッチから候補を追加」が、同じバッチの他クリップの本文を
+/// 候補へ変換するときに使う。分割の判定は `promptlab::chunk` が唯一の実装。
+#[tauri::command]
+pub fn chunk_prompt(text: String) -> Vec<crate::promptlab::Chunk> {
+    crate::promptlab::chunk_prompt(&text)
+}

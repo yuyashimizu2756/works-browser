@@ -306,6 +306,39 @@ export function addCandidate(
   }
 }
 
+export type AddCandidatesResult = {
+  board: CandidateBoard
+  /** 新しく増えた行数。 */
+  added: number
+  /** 既存行の復元・更新で済んだ件数（重複は増やさない）。 */
+  merged: number
+}
+
+/**
+ * #121: 複数の候補をまとめて追加する。
+ *
+ * バッチから抽出した候補を 1 操作で入れるため、`addCandidate` を順に適用する。
+ * 同じ本文が入力内に混ざっていても `addCandidate` の重複判定で 1 行にまとまる。
+ */
+export function addCandidates(
+  board: CandidateBoard,
+  inputs: readonly NewCandidateInput[],
+  now = Date.now(),
+): AddCandidatesResult {
+  let next = board
+  let added = 0
+  let merged = 0
+
+  for (const input of inputs) {
+    const result = addCandidate(next, { ...input, now })
+    next = result.board
+    if (result.created) added += 1
+    else merged += 1
+  }
+
+  return { board: next, added, merged }
+}
+
 /** 論理削除。一覧から外れるだけで、本文と履歴は残す。 */
 export function softDeleteCandidate(
   board: CandidateBoard,

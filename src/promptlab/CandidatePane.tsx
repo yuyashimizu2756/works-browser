@@ -16,7 +16,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, FormEvent, KeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { cn } from 'cn'
-import { CornerDownLeft, Plus, RotateCcw, Search, Star, Trash2, Wand2, X } from 'lucide-react'
+import {
+  CornerDownLeft,
+  Layers,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Search,
+  Star,
+  Trash2,
+  Wand2,
+  X,
+} from 'lucide-react'
 import {
   CANDIDATE_KINDS,
   CANDIDATE_LANGUAGES,
@@ -56,6 +67,14 @@ export type CandidatePaneProps = {
   onDelete: (id: string) => void
   onRestore: (id: string) => void
   onToggleFavorite: (id: string) => void
+  /** #121: 同じバッチの他クリップから候補を抽出する。未指定ならボタンを出さない。 */
+  onExtractBatch?: () => void | Promise<void>
+  /** #121: 抽出中（ボタンをスピナーにして二重実行を防ぐ）。 */
+  extracting?: boolean
+  /** #121: 抽出できる状態か（対象クリップを選び、同じバッチに他のクリップがある）。 */
+  canExtractBatch?: boolean
+  /** #121: 抽出対象になる他クリップの数（ボタンの補足表示）。 */
+  batchSiblingCount?: number
 }
 
 /** 画面の外（クリップやプロンプト）で選んだテキストを拾う。 */
@@ -104,6 +123,10 @@ export function CandidatePane({
   onDelete,
   onRestore,
   onToggleFavorite,
+  onExtractBatch,
+  extracting = false,
+  canExtractBatch = false,
+  batchSiblingCount = 0,
 }: CandidatePaneProps) {
   const [query, setQuery] = useState('')
   const [roles, setRoles] = useState<CandidateRole[]>([])
@@ -468,6 +491,35 @@ export function CandidatePane({
         </div>
       </div>
 
+      {onExtractBatch ? (
+        <div className="flex-none px-3 pt-2">
+          <button
+            type="button"
+            onClick={() => void onExtractBatch()}
+            disabled={extracting || !canExtractBatch}
+            aria-label="このバッチから候補を追加"
+            title={
+              canExtractBatch
+                ? '選んだクリップと同じバッチの他のカットから、未使用のチャンクを候補に追加します'
+                : 'クリップを選ぶと、同じバッチの他のカットから候補を抽出できます'
+            }
+            className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-[var(--line-strong)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
+          >
+            {extracting ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Layers className="size-3.5" aria-hidden="true" />
+            )}
+            {extracting ? '抽出しています…' : 'このバッチから候補を追加'}
+            {batchSiblingCount > 0 ? (
+              <span className="text-[10px] text-[var(--text-tertiary)]">
+                他の {batchSiblingCount} カット
+              </span>
+            ) : null}
+          </button>
+        </div>
+      ) : null}
+
       <div
         className="flex flex-none flex-wrap items-center gap-1 px-3 py-2"
         role="group"
@@ -691,6 +743,18 @@ export function CandidatePane({
                         </button>
                       ) : (
                         <>
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              handleAdopt(candidate)
+                            }}
+                            aria-label={`「${candidate.text}」を採用`}
+                            title="採用する"
+                            className="grid size-6 place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--raised)] hover:text-[var(--text-primary)]"
+                          >
+                            <Plus className="size-3.5" aria-hidden="true" />
+                          </button>
                           <button
                             type="button"
                             onClick={(event) => {

@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   addCandidate,
+  addCandidates,
   recordCandidateUsage,
   restoreCandidate,
   seedBoard,
@@ -88,6 +89,16 @@ export function useCandidateBoard(options: UseCandidateBoardOptions = {}) {
     [board],
   )
 
+  /** #121: バッチ抽出など、まとめて追加する操作向け。 */
+  const addMany = useCallback(
+    (inputs: readonly NewCandidateInput[]) => {
+      const result = addCandidates(board, inputs)
+      setBoard(result.board)
+      return result
+    },
+    [board],
+  )
+
   const adopt = useCallback((id: string) => {
     setBoard((current) => recordCandidateUsage(current, id))
   }, [])
@@ -105,8 +116,8 @@ export function useCandidateBoard(options: UseCandidateBoardOptions = {}) {
   }, [])
 
   const actions = useMemo(
-    () => ({ add, adopt, softDelete, restore, toggleFavorite }),
-    [add, adopt, softDelete, restore, toggleFavorite],
+    () => ({ add, addMany, adopt, softDelete, restore, toggleFavorite }),
+    [add, addMany, adopt, softDelete, restore, toggleFavorite],
   )
 
   return { board, ...actions }
