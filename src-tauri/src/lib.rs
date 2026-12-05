@@ -180,6 +180,7 @@ pub fn run() {
             // #57: お気に入りフォルダ（データと保存操作）
             commands::favorite::list_favorite_folders,
             commands::favorite::favorite_file_counts,
+            commands::favorite::list_missing_favorite_paths,
             commands::favorite::create_favorite_folder,
             commands::favorite::rename_favorite_folder,
             commands::favorite::move_favorite_folder,

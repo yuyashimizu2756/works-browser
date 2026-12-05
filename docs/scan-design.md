@@ -325,7 +325,8 @@ INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
 
 ```sql
 CREATE TABLE favorite_paths (
-  path       TEXT PRIMARY KEY,             -- 正規化した絶対パス
+  path       TEXT PRIMARY KEY,             -- 正規化した絶対パス（表示用）
+  path_key   TEXT NOT NULL UNIQUE,         -- 小文字にした照合用キー
   folder_id  INTEGER REFERENCES favorite_folders(id) ON DELETE SET NULL,
   file_id    INTEGER REFERENCES files(id) ON DELETE SET NULL, -- 見つからない間は NULL
   created_at INTEGER NOT NULL
@@ -339,8 +340,9 @@ CREATE TABLE favorite_path_folders (
 );
 ```
 
-- パスの正規化は `db::normalize_path_key` の 1 か所。`\` と `/`、大文字小文字、
-  連続した区切り、`\\?\` プレフィックスを吸収する
+- パスの正規化は `db::normalize_path_text` / `normalize_path_key` の 1 か所。
+  `\` と `/`、大文字小文字、連続した区切り、`\\?\` プレフィックスを吸収する
+  （#147 のプロンプトブクマと同じ「表示用パス + 小文字キー」方式）
 - `files.favorite = 1` / `favorite_folder_items` を v19 で `favorite_paths` /
   `favorite_path_folders` へバックフィルする（0 件でもエラーにしない）
 - 走査（`scan.rs`）と監視（`watch.rs`）でファイル行を作り直したとき、

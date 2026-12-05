@@ -10,7 +10,7 @@
 use tauri::State;
 
 use crate::config;
-use crate::index::db::{self, FavoriteCounts, FavoriteFolder};
+use crate::index::db::{self, FavoriteCounts, FavoriteFolder, MissingFavoritePath};
 use crate::AppState;
 
 use super::open;
@@ -27,6 +27,17 @@ pub fn list_favorite_folders(state: State<'_, AppState>) -> Result<Vec<FavoriteF
 pub fn favorite_file_counts(state: State<'_, AppState>) -> Result<FavoriteCounts, String> {
     let conn = open(&state)?;
     db::favorite_file_counts(&conn).map_err(|error| error.to_string())
+}
+
+/// #149: 索引から見つからないお気に入り（ルート削除・移動で一時的に消えたもの）。
+///
+/// 記録は消さず、同じパスが戻ったら走査で自動的に再リンクする。
+#[tauri::command]
+pub fn list_missing_favorite_paths(
+    state: State<'_, AppState>,
+) -> Result<Vec<MissingFavoritePath>, String> {
+    let conn = open(&state)?;
+    db::list_missing_favorite_paths(&conn).map_err(|error| error.to_string())
 }
 
 /// フォルダを作る。同じ親に同名があるとエラー（UI はトーストで知らせる）。

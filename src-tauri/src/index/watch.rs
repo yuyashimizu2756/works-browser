@@ -898,8 +898,9 @@ pub fn apply_batch_with_cache(
              ON CONFLICT(root_id, rel_path) DO UPDATE SET updated_at = excluded.updated_at
              RETURNING id",
         )?;
-        let mut find_file = transaction
-            .prepare("SELECT id, bytes, mtime FROM files WHERE work_id = ?1 AND rel_path = ?2")?;
+        let mut find_file = transaction.prepare(
+            "SELECT id, bytes, mtime, favorite FROM files WHERE work_id = ?1 AND rel_path = ?2",
+        )?;
         let mut insert_file = transaction.prepare(
             "INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, volume_serial, file_index,
                 is_intermediate)
@@ -942,14 +943,19 @@ pub fn apply_batch_with_cache(
                 |row| row.get(0),
             )?;
 
-            let existing: Option<(i64, i64, i64)> = find_file
+            let path = db::joined_path(&target.real_path, &file.rel);
+            let existing: Option<(i64, i64, i64, i64)> = find_file
                 .query_row(params![work_id, file.rel], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                 })
                 .optional()?;
 
             match existing {
-                Some((file_id, old_bytes, old_mtime)) => {
+                Some((file_id, old_bytes, old_mtime, favorite)) => {
+                    // #149: 監視でも行が残っていて★だけ失われた場合を戻す。
+                    if favorite == 0 {
+                        db::restore_favorite_by_path(&transaction, file_id, &path)?;
+                    }
                     if old_bytes == file.bytes && old_mtime == file.mtime {
                         applied.skipped += 1;
                         continue;
@@ -991,6 +997,9 @@ pub fn apply_batch_with_cache(
                                     index,
                                     file.is_intermediate as i64
                                 ])?;
+                                // #149: パス基準のお気に入りもリネームに追随させる。
+                                let old_path = db::joined_path(&target.real_path, &old_rel);
+                                db::move_favorite_path(&transaction, &old_path, &path, old_id)?;
                                 applied.added += 1;
                                 applied.removed += 1;
                             } else {
@@ -1019,6 +1028,9 @@ pub fn apply_batch_with_cache(
                         file.index,
                         file.is_intermediate as i64
                     ])?;
+                    let file_id = transaction.last_insert_rowid();
+                    // #149: 同じパスが戻ってきたら★と所属を復元する。
+                    db::restore_favorite_by_path(&transaction, file_id, &path)?;
                     applied.added += 1;
                 }
             }

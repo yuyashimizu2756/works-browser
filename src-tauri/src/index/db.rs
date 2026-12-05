@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{IndexError, Result};
 
 /// 現在のスキーマバージョン（`meta.version` に入る値）。
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// 作品分割に指定できる最大の深さ。
 pub const MAX_DEPTH: i64 = 8;
@@ -355,8 +355,9 @@ ALTER TABLE scan_runs ADD COLUMN missing_removed INTEGER NOT NULL DEFAULT 0;
 /// - `favorite_folders` … ブラウザのブックマークと同じ親子構造。`parent_id` が
 ///   `NULL` なら最上位。親を消すと子も消える（`ON DELETE CASCADE`）が、ファイルは
 ///   消さない（[`delete_favorite_folder`]）。
-/// - `files.favorite_folder_id` … v15 当時の単一所属。**v16 以降は読まない・
-///   書かない**（所属は `favorite_folder_items` だけが正）。列だけ残す。
+/// - `files.favorite_folder_id` … v15 当時の単一所属。**v16 以降は読み取りに
+///   使わない**（所属は `favorite_folder_items` だけが正）。列は #149 の復元で
+///   代表フォルダをミラーするためだけに残す。
 /// - `files.favorite` … `favorite = 1` かつ所属行なしは**未分類**。
 ///
 /// 既存のお気に入り（v13 の `files.favorite = 1`）はそのまま未分類として扱えるので
@@ -382,7 +383,8 @@ CREATE INDEX IF NOT EXISTS idx_files_favorite_folder ON files(favorite_folder_id
 ///
 /// - `favorite_folder_items` … ファイルとフォルダの多対多。**所属はこの表だけが正**。
 ///   フォルダ / ファイルを消すと行だけが `ON DELETE CASCADE` で消える。
-/// - `files.favorite_folder_id` は v15 の名残。もう読み書きしない（列は残す）。
+/// - `files.favorite_folder_id` は v15 の名残。読み取りには使わない（#149 の復元で
+///   代表フォルダをミラーするだけ）。
 /// - `files.favorite` は「どれかのフォルダに入っている、または未分類のお気に入り」。
 ///
 /// 既存の単一フォルダ所属（`favorite = 1` かつ `favorite_folder_id IS NOT NULL`）を
@@ -558,6 +560,43 @@ CREATE INDEX IF NOT EXISTS idx_collection_items_unit
   ON collection_items(unit_id);
 "#;
 
+/// お気に入りをパス基準で保持する（#149、スキーマ v19）。
+///
+/// - `favorite_paths` … お気に入りの絶対パス。`files` 行がルート変更・再走査で
+///   作り直されても消えない。`path` は表示用の正規化パス（区切りは `/`）、
+///   `path_key` は大文字小文字を無視して照合するための小文字キー。
+///   `file_id` は現在の索引行へのリンクで、索引から見つからない間は `NULL`
+///   （UI で「見つかりません」）。
+/// - `favorite_path_folders` … パスの所属フォルダ（多対多）。`favorite_paths` を
+///   消す / パスを変えると追随する。`favorite_paths.folder_id` は v15 相当の
+///   単一所属を移したときの代表フォルダ（未分類は NULL）。
+///
+/// 既存の `files.favorite = 1` と `favorite_folder_items` は
+/// [`backfill_favorite_paths`] で移す。
+const SCHEMA_V19: &str = r#"
+CREATE TABLE IF NOT EXISTS favorite_paths (
+  path       TEXT PRIMARY KEY,
+  path_key   TEXT NOT NULL UNIQUE,
+  folder_id  INTEGER REFERENCES favorite_folders(id) ON DELETE SET NULL,
+  file_id    INTEGER REFERENCES files(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorite_paths_file ON favorite_paths(file_id);
+CREATE INDEX IF NOT EXISTS idx_favorite_paths_folder ON favorite_paths(folder_id);
+
+CREATE TABLE IF NOT EXISTS favorite_path_folders (
+  path       TEXT NOT NULL
+             REFERENCES favorite_paths(path) ON DELETE CASCADE ON UPDATE CASCADE,
+  folder_id  INTEGER NOT NULL REFERENCES favorite_folders(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (path, folder_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorite_path_folders_folder
+  ON favorite_path_folders(folder_id);
+"#;
+
 /// 現在時刻（UNIX エポックからのミリ秒）。
 pub fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
@@ -585,6 +624,79 @@ pub fn display_path(path: &Path) -> String {
     } else {
         raw
     }
+}
+
+/// #149: お気に入りのパスを表示・保存用に正規化する。
+///
+/// パスの正規化はここ 1 か所にまとめる。保存・照合のどちらも必ずこの関数を通す。
+/// #147（プロンプトのブクマ）と同じ考え方で、表示用のパスと照合用キーを分ける。
+///
+/// - `\\?\C:\...` / `\\?\UNC\...` の拡張長プレフィックスを落とす
+/// - `\` と `/` を同じ区切り（`/`）にそろえる
+/// - 連続する区切りを 1 つにまとめる（UNC の先頭 `//` は残す）
+/// - ドライブ文字を大文字にする
+/// - 末尾の区切り（ルート以外）を落とす
+pub fn normalize_path_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let display = display_path(Path::new(trimmed));
+    let unified = display.replace('\\', "/");
+    let unc = unified.starts_with("//");
+    let body = if unc { &unified[2..] } else { unified.as_str() };
+
+    let mut collapsed = String::with_capacity(body.len());
+    let mut previous_separator = false;
+    for ch in body.chars() {
+        if ch == '/' {
+            if previous_separator {
+                continue;
+            }
+            previous_separator = true;
+        } else {
+            previous_separator = false;
+        }
+        collapsed.push(ch);
+    }
+    while collapsed.len() > 1 && collapsed.ends_with('/') {
+        collapsed.pop();
+    }
+
+    let mut normalized = if unc {
+        format!("//{collapsed}")
+    } else {
+        collapsed
+    };
+    if let Some(first) = normalized.chars().next() {
+        if first.is_ascii_alphabetic() && normalized.as_bytes().get(1) == Some(&b':') {
+            normalized.replace_range(0..1, &first.to_ascii_uppercase().to_string());
+        }
+    }
+    // ドライブ直下（`C:`）はルートを表す `/` を残す。
+    if normalized.len() == 2 && normalized.ends_with(':') {
+        normalized.push('/');
+    }
+    normalized
+}
+
+/// [`Path`] 版の [`normalize_path_text`]。
+pub fn normalize_path(path: &Path) -> String {
+    normalize_path_text(&path.to_string_lossy())
+}
+
+/// 大文字小文字を無視して照合するためのキー（小文字）。
+pub fn normalize_path_key(raw: &str) -> String {
+    normalize_path_text(raw).to_lowercase()
+}
+
+/// ルートの実体パス + 相対パスを、保存用の正規化パスにする。
+pub fn joined_path(root_real_path: &Path, rel_path: &str) -> String {
+    normalize_path(&join_root_path(root_real_path, rel_path))
+}
+
+fn join_root_path(root_real_path: &Path, rel_path: &str) -> PathBuf {
+    root_real_path.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
 /// 開発時はワークツリー内の `.cache/index.db`、リリース時は
@@ -738,6 +850,11 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(SCHEMA_V18)?;
     }
 
+    if current < 19 {
+        conn.execute_batch(SCHEMA_V19)?;
+        backfill_favorite_paths(conn)?;
+    }
+
     if current < SCHEMA_VERSION {
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('version', ?1)
@@ -784,6 +901,211 @@ pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
 /// `meta` テーブルの値を消す（既定値に戻す）。
 pub fn remove_meta(conn: &Connection, key: &str) -> Result<()> {
     conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+    Ok(())
+}
+
+/// #149: 既存の `files.favorite` / `favorite_folder_items` を `favorite_paths`
+/// へコピーする（v19 の移行）。
+///
+/// お気に入りが 0 件でも何もしない（エラーにしない）。同じ実体パスが複数の
+/// ルートから見えている場合は 1 行にまとめ、先に見つかったファイル行を残す。
+fn backfill_favorite_paths(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, String, String, Option<i64>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT f.id, r.real_path, f.rel_path, f.favorite_folder_id
+               FROM files f
+               JOIN works w ON w.id = f.work_id
+               JOIN roots r ON r.id = w.root_id
+              WHERE f.favorite = 1
+                 OR EXISTS (SELECT 1 FROM favorite_folder_items i WHERE i.file_id = f.id)",
+        )?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let transaction = conn.unchecked_transaction()?;
+    let now = now_ms();
+    {
+        let mut insert_path = transaction.prepare(
+            "INSERT INTO favorite_paths(path, path_key, folder_id, file_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path_key) DO UPDATE SET
+               path = excluded.path,
+               file_id = COALESCE(favorite_paths.file_id, excluded.file_id),
+               folder_id = COALESCE(favorite_paths.folder_id, excluded.folder_id)",
+        )?;
+        let mut insert_path_folders = transaction.prepare(
+            "INSERT OR IGNORE INTO favorite_path_folders(path, folder_id, created_at)
+             SELECT ?1, folder_id, created_at
+               FROM favorite_folder_items WHERE file_id = ?2",
+        )?;
+        let mut insert_primary = transaction.prepare(
+            "INSERT OR IGNORE INTO favorite_path_folders(path, folder_id, created_at)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        let mut first_folder = transaction.prepare(
+            "SELECT folder_id FROM favorite_folder_items
+              WHERE file_id = ?1 ORDER BY created_at, folder_id LIMIT 1",
+        )?;
+
+        for (file_id, root_real_path, rel_path, legacy_folder_id) in rows {
+            let path = joined_path(Path::new(&root_real_path), &rel_path);
+            let path_key = normalize_path_key(&path);
+            let primary: Option<i64> = first_folder
+                .query_row([file_id], |row| row.get(0))
+                .optional()?
+                .or(legacy_folder_id);
+            insert_path.execute(params![path, path_key, primary, file_id, now])?;
+            insert_path_folders.execute(params![path, file_id])?;
+            if let Some(folder_id) = primary {
+                insert_primary.execute(params![path, folder_id, now])?;
+            }
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// お気に入りのパス基準（#149）
+// ---------------------------------------------------------------------------
+
+/// 索引から見つからないお気に入り（`favorite_paths.file_id IS NULL`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct MissingFavoritePath {
+    /// 正規化した絶対パス（表示用。照合は `path_key`）。
+    pub path: String,
+    pub folder_id: Option<i64>,
+    pub created_at: i64,
+}
+
+/// UI に「見つかりません」を出すための一覧（作成順）。
+pub fn list_missing_favorite_paths(conn: &Connection) -> Result<Vec<MissingFavoritePath>> {
+    let mut stmt = conn.prepare(
+        "SELECT path, folder_id, created_at FROM favorite_paths
+          WHERE file_id IS NULL ORDER BY created_at, path",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(MissingFavoritePath {
+            path: row.get(0)?,
+            folder_id: row.get(1)?,
+            created_at: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// `files.id` の絶対パスを正規化して返す。
+fn file_path_key(conn: &Connection, file_id: i64) -> Result<Option<String>> {
+    Ok(file_absolute_path(conn, file_id)?.map(|path| normalize_path(&path)))
+}
+
+/// パス基準のお気に入りを書き込む（`file_id` を現在の索引行に結び付ける）。
+fn write_favorite_path(
+    conn: &Connection,
+    path: &str,
+    file_id: i64,
+    folder_ids: &[i64],
+) -> Result<()> {
+    let now = now_ms();
+    let path_key = normalize_path_key(path);
+    conn.execute(
+        "INSERT INTO favorite_paths(path, path_key, folder_id, file_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(path_key) DO UPDATE SET
+           path = excluded.path,
+           folder_id = excluded.folder_id,
+           file_id = excluded.file_id",
+        params![path, path_key, folder_ids.first().copied(), file_id, now],
+    )?;
+    conn.execute("DELETE FROM favorite_path_folders WHERE path = ?1", [path])?;
+    for folder_id in folder_ids {
+        conn.execute(
+            "INSERT OR IGNORE INTO favorite_path_folders(path, folder_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![path, folder_id, now],
+        )?;
+    }
+    Ok(())
+}
+
+/// パス基準のお気に入りを消す（★解除）。
+fn clear_favorite_path(conn: &Connection, path: &str) -> Result<()> {
+    let path_key = normalize_path_key(path);
+    conn.execute("DELETE FROM favorite_paths WHERE path_key = ?1", [path_key])?;
+    Ok(())
+}
+
+/// #149: 走査でファイル行を作り直したとき、パスが一致するお気に入りを復元する。
+///
+/// 見つからないパスは何もしない（記録は残す）。復元できたら `true`。
+pub fn restore_favorite_by_path(conn: &Connection, file_id: i64, path: &str) -> Result<bool> {
+    let path_key = normalize_path_key(path);
+    let primary: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT folder_id FROM favorite_paths WHERE path_key = ?1",
+            [&path_key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(primary) = primary else {
+        return Ok(false);
+    };
+
+    conn.execute(
+        "UPDATE favorite_paths SET path = ?2, file_id = ?3 WHERE path_key = ?1",
+        params![path_key, path, file_id],
+    )?;
+    // #149: 旧列 `favorite_folder_id` も代表フォルダで復元する（v16 以降は
+    // 読み取りには使わないが、古いデータをそのまま見る外部ツール向けのミラー）。
+    conn.execute(
+        "UPDATE files SET favorite = 1, favorite_folder_id = ?2 WHERE id = ?1",
+        params![file_id, primary],
+    )?;
+    conn.execute(
+        "DELETE FROM favorite_folder_items WHERE file_id = ?1",
+        [file_id],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
+         SELECT folder_id, ?2, created_at FROM favorite_path_folders WHERE path = ?1",
+        params![path, file_id],
+    )?;
+    if let Some(folder_id) = primary {
+        conn.execute(
+            "INSERT OR IGNORE INTO favorite_folder_items(folder_id, file_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![folder_id, file_id, now_ms()],
+        )?;
+    }
+    Ok(true)
+}
+
+/// #149: 監視のリネームでファイル行のパスが変わったとき、パス基準の記録も移す。
+///
+/// 移動先に既に記録がある場合は上書きしない（`UPDATE OR IGNORE`）。
+pub fn move_favorite_path(
+    conn: &Connection,
+    old_path: &str,
+    new_path: &str,
+    file_id: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE OR IGNORE favorite_paths
+            SET path = ?2, path_key = ?3, file_id = ?4
+          WHERE path_key = ?1",
+        params![
+            normalize_path_key(old_path),
+            new_path,
+            normalize_path_key(new_path),
+            file_id
+        ],
+    )?;
     Ok(())
 }
 
@@ -2417,7 +2739,7 @@ pub fn get_work_with(
 
 /// ルートの実体パスと相対パスから絶対パスを組み立てる。
 pub fn join_root(root_real_path: &str, rel_path: &str) -> PathBuf {
-    Path::new(root_real_path).join(rel_path.replace('/', "\\"))
+    join_root_path(Path::new(root_real_path), rel_path)
 }
 
 /// `files.id` から実ファイルの絶対パスを引く（#5 のメディア配信・エクスプローラ用）。
@@ -3666,12 +3988,14 @@ pub fn set_file_favorite(
     favorite: bool,
     folder_id: Option<i64>,
 ) -> Result<bool> {
+    favorite_file_exists(conn, file_id)?;
     let folder_id = if favorite { folder_id } else { None };
     if let Some(id) = folder_id {
         if !favorite_folder_exists(conn, id)? {
             return Err(IndexError::FavoriteFolderNotFound(id));
         }
     }
+    let path = file_path_key(conn, file_id)?;
     let transaction = conn.unchecked_transaction()?;
     transaction.execute(
         "DELETE FROM favorite_folder_items WHERE file_id = ?1",
@@ -3684,13 +4008,18 @@ pub fn set_file_favorite(
             params![id, file_id, now_ms()],
         )?;
     }
-    let changed = transaction.execute(
-        "UPDATE files SET favorite = ?2 WHERE id = ?1",
-        params![file_id, if favorite { 1_i64 } else { 0_i64 }],
-    )?;
-    if changed == 0 {
-        return Err(IndexError::FileNotFound(file_id));
+    if let Some(path) = &path {
+        if favorite {
+            let folder_ids: Vec<i64> = folder_id.into_iter().collect();
+            write_favorite_path(&transaction, path, file_id, &folder_ids)?;
+        } else {
+            clear_favorite_path(&transaction, path)?;
+        }
     }
+    transaction.execute(
+        "UPDATE files SET favorite = ?2, favorite_folder_id = ?3 WHERE id = ?1",
+        params![file_id, if favorite { 1_i64 } else { 0_i64 }, folder_id],
+    )?;
     transaction.commit()?;
     Ok(favorite)
 }
@@ -3740,6 +4069,7 @@ pub fn list_file_folders(conn: &Connection, file_id: i64) -> Result<Vec<i64>> {
 pub fn set_file_folders(conn: &Connection, file_id: i64, folder_ids: &[i64]) -> Result<Vec<i64>> {
     favorite_file_exists(conn, file_id)?;
     let folder_ids = normalize_favorite_folder_ids(conn, folder_ids)?;
+    let path = file_path_key(conn, file_id)?;
     let transaction = conn.unchecked_transaction()?;
     transaction.execute(
         "DELETE FROM favorite_folder_items WHERE file_id = ?1",
@@ -3753,7 +4083,13 @@ pub fn set_file_folders(conn: &Connection, file_id: i64, folder_ids: &[i64]) -> 
             params![folder_id, file_id, now],
         )?;
     }
-    transaction.execute("UPDATE files SET favorite = 1 WHERE id = ?1", [file_id])?;
+    if let Some(path) = &path {
+        write_favorite_path(&transaction, path, file_id, &folder_ids)?;
+    }
+    transaction.execute(
+        "UPDATE files SET favorite = 1, favorite_folder_id = ?2 WHERE id = ?1",
+        params![file_id, folder_ids.first().copied()],
+    )?;
     transaction.commit()?;
     list_file_folders(conn, file_id)
 }
@@ -3766,6 +4102,13 @@ pub fn add_file_to_folders(
 ) -> Result<Vec<i64>> {
     favorite_file_exists(conn, file_id)?;
     let folder_ids = normalize_favorite_folder_ids(conn, folder_ids)?;
+    let path = file_path_key(conn, file_id)?;
+    let mut merged = list_file_folders(conn, file_id)?;
+    for folder_id in &folder_ids {
+        if !merged.contains(folder_id) {
+            merged.push(*folder_id);
+        }
+    }
     let transaction = conn.unchecked_transaction()?;
     let now = now_ms();
     for folder_id in &folder_ids {
@@ -3776,7 +4119,15 @@ pub fn add_file_to_folders(
         )?;
     }
     if !folder_ids.is_empty() {
-        transaction.execute("UPDATE files SET favorite = 1 WHERE id = ?1", [file_id])?;
+        if let Some(path) = &path {
+            write_favorite_path(&transaction, path, file_id, &merged)?;
+        }
+        transaction.execute(
+            "UPDATE files SET favorite = 1,
+                 favorite_folder_id = COALESCE(favorite_folder_id, ?2)
+               WHERE id = ?1",
+            params![file_id, folder_ids.first().copied()],
+        )?;
     }
     transaction.commit()?;
     list_file_folders(conn, file_id)
@@ -3799,12 +4150,37 @@ pub fn remove_file_from_folders(
         }
     }
     // 指定されたフォルダの行だけ消す（無い id は何も消さない）。
+    let path = file_path_key(conn, file_id)?;
+    let favorite: i64 = conn.query_row(
+        "SELECT favorite FROM files WHERE id = ?1",
+        [file_id],
+        |row| row.get(0),
+    )?;
+    let transaction = conn.unchecked_transaction()?;
     for folder_id in &unique {
-        conn.execute(
+        transaction.execute(
             "DELETE FROM favorite_folder_items WHERE file_id = ?1 AND folder_id = ?2",
             params![file_id, folder_id],
         )?;
     }
+    let remaining: Vec<i64> = {
+        let mut stmt = transaction.prepare(
+            "SELECT folder_id FROM favorite_folder_items
+              WHERE file_id = ?1 ORDER BY folder_id",
+        )?;
+        let rows = stmt.query_map([file_id], |row| row.get::<_, i64>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if favorite != 0 {
+        if let Some(path) = &path {
+            write_favorite_path(&transaction, path, file_id, &remaining)?;
+        }
+        transaction.execute(
+            "UPDATE files SET favorite_folder_id = ?2 WHERE id = ?1",
+            params![file_id, remaining.first().copied()],
+        )?;
+    }
+    transaction.commit()?;
     list_file_folders(conn, file_id)
 }
 
@@ -4127,6 +4503,15 @@ pub fn delete_favorite_folder(conn: &Connection, id: i64) -> Result<Vec<i64>> {
     // `favorite_folders` の削除でも CASCADE で消えるが、外部キーに頼らず明示する。
     transaction.execute(
         &format!("DELETE FROM favorite_folder_items WHERE folder_id IN ({placeholders})"),
+        params_from_iter(ids.iter()),
+    )?;
+    // #149: パス基準の所属も同じように外す（お気に入り自体は未分類で残す）。
+    transaction.execute(
+        &format!("DELETE FROM favorite_path_folders WHERE folder_id IN ({placeholders})"),
+        params_from_iter(ids.iter()),
+    )?;
+    transaction.execute(
+        &format!("UPDATE favorite_paths SET folder_id = NULL WHERE folder_id IN ({placeholders})"),
         params_from_iter(ids.iter()),
     )?;
     transaction.execute(
@@ -5135,8 +5520,8 @@ mod migration_tests {
     fn new_database_is_created_at_latest_version() {
         let conn = open_in_memory().unwrap();
 
-        assert_eq!(SCHEMA_VERSION, 18);
-        assert_eq!(schema_version(&conn).unwrap(), 18);
+        assert_eq!(SCHEMA_VERSION, 19);
+        assert_eq!(schema_version(&conn).unwrap(), 19);
 
         for table in [
             "pl_batches",
@@ -5529,5 +5914,79 @@ mod migration_tests {
             )
             .unwrap();
         assert_eq!(hit, 1, "INSERT 時に FTS へ同期される");
+    }
+
+    /// #149: v18 の `files.favorite` とフォルダ所属を `favorite_paths` へ移す。
+    /// お気に入りが 0 件でもエラーにならない。
+    #[test]
+    fn v18_database_backfills_favorite_paths() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for batch in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17, SCHEMA_V18,
+        ] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.execute("INSERT INTO meta(key, value) VALUES ('version', '18')", [])
+            .unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO roots(path, real_path, label, depth, enabled, created_at)
+               VALUES ('C:\Synthetic\Root', 'C:\Synthetic\Root', 'root', 1, 1, 0);
+               INSERT INTO works(root_id, rel_path, title, kind, cover_file_id,
+                                 file_count, total_bytes, mtime, created_at, updated_at)
+               VALUES (1, 'w', 'w', 'image', NULL, 2, 2, 0, 0, 0);
+               INSERT INTO favorite_folders(parent_id, name, sort_order, created_at)
+               VALUES (NULL, 'mio', 0, 0);
+               INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+               VALUES (1, 'w/a.png', 'a.png', 'image', 1, 0, 1);
+               INSERT INTO files(work_id, rel_path, name, kind, bytes, mtime, favorite)
+               VALUES (1, 'w/b.png', 'b.png', 'image', 1, 0, 0);
+               INSERT INTO favorite_folder_items(folder_id, file_id, created_at)
+               VALUES (1, 1, 0);"#,
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let expected = normalize_path_text(r"C:\Synthetic\Root\w\a.png");
+        let (path, path_key, folder_id, file_id): (String, String, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT path, path_key, folder_id, file_id FROM favorite_paths",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(path, expected, "絶対パスを正規化して保存する");
+        assert_eq!(path_key, expected.to_lowercase(), "照合キーは小文字");
+        assert_eq!(folder_id, Some(1));
+        assert_eq!(file_id, Some(1), "現在の索引行にリンクする");
+
+        let path_folders: Vec<(String, i64)> = conn
+            .prepare("SELECT path, folder_id FROM favorite_path_folders")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(path_folders, vec![(expected, 1)]);
+
+        // お気に入り 0 件の DB でも移行は成功する。
+        let empty = Connection::open_in_memory().unwrap();
+        configure(&empty).unwrap();
+        for batch in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5] {
+            empty.execute_batch(batch).unwrap();
+        }
+        empty
+            .execute("INSERT INTO meta(key, value) VALUES ('version', '5')", [])
+            .unwrap();
+        migrate(&empty).unwrap();
+        assert_eq!(schema_version(&empty).unwrap(), SCHEMA_VERSION);
+        let count: i64 = empty
+            .query_row("SELECT COUNT(*) FROM favorite_paths", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }

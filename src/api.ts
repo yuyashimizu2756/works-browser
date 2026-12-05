@@ -818,6 +818,15 @@ export type FavoriteCounts = {
   uncategorized: number
 }
 
+/** #149: 索引から見つからないお気に入り（パス基準で保持中）。 */
+export type MissingFavoritePath = {
+  /** 保存してある絶対パス。 */
+  path: string
+  /** 所属フォルダ（未分類は null）。 */
+  folder_id: number | null
+  created_at: number
+}
+
 /** `find_works` に渡すページング条件。 */
 export type WorkQuery = {
   limit: number
@@ -1129,6 +1138,8 @@ export const api = {
   listFavoriteFolders: () => invoke<FavoriteFolder[]>('list_favorite_folders'),
   /** #59: 「すべて」「未分類」の件数。 */
   favoriteFileCounts: () => invoke<FavoriteCounts>('favorite_file_counts'),
+  /** #149: 索引から見つからないお気に入り（同じパスが戻ると自動で再リンク）。 */
+  listMissingFavoritePaths: () => invoke<MissingFavoritePath[]>('list_missing_favorite_paths'),
   /** #57: フォルダを作る（同じ親に同名があると reject）。 */
   createFavoriteFolder: (parentId: number | null, name: string) =>
     invoke<FavoriteFolder>('create_favorite_folder', { parentId, name }),
