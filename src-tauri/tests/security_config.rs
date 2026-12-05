@@ -76,6 +76,9 @@ fn csp_allows_the_media_schemes_the_app_uses() {
         ("media-src", "http://wbm.localhost"),
         ("media-src", "plmedia:"),
         ("media-src", "http://plmedia.localhost"),
+        // #178: 工房のクリップ（plclip）を忘れると <video> が CSP で止まる
+        ("media-src", "plclip:"),
+        ("media-src", "http://plclip.localhost"),
         ("connect-src", "ipc:"),
         ("connect-src", "http://ipc.localhost"),
     ] {

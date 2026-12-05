@@ -874,6 +874,17 @@ export type ClipProbe = {
   height: number | null
 }
 
+/** #178: `clip_media_status` の戻り値（再生できない理由の表示用）。 */
+export type ClipMediaStatus = {
+  /** `plclip` が返す HTTP ステータス（200 なら再生できる）。 */
+  status: number
+  /** そのまま画面に出せる理由。 */
+  message: string
+  bytes: number
+  mime: string
+  playable: boolean
+}
+
 /** サムネイルキャッシュの使用量（#8）。 */
 export type CacheUsage = {
   path: string
@@ -1197,6 +1208,8 @@ export const api = {
   thumbForPath: (path: string) => invoke<string | null>('thumb_for_path', { path }),
   /** #154: クリップの尺・解像度。読めなければ `null`。 */
   probeClip: (path: string) => invoke<ClipProbe | null>('probe_clip', { path }),
+  /** #178: `plclip` で配信できるか（再生失敗の理由表示用）。 */
+  clipMediaStatus: (path: string) => invoke<ClipMediaStatus>('clip_media_status', { path }),
   /** #8: サムネイルキャッシュを削除する（DB の参照も外す）。 */
   clearThumbCache: () => invoke<ClearThumbCacheResult>('clear_thumb_cache'),
   /** #8: ffmpeg を確認する。`path` 省略で自動検出。 */

@@ -9,7 +9,7 @@ pub mod meta;
 pub mod prompt;
 pub mod smart;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1159,6 +1159,41 @@ pub async fn probe_clip(
     })
     .await;
     Ok(result.ok().flatten())
+}
+
+/// #178: クリップ配信（`plclip`）の可否。再生に失敗した UI が理由を出すために使う。
+#[derive(Debug, Clone, Serialize)]
+pub struct ClipMediaStatus {
+    /// 配信したときに返る HTTP ステータス（200 なら再生できる）。
+    pub status: u16,
+    /// そのまま画面に出せる日本語の理由。
+    pub message: String,
+    /// ファイルサイズ。
+    pub bytes: u64,
+    /// 配信時の Content-Type。
+    pub mime: String,
+    /// `plclip` で配信できるか。
+    pub playable: bool,
+}
+
+/// #178: クリップのパスが `prompt_roots` の中で配信できるかを調べる。
+///
+/// `<video>` の `error` だけでは 403 / 404 / CSP の区別が付かないため、
+/// プロトコルと同じ判定（[`promptlab::media::inspect`]）を IPC でも返す。
+#[tauri::command]
+pub fn clip_media_status(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ClipMediaStatus, String> {
+    let inspection = crate::promptlab::media::inspect(&state.config_path, Path::new(&path));
+    let playable = inspection.playable();
+    Ok(ClipMediaStatus {
+        status: inspection.status,
+        message: inspection.message,
+        bytes: inspection.bytes,
+        mime: inspection.mime.to_string(),
+        playable,
+    })
 }
 
 /// サムネイル生成待ちの件数。
