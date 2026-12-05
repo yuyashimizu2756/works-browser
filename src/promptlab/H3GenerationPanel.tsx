@@ -2,7 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { AlertTriangle, Copy, Dices, Loader2, Play, Save, Square, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  ChevronDown,
+  Copy,
+  Dices,
+  Loader2,
+  Play,
+  Save,
+  Trash2,
+} from 'lucide-react'
 
 import type {
   AppConfig,
@@ -42,6 +51,15 @@ import {
 } from '../lib/h3'
 import { useGenStatus } from './useGenStatus'
 import { formatPromptWeight, type PromptChip, type PromptComposition } from './composition'
+import {
+  genPresetSummary,
+  genRefsSummary,
+  readGenSections,
+  saveGenSections,
+  toggleGenSection,
+  type GenSectionId,
+  type GenSections,
+} from './genLayout'
 import { hasLintErrors, type LintFinding } from './lint'
 import {
   activePresets,
@@ -56,6 +74,7 @@ import {
   upsertPreset,
 } from './presets'
 import { refreshPromptScan } from './promptScan'
+import { buildRefSlots } from './refSlots'
 import { RefSlotsCard } from './RefSlotsCard'
 import { templateLabelForPath, templatePathEquals } from './templates'
 import type { PromptLabThumbnails } from './usePromptLabThumbnails'
@@ -138,6 +157,8 @@ export function H3GenerationPanel({
   const [refError, setRefError] = useState<string | null>(null)
   // #179: 直近 5 件のジョブ状態（#169 の履歴を同じ DB から読む）。
   const [recent, setRecent] = useState<H3HistoryEntry[]>([])
+  // #180: 設定アコーディオン（プリセット / 参照・LoRA）。初回は閉じ、開閉は保存する。
+  const [sections, setSections] = useState<GenSections>(readGenSections)
 
   const positive = useMemo(() => composePromptText(composition.adopted, ' '), [composition])
   const negative = useMemo(() => composePromptText(composition.negative, ', '), [composition])
@@ -152,6 +173,46 @@ export function H3GenerationPanel({
   const currentPreset = useMemo(
     () => presets.find((preset) => preset.name === selectedPreset) ?? null,
     [presets, selectedPreset],
+  )
+
+  /** #180: 設定アコーディオンの開閉（保存もここで行う）。 */
+  const toggleSection = useCallback((id: GenSectionId) => {
+    setSections((current) => {
+      const next = toggleGenSection(current, id)
+      saveGenSections(next)
+      return next
+    })
+  }, [])
+
+  /** #180: 折りたたみ中でも今の設定が分かる 1 行の要約。 */
+  const presetHeader = useMemo(
+    () =>
+      genPresetSummary({
+        presetName: selectedPreset,
+        width: clampInt(width, 64, 4_096, H3_DEFAULT_WIDTH),
+        height: clampInt(height, 64, 4_096, H3_DEFAULT_HEIGHT),
+        frames: clampInt(frames, 1, 1_000, H3_DEFAULT_FRAMES),
+        steps: clampInt(steps, 1, 100, H3_DEFAULT_STEPS),
+      }),
+    [frames, height, selectedPreset, steps, width],
+  )
+  const refSlots = useMemo(
+    () =>
+      buildRefSlots(templateRefs, [
+        config?.comfy_ref_image ?? '',
+        config?.comfy_ref_image2 ?? '',
+      ]),
+    [config, templateRefs],
+  )
+  const refsHeader = useMemo(
+    () =>
+      genRefsSummary({
+        filled: refSlots.filter((slot) => slot.value).length,
+        total: refSlots.length,
+        lora: currentPreset?.lora,
+        template: templateLabelForPath(selectedTemplatePath, templateEntries),
+      }),
+    [currentPreset, refSlots, selectedTemplatePath, templateEntries],
   )
 
   /** #167: プリセットの値をフォームへ一括反映する（保存はしない）。 */
@@ -484,6 +545,30 @@ export function H3GenerationPanel({
     void start()
   }, [lintFindings, start])
 
+  // #180: Ctrl+Enter でも生成する（ダイアログ表示中は何もしない）。
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Enter' || event.repeat) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      if (event.defaultPrevented) return
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"]')) return
+      if (confirmOpen || saveOpen || deleteOpen) return
+      if (busy || offline || !positive.trim()) return
+      event.preventDefault()
+      requestStart()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    busy,
+    confirmOpen,
+    deleteOpen,
+    offline,
+    positive,
+    requestStart,
+    saveOpen,
+  ])
+
   const lintErrors = lintFindings.filter((finding) => finding.level === 'error')
 
   const problem = error ?? job?.error ?? status.error ?? null
@@ -499,7 +584,7 @@ export function H3GenerationPanel({
     <section
       data-h3-generation
       aria-label="H3 生成"
-      className="max-h-[38%] flex-none overflow-y-auto border-t border-[var(--line)] p-3"
+      className="max-h-[38%] flex-none overflow-y-auto border-t border-[var(--line)] px-3 pt-3 pb-0"
     >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">H3 生成</h3>
@@ -510,63 +595,109 @@ export function H3GenerationPanel({
         {templateButton && <div className="ml-auto min-w-0">{templateButton}</div>}
       </div>
 
-      {/* #167: 生成プリセット（名前付きで解像度〜テンプレを一括反映）。 */}
-      <div className="mt-2 flex flex-wrap items-center gap-1.5" data-gen-presets>
-        <label className="flex min-w-0 items-center gap-1 text-[11px] text-[var(--text-tertiary)]">
-          プリセット
-          <select
-            className="h-7 max-w-[18ch] min-w-0 rounded-md border border-input bg-black/25 px-1.5 text-xs text-[var(--text-primary)]"
-            aria-label="生成プリセット"
-            value={selectedPreset}
+      {/* #180: プリセットと生成パラメータは既定で閉じ、ヘッダーに 1 行で要約する。 */}
+      <GenerationSection
+        id="presets"
+        title="プリセット・パラメータ"
+        summary={presetHeader}
+        open={sections.presets}
+        onToggle={() => toggleSection('presets')}
+      >
+        {/* #167: 生成プリセット（名前付きで解像度〜テンプレを一括反映）。 */}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5" data-gen-presets>
+          <label className="flex min-w-0 items-center gap-1 text-[11px] text-[var(--text-tertiary)]">
+            プリセット
+            <select
+              className="h-7 max-w-[18ch] min-w-0 rounded-md border border-input bg-black/25 px-1.5 text-xs text-[var(--text-primary)]"
+              aria-label="生成プリセット"
+              value={selectedPreset}
+              disabled={offline || presetBusy}
+              onChange={(event) => void selectPreset(event.target.value)}
+            >
+              <option value="">カスタム</option>
+              {presets.map((preset) => (
+                <option key={preset.name} value={preset.name}>
+                  {preset.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={openSavePreset}
             disabled={offline || presetBusy}
-            onChange={(event) => void selectPreset(event.target.value)}
+            title="今の幅・高さ・frames・steps・テンプレ・参照を名前付きで保存"
           >
-            <option value="">カスタム</option>
-            {presets.map((preset) => (
-              <option key={preset.name} value={preset.name}>
-                {preset.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={openSavePreset}
-          disabled={offline || presetBusy}
-          title="今の幅・高さ・frames・steps・テンプレ・参照を名前付きで保存"
-        >
-          <Save data-icon="inline-start" />
-          保存
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void duplicateCurrentPreset()}
-          disabled={!currentPreset || offline || presetBusy}
-        >
-          <Copy data-icon="inline-start" />
-          複製
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setDeleteOpen(true)}
-          disabled={!currentPreset || offline || presetBusy}
-          title="一覧から外します（設定には残ります）"
-        >
-          <Trash2 data-icon="inline-start" />
-          削除
-        </Button>
-        {currentPreset && (
-          <span
-            className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-tertiary)]"
-            title={presetSummary(currentPreset)}
+            <Save data-icon="inline-start" />
+            保存
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void duplicateCurrentPreset()}
+            disabled={!currentPreset || offline || presetBusy}
           >
-            {presetSummary(currentPreset)}
-          </span>
-        )}
-      </div>
+            <Copy data-icon="inline-start" />
+            複製
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setDeleteOpen(true)}
+            disabled={!currentPreset || offline || presetBusy}
+            title="一覧から外します（設定には残ります）"
+          >
+            <Trash2 data-icon="inline-start" />
+            削除
+          </Button>
+          {currentPreset && (
+            <span
+              className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-tertiary)]"
+              title={presetSummary(currentPreset)}
+            >
+              {presetSummary(currentPreset)}
+            </span>
+          )}
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <NumberField label="幅" value={width} onChange={setWidth} min={64} max={4096} />
+          <NumberField label="高さ" value={height} onChange={setHeight} min={64} max={4096} />
+          <NumberField label="フレーム数" value={frames} onChange={setFrames} min={1} max={1000} />
+          <NumberField label="steps" value={steps} onChange={setSteps} min={1} max={100} />
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] text-[var(--text-tertiary)]">seed</span>
+            <div className="flex gap-1">
+              <Input
+                className="h-7 min-w-0 bg-black/25 text-xs tabular-nums"
+                inputMode="numeric"
+                value={String(seed)}
+                onChange={(event) => setSeed(clampInt(event.target.value, 1, 2_147_483_647, 1))}
+              />
+              <Button
+                variant="outline"
+                size="icon-sm"
+                title="seed を引き直す"
+                aria-label="seed を引き直す"
+                onClick={() => setSeed(randomSeed())}
+              >
+                <Dices />
+              </Button>
+            </div>
+          </label>
+          <label className="flex items-end gap-2 pb-1 text-xs text-[var(--text-secondary)]">
+            <input
+              type="checkbox"
+              className="size-3.5 accent-[var(--accent)]"
+              checked={demo}
+              onChange={(event) => setDemo(event.target.checked)}
+            />
+            DEMO（進捗だけ）
+          </label>
+        </div>
+      </GenerationSection>
+
+      {/* プリセット・参照の操作結果は閉じていても見えるように外へ出す。 */}
       {presetNote && (
         <p role="status" className="mt-1 mb-0 text-[11px] text-[var(--text-tertiary)]">
           {presetNote}
@@ -578,63 +709,35 @@ export function H3GenerationPanel({
         </p>
       )}
 
-      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-        <NumberField label="幅" value={width} onChange={setWidth} min={64} max={4096} />
-        <NumberField label="高さ" value={height} onChange={setHeight} min={64} max={4096} />
-        <NumberField label="フレーム数" value={frames} onChange={setFrames} min={1} max={1000} />
-        <NumberField label="steps" value={steps} onChange={setSteps} min={1} max={100} />
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-[var(--text-tertiary)]">seed</span>
-          <div className="flex gap-1">
-            <Input
-              className="h-7 min-w-0 bg-black/25 text-xs tabular-nums"
-              inputMode="numeric"
-              value={String(seed)}
-              onChange={(event) => setSeed(clampInt(event.target.value, 1, 2_147_483_647, 1))}
-            />
-            <Button
-              variant="outline"
-              size="icon-sm"
-              title="seed を引き直す"
-              aria-label="seed を引き直す"
-              onClick={() => setSeed(randomSeed())}
-            >
-              <Dices />
-            </Button>
-          </div>
-        </label>
-        <label className="flex items-end gap-2 pb-1 text-xs text-[var(--text-secondary)]">
-          <input
-            type="checkbox"
-            className="size-3.5 accent-[var(--accent)]"
-            checked={demo}
-            onChange={(event) => setDemo(event.target.checked)}
-          />
-          DEMO（進捗だけ）
-        </label>
-      </div>
-
       {/* #168: 参照スロット（差し替え・LoRA / テンプレ・このテイクの参照）。 */}
-      <RefSlotsCard
-        config={config}
-        template={templateRefs}
-        templateLabel={templateLabelForPath(selectedTemplatePath, templateEntries)}
-        lora={currentPreset?.lora ?? ''}
-        presetName={selectedPreset}
-        images={refImages}
-        listNote={refListNote}
-        thumbnails={thumbnails}
-        takeLabel={takeLabel}
-        takeRefs={takeRefs}
-        busy={offline || presetBusy}
-        onRefreshImages={() => void refreshRefImages()}
-        onSelect={(index, name) => void selectRefImage(index, name)}
-      />
-      {refError && (
-        <p role="alert" className="mt-1 mb-0 text-[11px] text-destructive">
-          {refError}
-        </p>
-      )}
+      <GenerationSection
+        id="refs"
+        title="参照・LoRA"
+        summary={refsHeader}
+        open={sections.refs}
+        onToggle={() => toggleSection('refs')}
+      >
+        <RefSlotsCard
+          config={config}
+          template={templateRefs}
+          templateLabel={templateLabelForPath(selectedTemplatePath, templateEntries)}
+          lora={currentPreset?.lora ?? ''}
+          presetName={selectedPreset}
+          images={refImages}
+          listNote={refListNote}
+          thumbnails={thumbnails}
+          takeLabel={takeLabel}
+          takeRefs={takeRefs}
+          busy={offline || presetBusy}
+          onRefreshImages={() => void refreshRefImages()}
+          onSelect={(index, name) => void selectRefImage(index, name)}
+        />
+        {refError && (
+          <p role="alert" className="mt-1 mb-0 text-[11px] text-destructive">
+            {refError}
+          </p>
+        )}
+      </GenerationSection>
 
       {missingRealSettings && (
         <p className="mt-2 mb-0 flex items-start gap-1.5 rounded-md border border-[var(--line)] bg-black/20 px-2 py-1.5 text-[11px] leading-relaxed text-[var(--text-tertiary)]">
@@ -642,29 +745,6 @@ export function H3GenerationPanel({
           REAL 生成には設定 → ComfyUI の「生成結果のフォルダ」と「H3 テンプレート」が必要です。
         </p>
       )}
-
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <Button
-          size="sm"
-          onClick={requestStart}
-          disabled={busy || offline || !positive.trim()}
-        >
-          {starting ? <Loader2 className="animate-spin" /> : <Play />}
-          生成
-        </Button>
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() => void cancel()}
-          disabled={!isH3Busy(job) || offline}
-        >
-          <Square />
-          中止
-        </Button>
-        <span className="ml-auto text-[11px] text-[var(--text-tertiary)]">
-          {demo ? 'DEMO は ComfyUI を使いません' : 'REAL: 設定の ComfyUI に投入します'}
-        </span>
-      </div>
 
       {/* #179: 常設ステータス行。生成していないときも「待機」を出す。 */}
       <section
@@ -792,6 +872,47 @@ export function H3GenerationPanel({
         </div>
       </section>
 
+      {/* #180: 生成ボタンはペイン下部に固定。中身をスクロールしても同じ位置に残す。 */}
+      <div
+        data-h3-actions
+        className="sticky bottom-0 z-10 -mx-3 mt-2 border-t border-[var(--line)] bg-background px-3 py-2"
+      >
+        <Button
+          size="lg"
+          variant={busy ? 'destructive' : 'default'}
+          className="h-10 w-full text-sm font-semibold"
+          onClick={() => {
+            if (busy) void cancel()
+            else requestStart()
+          }}
+          disabled={busy ? !isH3Busy(job) || offline : offline || !positive.trim()}
+          aria-keyshortcuts="Control+Enter"
+          title={busy ? '生成を中止' : '生成（Ctrl+Enter）'}
+          data-h3-generate
+        >
+          {busy ? (
+            <>
+              <Loader2 className="animate-spin" aria-hidden="true" />
+              中止
+            </>
+          ) : (
+            <>
+              <Play aria-hidden="true" />
+              生成
+            </>
+          )}
+        </Button>
+        <p className="mt-1 mb-0 text-center text-[10px] text-[var(--text-tertiary)]">
+          {offline
+            ? 'デスクトップ版で生成できます'
+            : busy
+              ? '生成中 — 中止するとここで止まります'
+              : `${
+                  demo ? 'DEMO（ComfyUI を使いません）' : 'REAL（設定の ComfyUI へ）'
+                } · Ctrl+Enter でも生成`}
+        </p>
+      </div>
+
       {/* #164: error があるときだけ、生成前に確認する。 */}
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent>
@@ -901,6 +1022,68 @@ export function H3GenerationPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </section>
+  )
+}
+
+/** #180: 設定のアコーディオン。既定は閉で、開いている間だけ中身を描画する。 */
+function GenerationSection({
+  id,
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}: {
+  id: GenSectionId
+  title: string
+  summary: string
+  open: boolean
+  onToggle: () => void
+  children: ReactNode
+}) {
+  const bodyId = `gen-section-${id}`
+  return (
+    <section
+      data-gen-section={id}
+      data-open={open ? 'true' : 'false'}
+      className="mt-2 rounded-md border border-[var(--line)] bg-black/10"
+    >
+      <h4 className="m-0">
+        <button
+          type="button"
+          id={`${bodyId}-toggle`}
+          aria-expanded={open}
+          aria-controls={open ? bodyId : undefined}
+          onClick={onToggle}
+          className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--surface)]"
+        >
+          <ChevronDown
+            className={`size-3.5 flex-none text-[var(--text-tertiary)] transition-transform ${
+              open ? '' : '-rotate-90'
+            }`}
+            aria-hidden="true"
+          />
+          <span className="flex-none text-[11px] font-semibold text-[var(--text-secondary)]">
+            {title}
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate text-right text-[11px] text-[var(--text-tertiary)]"
+            title={summary}
+          >
+            {summary}
+          </span>
+        </button>
+      </h4>
+      {open && (
+        <div
+          id={bodyId}
+          aria-labelledby={`${bodyId}-toggle`}
+          className="border-t border-[var(--line)] p-2"
+        >
+          {children}
+        </div>
+      )}
     </section>
   )
 }
