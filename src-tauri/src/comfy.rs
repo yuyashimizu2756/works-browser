@@ -466,27 +466,82 @@ pub(crate) fn status_message(code: u16, body: &str) -> String {
     }
 }
 
-/// ComfyUI のエラー応答から、読める理由だけを取り出す。
-fn error_detail(body: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(body) {
-        if let Some(error) = value.get("error") {
-            if let Some(message) = error.get("message").and_then(|v| v.as_str()) {
-                let details = error.get("details").and_then(|v| v.as_str()).unwrap_or("");
-                return if details.is_empty() {
+/// #179: `node_errors` を「ノード 14: 入力がありません」の形に要約する。
+///
+/// ComfyUI は `/prompt` の 400 で `node_errors` にノードごとの理由を返す。
+/// `error` と併存していても、どのノードが悪いかが分かるように両方載せる。
+fn node_errors_summary(value: &Value) -> Option<String> {
+    let nodes = value.get("node_errors")?.as_object()?;
+    if nodes.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (node, info) in nodes {
+        let mut messages = Vec::new();
+        if let Some(errors) = info.get("errors").and_then(Value::as_array) {
+            for error in errors {
+                let Some(message) = error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|message| !message.is_empty())
+                else {
+                    continue;
+                };
+                let details = error
+                    .get("details")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                messages.push(if details.is_empty() {
                     message.to_string()
                 } else {
                     format!("{message}（{details}）")
-                };
-            }
-            if let Some(message) = error.as_str() {
-                return message.to_string();
+                });
             }
         }
-        if let Some(errors) = value
-            .get("node_errors")
-            .filter(|v| v.as_object().is_some_and(|map| !map.is_empty()))
-        {
-            return summarize(&errors.to_string());
+        if messages.is_empty() {
+            messages.push("入力エラー".to_string());
+        }
+        let class_type = info
+            .get("class_type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let label = if class_type.is_empty() {
+            format!("ノード {node}")
+        } else {
+            format!("ノード {node}（{class_type}）")
+        };
+        parts.push(format!("{label}: {}", messages.join("、")));
+    }
+    Some(parts.join(" / "))
+}
+
+/// ComfyUI のエラー応答から、読める理由だけを取り出す。
+///
+/// #179: `error`（HTTP ステータスは呼び出し側の [`status_message`] が付ける）と
+/// `node_errors` の要約を両方返す。失敗の理由を UI の同じ場所に出すため。
+fn error_detail(body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        let mut parts = Vec::new();
+        if let Some(error) = value.get("error") {
+            if let Some(message) = error.get("message").and_then(|v| v.as_str()) {
+                let details = error.get("details").and_then(|v| v.as_str()).unwrap_or("");
+                parts.push(if details.is_empty() {
+                    message.to_string()
+                } else {
+                    format!("{message}（{details}）")
+                });
+            } else if let Some(message) = error.as_str() {
+                parts.push(message.to_string());
+            }
+        }
+        if let Some(summary) = node_errors_summary(&value) {
+            parts.push(format!("node_errors: {summary}"));
+        }
+        if !parts.is_empty() {
+            return summarize(&parts.join(" / "));
         }
     }
     summarize(body)
@@ -943,6 +998,10 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("missing model"), "{message}");
+        // #179: どのノードが悪いかも同じメッセージに載せる。
+        assert!(message.contains("node_errors"), "{message}");
+        assert!(message.contains("ノード 4"), "{message}");
+        assert!(message.contains("Value not in list"), "{message}");
 
         assert!(status_message(404, "{}").contains("見つかりません"));
         assert!(status_message(500, "{}").contains("ComfyUI 側でエラー"));

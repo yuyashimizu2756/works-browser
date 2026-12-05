@@ -4,6 +4,9 @@
 //! ポーリングして進捗を `h3://progress` / `h3://done` で UI へ流す。中止は
 //! `/queue` の delete と `/interrupt` を使う。
 //!
+//! - #179: ステップ進捗（`ステップ x/y`）は `/ws` の `progress` を別スレッドで
+//!   購読して補う。`/ws` が使えない環境でもポーリングだけで状態は出す。
+//!
 //! - 出力は `config.json` の `comfy_output_dir/<job id>/` に保存し、
 //!   `plmedia://`（[`crate::h3::respond_media`]）で Range 配信する。
 //! - H3 の ref2v グラフにはネガティブ入力が無いため、プロンプト末尾に
@@ -73,9 +76,18 @@ pub struct H3Job {
     pub prompt_id: Option<String>,
     /// `queued` | `running` | `done` | `cancelled` | `error`。
     pub state: String,
+    /// #179: 常設ステータス行の段階。
+    /// `submitting` | `queued` | `running` | `saving` | `done` | `error` | `cancelled`。
+    pub phase: String,
     /// 0–100。
     pub progress: u8,
     pub stage: String,
+    /// #179: キュー待ちのときに前へ並んでいる件数（実行中・不明は `None`）。
+    pub queue_ahead: Option<u32>,
+    /// #179: 生成中のステップ（`/ws` の progress。分からなければ `None`）。
+    pub step: Option<u32>,
+    /// #179: 総ステップ数（`/ws` から。分からなければ `None`）。
+    pub step_total: Option<u32>,
     pub elapsed_secs: u64,
     pub eta_secs: Option<u64>,
     pub error: Option<String>,
@@ -1505,12 +1517,20 @@ fn new_job(params: &H3Params, id: String) -> H3Job {
         id,
         prompt_id: None,
         state: state.to_string(),
+        phase: if params.demo {
+            "running".to_string()
+        } else {
+            "submitting".to_string()
+        },
         progress: 0,
         stage: if params.demo {
             "プロンプトを符号化".to_string()
         } else {
             "キュー投入".to_string()
         },
+        queue_ahead: None,
+        step: None,
+        step_total: None,
         elapsed_secs: 0,
         eta_secs: params.demo.then_some(DEMO_SECONDS as u64),
         error: None,
@@ -1614,6 +1634,7 @@ fn fail(app: &AppHandle, job_id: &str, message: String) {
         job_id,
         |job| {
             job.state = "error".to_string();
+            job.phase = "error".to_string();
             job.stage = "エラー".to_string();
             job.eta_secs = Some(0);
             job.error = Some(message);
@@ -1631,6 +1652,7 @@ fn run_demo(app: &AppHandle, job_id: &str, cancel: &AtomicBool) {
                 job_id,
                 |job| {
                     job.state = "cancelled".to_string();
+                    job.phase = "cancelled".to_string();
                     job.stage = "キャンセル".to_string();
                     job.eta_secs = Some(0);
                 },
@@ -1647,6 +1669,7 @@ fn run_demo(app: &AppHandle, job_id: &str, cancel: &AtomicBool) {
                 job_id,
                 |job| {
                     job.state = "done".to_string();
+                    job.phase = "done".to_string();
                     job.progress = 100;
                     job.stage = step.stage.to_string();
                     job.elapsed_secs = elapsed as u64;
@@ -1658,6 +1681,7 @@ fn run_demo(app: &AppHandle, job_id: &str, cancel: &AtomicBool) {
         }
         if let Some(job) = with_job(app, job_id, |job| {
             job.state = "running".to_string();
+            job.phase = "running".to_string();
             job.progress = step.percent;
             job.stage = step.stage.to_string();
             job.elapsed_secs = elapsed as u64;
@@ -1694,6 +1718,7 @@ fn run_real(
             |job| {
                 job.prompt_id = Some(prompt_id.clone());
                 job.state = "cancelled".to_string();
+                job.phase = "cancelled".to_string();
                 job.stage = "キャンセル".to_string();
                 job.eta_secs = Some(0);
             },
@@ -1703,15 +1728,27 @@ fn run_real(
     }
     if let Some(job) = with_job(app, job_id, |job| {
         job.prompt_id = Some(prompt_id.clone());
-        job.state = "running".to_string();
+        // #179: 投入直後はまだ実行されていないことがある。`/queue` で
+        // 「待機中（前 N 件）」か「実行中」かを次のポーリングで分ける。
+        job.state = "queued".to_string();
+        job.phase = "queued".to_string();
         job.progress = 4;
-        job.stage = "サンプリング".to_string();
+        job.stage = "キュー待ち".to_string();
+        job.queue_ahead = None;
         job.elapsed_secs = 0;
         job.eta_secs = None;
     }) {
         emit_job(app, PROGRESS_EVENT, &job);
     } else {
         return;
+    }
+
+    // #179: ステップ進捗は `/ws` から。繋がらなくてもポーリングは続く。
+    if let Ok(base) = comfy::normalize_base(&config.comfy_url) {
+        let watcher = app.clone();
+        let watcher_job = job_id.to_string();
+        let watcher_prompt = prompt_id.clone();
+        std::thread::spawn(move || ws_watch(watcher, base, watcher_job, watcher_prompt));
     }
 
     let mut missing_since: Option<Instant> = None;
@@ -1724,6 +1761,7 @@ fn run_real(
                 job_id,
                 |job| {
                     job.state = "cancelled".to_string();
+                    job.phase = "cancelled".to_string();
                     job.stage = "キャンセル".to_string();
                     job.eta_secs = Some(0);
                 },
@@ -1746,8 +1784,9 @@ fn run_real(
         match poll_once(config, &prompt_id) {
             Ok(Poll::Done(files)) => {
                 if let Some(job) = with_job(app, job_id, |job| {
+                    job.phase = "saving".to_string();
                     job.progress = 96;
-                    job.stage = "結果を取得中".to_string();
+                    job.stage = "書き出し中".to_string();
                     job.elapsed_secs = elapsed.as_secs();
                 }) {
                     emit_job(app, PROGRESS_EVENT, &job);
@@ -1760,6 +1799,7 @@ fn run_real(
                             job_id,
                             |job| {
                                 job.state = "done".to_string();
+                                job.phase = "done".to_string();
                                 job.progress = 100;
                                 job.stage = format!("完了（{count} テイク）");
                                 job.eta_secs = Some(0);
@@ -1777,7 +1817,10 @@ fn run_real(
                 missing_since = None;
                 let progress = (8.0 + elapsed.as_secs_f64() * 0.6).min(94.0) as u8;
                 if let Some(job) = with_job(app, job_id, |job| {
+                    job.state = "running".to_string();
+                    job.phase = "running".to_string();
                     job.progress = progress;
+                    job.queue_ahead = None;
                     job.stage = "サンプリング".to_string();
                     job.elapsed_secs = elapsed.as_secs();
                 }) {
@@ -1787,12 +1830,15 @@ fn run_real(
             Ok(Poll::Pending { ahead }) => {
                 missing_since = None;
                 let stage = if ahead == 0 {
-                    "待機中".to_string()
+                    "キュー待ち（先頭）".to_string()
                 } else {
-                    format!("待機中（前 {ahead} 件）")
+                    format!("キュー待ち（前 {ahead} 件）")
                 };
                 if let Some(job) = with_job(app, job_id, |job| {
+                    job.state = "queued".to_string();
+                    job.phase = "queued".to_string();
                     job.progress = 4;
+                    job.queue_ahead = Some(ahead as u32);
                     job.stage = stage;
                     job.elapsed_secs = elapsed.as_secs();
                 }) {
@@ -1812,6 +1858,7 @@ fn run_real(
                 }
                 if let Some(job) = with_job(app, job_id, |job| {
                     job.progress = 4;
+                    job.queue_ahead = None;
                     job.stage = "結果を待機中".to_string();
                     job.elapsed_secs = elapsed.as_secs();
                 }) {
@@ -1825,6 +1872,47 @@ fn run_real(
         }
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// #179: ジョブがまだ実行中か（`/ws` の読み取りを続けるか）。
+fn job_is_active(app: &AppHandle, job_id: &str) -> bool {
+    let state = app.state::<H3State>();
+    let Ok(inner) = state.inner.lock() else {
+        return false;
+    };
+    inner
+        .job
+        .as_ref()
+        .is_some_and(|job| job.id == job_id && matches!(job.state.as_str(), "queued" | "running"))
+}
+
+/// #179: `/ws` の `progress` をジョブへ反映する。失敗しても黙って終わる。
+fn ws_watch(app: AppHandle, base: String, job_id: String, prompt_id: String) {
+    let Ok(mut socket) = crate::h3_ws::connect(&base) else {
+        return;
+    };
+    loop {
+        if !job_is_active(&app, &job_id) {
+            break;
+        }
+        match crate::h3_ws::read_step(&mut socket, &prompt_id) {
+            Ok(Some(progress)) => {
+                let updated = with_job(&app, &job_id, |job| {
+                    if job.step == Some(progress.step) && job.step_total == Some(progress.total) {
+                        return;
+                    }
+                    job.step = Some(progress.step);
+                    job.step_total = Some(progress.total);
+                });
+                if let Some(job) = updated {
+                    emit_job(&app, PROGRESS_EVENT, &job);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = socket.close(None);
 }
 
 fn spawn_worker(
@@ -1936,6 +2024,7 @@ pub fn h3_cancel(
         &job_id,
         |job| {
             job.state = "cancelled".to_string();
+            job.phase = "cancelled".to_string();
             job.stage = "キャンセル".to_string();
             job.eta_secs = Some(0);
         },
@@ -2280,6 +2369,25 @@ mod tests {
         assert_eq!(done.percent, 100);
         assert_eq!(done.stage, "完了（DEMO）");
         assert_eq!(done.eta_secs, 0);
+    }
+
+    #[test]
+    fn new_jobs_expose_the_status_row_phase() {
+        // #179: REAL は投入中 → キュー待ち → 生成中 → 書き出し中 → 完了。
+        let mut real = params();
+        real.demo = false;
+        let job = new_job(&real, "job_real".to_string());
+        assert_eq!(job.phase, "submitting");
+        assert_eq!(job.state, "queued");
+        assert_eq!(job.queue_ahead, None);
+        assert_eq!(job.step, None);
+        assert_eq!(job.step_total, None);
+
+        let mut demo = params();
+        demo.demo = true;
+        let job = new_job(&demo, "job_demo".to_string());
+        assert_eq!(job.phase, "running");
+        assert_eq!(job.state, "running");
     }
 
     #[test]
