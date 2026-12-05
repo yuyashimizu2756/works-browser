@@ -767,49 +767,53 @@ export function PromptEditor({
     : null
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 flex-none items-center gap-2 border-b border-[var(--line)] px-3">
-        <h2 className="m-0 text-xs font-semibold text-[var(--text-secondary)]">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      <div className="@container flex h-9 flex-none flex-nowrap items-center gap-2 overflow-hidden border-b border-[var(--line)] px-3">
+        <h2 className="m-0 shrink-0 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)]">
           プロンプト編集
         </h2>
-        <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
+        <span className="shrink-0 text-[11px] whitespace-nowrap tabular-nums text-[var(--text-tertiary)]">
           {draft.length}
           {dialogueDraft.length > 0 ? ` + セリフ ${dialogueDraft.length}` : ''}
         </span>
-        <span className="ml-auto hidden text-[11px] text-[var(--text-tertiary)] sm:inline">
+        <span className="ml-auto hidden text-[11px] whitespace-nowrap text-[var(--text-tertiary)] @[34rem]:inline">
           1 文 = 1 ブロック / Enter で分割
         </span>
-        {onCollapse ? (
+        <div className="ml-auto flex flex-none items-center gap-1">
+          {onCollapse ? (
+            <button
+              type="button"
+              onClick={onCollapse}
+              aria-label="エディタを折りたたむ（Ctrl+E）"
+              title="エディタを折りたたむ（Ctrl+E）"
+              className="inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-[11px] whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+            >
+              <ChevronUp className="size-3 flex-none" aria-hidden="true" />
+              <span className="hidden @[26rem]:inline">折りたたむ</span>
+            </button>
+          ) : null}
           <button
             type="button"
-            onClick={onCollapse}
-            aria-label="エディタを折りたたむ（Ctrl+E）"
-            title="エディタを折りたたむ（Ctrl+E）"
-            className="ml-2 inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+            onClick={handleBookmark}
+            aria-label="編集中の構成をブクマに保存"
+            title="編集中の構成をブクマに保存"
+            className="inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-[11px] whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
           >
-            <ChevronUp className="size-3" aria-hidden="true" />
-            折りたたむ
+            <BookmarkPlus className="size-3 flex-none" aria-hidden="true" />
+            <span className="hidden @[26rem]:inline">保存</span>
           </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={handleBookmark}
-          aria-label="編集中の構成をブクマに保存"
-          title="編集中の構成をブクマに保存"
-          className="ml-2 inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
-        >
-          <BookmarkPlus className="size-3" aria-hidden="true" />
-          保存
-        </button>
-        <button
-          type="button"
-          onClick={handleReset}
-          disabled={!dirty}
-          className="ml-2 inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
-        >
-          <RotateCcw className="size-3" aria-hidden="true" />
-          元に戻す
-        </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            disabled={!dirty}
+            aria-label="元に戻す"
+            title="元のプロンプトに戻す"
+            className="inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-[11px] whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
+          >
+            <RotateCcw className="size-3 flex-none" aria-hidden="true" />
+            <span className="hidden @[26rem]:inline">元に戻す</span>
+          </button>
+        </div>
       </div>
 
       <div

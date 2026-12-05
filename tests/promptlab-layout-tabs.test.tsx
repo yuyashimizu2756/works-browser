@@ -193,3 +193,36 @@ describe('#189 下部の生成バー', () => {
     expect(screen.getByRole('button', { name: '生成' })).toBe(button)
   })
 })
+
+describe('#217 ペインが下端まで伸びる', () => {
+  it('クリップ・中央・右の section は flex-1 で親の高さを埋める', () => {
+    renderView()
+    for (const name of ['クリップ', 'プロンプトと生成', 'プレビューと生成結果']) {
+      const section = screen.getByRole('region', { name })
+      expect(section.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(['flex', 'flex-col', 'flex-1', 'min-h-0']),
+      )
+    }
+  })
+
+  it('採用ペインとエディタ、候補ペインが縦を埋める構造になっている', () => {
+    renderView()
+    const center = screen.getByRole('region', { name: 'プロンプトと生成' })
+    const zone = center.querySelector<HTMLElement>('[data-promptlab-adopt-zone]')
+    expect(zone).not.toBeNull()
+    const editorWrapper = zone!.firstElementChild as HTMLElement
+    expect(editorWrapper.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['flex', 'flex-col']),
+    )
+
+    const header = screen.getByRole('heading', { name: 'プロンプト編集' })
+    const editor = header.parentElement?.parentElement as HTMLElement
+    expect(editor.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['flex-1', 'min-h-0', 'flex-col']),
+    )
+
+    const candidates = document.querySelector<HTMLElement>('[data-promptlab-candidates]')
+    expect(candidates).not.toBeNull()
+    expect(candidates!.className).toContain('h-full')
+  })
+})

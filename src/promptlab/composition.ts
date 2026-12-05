@@ -179,6 +179,91 @@ export function isDialogueBlockText(text: string): boolean {
 }
 
 /**
+ * 抽出した台詞 1 件。`at` は直前の `At mm:ss.s`（無ければ `null`）。
+ * 既定時刻の割り当ては呼び出し側（読み込み時の並び順）が決める。
+ */
+export type ExtractedDialogueTag = {
+  at: string | null
+  text: string
+}
+
+export type DialogueTagExtraction = {
+  /** 台詞の指示（`At … <d>[Japanese] …</d>`）を取り除いた残りの本文。 */
+  text: string
+  /** 出現順の台詞。 */
+  lines: ExtractedDialogueTag[]
+}
+
+/** 行内の `At mm:ss.s`（空白で区切られた語として）を後ろから探す。 */
+function lastDialogueAtBefore(
+  line: string,
+  from: number,
+  to: number,
+): { at: string; start: number } | null {
+  const region = line.slice(from, to)
+  const pattern = /(^|\s)At\s+(\d{1,4}:\d{1,2}(?:\.\d+)?)\b/gi
+  let found: { at: string; start: number } | null = null
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(region)) !== null) {
+    const at = normalizeDialogueTime(match[2])
+    if (!at) continue
+    found = { at, start: from + match.index + match[1].length }
+  }
+  return found
+}
+
+/**
+ * #217: 本文中の `<d>[Japanese] …</d>` をすべて抜き出す。
+ *
+ * - 1 行に複数のタグがあってもよい（出現順）
+ * - 各タグの直前（同じ行内・前のタグより後ろ）の `At mm:ss.s` を時刻にする。
+ *   見つからなければ `at: null`（呼び出し側で 3.0 秒から 5 秒刻み）
+ * - タグと、その台詞の指示（`At … …:` の前置き）を取り除いた本文を返す。
+ *   台詞の指示だけの行は空になり、ブロックは作られない（従来と同じ）
+ *
+ * 台詞が 1 つも無ければ `text` は入力と同じ（改行コードだけ揃える）。
+ */
+export function extractDialogueTags(text: string): DialogueTagExtraction {
+  const source = text.replace(/\r\n?/g, '\n')
+  const keptLines: string[] = []
+  const lines: ExtractedDialogueTag[] = []
+
+  for (const line of source.split('\n')) {
+    const removals: { start: number; end: number }[] = []
+    // 前のタグの後ろから次のタグの手前までを、そのタグの時刻の探索範囲にする。
+    let windowStart = 0
+    const tagPattern = /<d>\s*\[Japanese\]\s*([\s\S]*?)\s*<\/d>/gi
+    let tag: RegExpExecArray | null
+    while ((tag = tagPattern.exec(line)) !== null) {
+      const tagStart = tag.index
+      const tagEnd = tagStart + tag[0].length
+      const body = tag[1].trim()
+      let clauseStart = tagStart
+      if (!body) {
+        // 中身が空のタグは台詞ではない。従来どおり本文として残す。
+        windowStart = tagEnd
+        continue
+      }
+      const cue = lastDialogueAtBefore(line, windowStart, tagStart)
+      if (cue) clauseStart = cue.start
+      lines.push({ at: cue?.at ?? null, text: body })
+      removals.push({ start: clauseStart, end: tagEnd })
+      windowStart = tagEnd
+    }
+
+    let kept = ''
+    let cursor = 0
+    for (const removal of removals) {
+      kept += line.slice(cursor, removal.start)
+      cursor = removal.end
+    }
+    keptLines.push(kept + line.slice(cursor))
+  }
+
+  return { text: keptLines.join('\n'), lines }
+}
+
+/**
  * `<d>[Japanese] …</d>` 付きの 1 行を、時刻と本文へ分ける。
  * 生成済みプロンプト（既存スクリプトと同じ形式）を読み戻すときに使う。
  */
@@ -496,6 +581,8 @@ export function isEmptyPromptComposition(composition: PromptComposition): boolea
  * ロールは推定しない。
  *
  * #206: `<d>[Japanese] …</d>` の行はセリフ枠へ戻す（視覚ブロックに混ぜない）。
+ * #217: 1 行に本文とタグが混ざっていても、タグ（と直前の `At …:`）だけを
+ * セリフへ移し、残りの本文はブロックとして残す。行内のタグはすべて拾う。
  *
  * #169: 履歴からはネガティブも戻せる。保存時は `, ` で連結しているので、
  * カンマ区切りの 1 行をネガティブのチップにする（本文は変えない）。
@@ -506,29 +593,22 @@ export function promptCompositionFromText(
 ): PromptComposition {
   const blocks: PromptBlock[] = []
   const dialogue: PromptDialogueLine[] = []
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    // 生成済みの台詞行は文分割せず、1 行 = 1 セリフとして戻す。
-    const tagged = parseDialogueTagLine(trimmed)
-    if (tagged) {
-      dialogue.push({
-        id: createDialogueId(),
-        at: tagged.at ?? defaultDialogueAt(dialogue.length),
-        text: tagged.text,
-      })
-      continue
-    }
-    for (const sentence of splitPromptSentences(trimmed)) {
-      blocks.push({
-        id: createBlockId(),
-        text: sentence,
-        role: 'action',
-        enabled: true,
-        weight: DEFAULT_PROMPT_WEIGHT,
-      })
-    }
+  const extracted = extractDialogueTags(text)
+  for (const line of extracted.lines) {
+    dialogue.push({
+      id: createDialogueId(),
+      at: line.at ?? defaultDialogueAt(dialogue.length),
+      text: line.text,
+    })
+  }
+  for (const sentence of splitPromptSentences(extracted.text)) {
+    blocks.push({
+      id: createBlockId(),
+      text: sentence,
+      role: 'action',
+      enabled: true,
+      weight: DEFAULT_PROMPT_WEIGHT,
+    })
   }
   const negativeChips: PromptChip[] = negative
     .split(/[,\n]/)
