@@ -6,6 +6,7 @@
  */
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
+import { notifyPromptUnitsImported } from './candidateEvents'
 
 /** Rust 側 `importer::ImportSummary` と対応。 */
 export type ImportUnitsResult = {
@@ -35,7 +36,10 @@ export async function pickPromptUnitsFile(): Promise<string | null> {
 
 /** JSON を取り込み、追加 / スキップ / 失敗の件数を受け取る。 */
 export async function importPromptUnits(path: string): Promise<ImportUnitsResult> {
-  return invoke<ImportUnitsResult>('import_prompt_units', { path })
+  const result = await invoke<ImportUnitsResult>('import_prompt_units', { path })
+  // #195: 取り込んだ候補が候補ペインへ即座に出るよう、読み直しを促す。
+  notifyPromptUnitsImported(result)
+  return result
 }
 
 /** 画面のステータス行に出す 1 行。 */

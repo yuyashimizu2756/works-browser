@@ -272,6 +272,71 @@ fn collection_crud_and_item_order() {
 }
 
 #[test]
+fn search_ands_words_and_handles_short_terms() {
+    let conn = db::open_in_memory().unwrap();
+    db::create_prompt_unit(&conn, &input("phrase", "Neon light on a wet street")).unwrap();
+    db::create_prompt_unit(&conn, &input("phrase", "cinematic lighting")).unwrap();
+    db::create_prompt_unit(&conn, &input("phrase", "ネオンに滲む雨の路地")).unwrap();
+
+    let search = |query: &str| {
+        db::search_prompt_units(&conn, query, &PromptUnitFilter::default())
+            .unwrap()
+            .total
+    };
+
+    // 空白区切りの語は OR ではなく AND。
+    assert_eq!(search("NEON WET"), 1);
+    assert_eq!(search("neon 存在しない語"), 0);
+    // 2 文字以下（この場合は「雨」）は LIKE で補う。
+    assert_eq!(search("ネオン 雨"), 1);
+    assert_eq!(search("ネオン"), 1);
+    // 本文に無い語は当たらない（画面側が日本語名を補う）。
+    assert_eq!(search("照明"), 0);
+}
+
+#[test]
+fn units_and_versions_persist_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.db");
+    let id;
+
+    {
+        let conn = db::open(&path).unwrap();
+        let unit = db::create_prompt_unit(&conn, &input("word", "ロングヘア")).unwrap();
+        db::update_prompt_unit(
+            &conn,
+            unit.id,
+            &PromptUnitPatch {
+                text: Some("ポニーテール".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db::delete_prompt_unit(&conn, unit.id).unwrap();
+        id = unit.id;
+    }
+
+    {
+        let conn = db::open(&path).unwrap();
+        let unit = db::get_prompt_unit(&conn, id).unwrap();
+        assert_eq!(unit.text, "ポニーテール", "本文の更新は残る");
+        assert!(unit.deleted_at.is_some(), "論理削除は残る");
+        assert_eq!(
+            db::list_prompt_unit_versions(&conn, id).unwrap().len(),
+            2,
+            "版も残る"
+        );
+        db::restore_prompt_unit(&conn, id).unwrap();
+    }
+
+    {
+        let conn = db::open(&path).unwrap();
+        let unit = db::get_prompt_unit(&conn, id).unwrap();
+        assert!(unit.deleted_at.is_none(), "復元も残る");
+    }
+}
+
+#[test]
 fn thousand_units_search_under_100ms() {
     let conn = db::open_in_memory().unwrap();
     let created_at = db::now_ms();

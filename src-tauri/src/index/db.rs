@@ -4969,24 +4969,28 @@ pub fn list_prompt_unit_versions(
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// FTS5 trigram 用の検索語。3 文字未満は trigram が効かないので `None`。
-fn prompt_fts_query(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.chars().count() < 3 {
-        return None;
-    }
-    // FTS の構文を壊す `"` は二重化して 1 つのフレーズとして扱う。
-    let mut cleaned = String::with_capacity(trimmed.len());
-    for ch in trimmed.chars() {
-        if ch.is_control() {
-            continue;
-        }
-        if ch == '"' {
-            cleaned.push('"');
-        }
-        cleaned.push(ch);
-    }
-    Some(format!("\"{cleaned}\""))
+/// FTS5 trigram 用の検索語（3 文字以上の語だけ）。
+///
+/// 空白区切りの語を `AND` でつなぐ（「neon wet」は両方を含む行だけ）。
+/// 2 文字以下は trigram に載らないので、呼び出し側が `LIKE` で補う。
+fn prompt_fts_terms(raw: &str) -> Vec<String> {
+    raw.split_whitespace()
+        .filter(|term| term.chars().count() >= 3)
+        .map(|term| {
+            // FTS の構文を壊す `"` は二重化して 1 つのフレーズとして扱う。
+            let mut cleaned = String::with_capacity(term.len());
+            for ch in term.chars() {
+                if ch.is_control() {
+                    continue;
+                }
+                if ch == '"' {
+                    cleaned.push('"');
+                }
+                cleaned.push(ch);
+            }
+            format!("\"{cleaned}\"")
+        })
+        .collect()
 }
 
 fn prompt_unit_where(filter: &PromptUnitFilter) -> Result<(String, Vec<Value>)> {
@@ -5027,17 +5031,24 @@ fn prompt_unit_where(filter: &PromptUnitFilter) -> Result<(String, Vec<Value>)> 
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        if let Some(match_query) = prompt_fts_query(query) {
+        // 3 文字以上は FTS5 trigram（語ごとに AND）。2 文字以下は LIKE で拾う。
+        let fts_terms = prompt_fts_terms(query);
+        if !fts_terms.is_empty() {
             clauses.push(
                 "u.id IN (SELECT rowid FROM prompt_units_fts
                            WHERE prompt_units_fts MATCH ?)"
                     .to_string(),
             );
-            values.push(Value::Text(match_query));
-        } else if let Some(pattern) = search_pattern(Some(query)) {
-            // 2 文字以下（「髪」など）は trigram に載らないため LIKE で拾う。
-            clauses.push("u.text LIKE ? ESCAPE '\\'".to_string());
-            values.push(Value::Text(pattern));
+            values.push(Value::Text(fts_terms.join(" AND ")));
+        }
+        for term in query
+            .split_whitespace()
+            .filter(|term| term.chars().count() < 3)
+        {
+            if let Some(pattern) = search_pattern(Some(term)) {
+                clauses.push("u.text LIKE ? ESCAPE '\\'".to_string());
+                values.push(Value::Text(pattern));
+            }
         }
     }
 
