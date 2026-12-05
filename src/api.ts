@@ -706,6 +706,8 @@ export type PromptRootSummary = {
 }
 
 /** #116: 走査で見つかった 1 件（バッチ内の id）。 */
+export type TakeStatus = 'adopted' | 'rejected' | 'neutral'
+
 export type PromptItem = {
   id: string
   root: string
@@ -720,6 +722,22 @@ export type PromptItem = {
   reference: string | null
   /** `index.json` の `face_sim`。 */
   face_sim: number | null
+  /** #166: 採用 / 却下（`index.json` の `status`）。 */
+  status: TakeStatus
+}
+
+/** #166: 退避で移動した 1 ファイル（バッチからの相対パス）。 */
+export type RetreatMove = {
+  id: string
+  from: string
+  to: string
+}
+
+/** #166: 退避 / 取り消しの結果。 */
+export type RetreatResult = {
+  op: string | null
+  moved: RetreatMove[]
+  skipped: string[]
 }
 
 /** #121: #117 の規則で分割したプロンプトの 1 文（ロール付き）。 */
@@ -1045,6 +1063,15 @@ export const api = {
   scanPromptRoots: () => invoke<PromptScanSummary>('scan_prompt_roots'),
   /** #121: プロンプトを #117 の規則で文単位に分け、ロールを付けて返す。 */
   chunkPrompt: (text: string) => invoke<PromptChunk[]>('chunk_prompt', { text }),
+  /** #166: テイクの状態を `index.json` へ追記する。 */
+  setTakeStatus: (batchPath: string, id: string, status: TakeStatus) =>
+    invoke<TakeStatus>('set_take_status', { batchPath, id, status }),
+  /** #166: 却下したテイクのクリップを `clips/_old/` へまとめて移す。 */
+  retreatRejectedTakes: (batchPath: string) =>
+    invoke<RetreatResult>('retreat_rejected_takes', { batchPath }),
+  /** #166: 直前の退避を 1 回だけ取り消す。 */
+  undoRetreat: (batchPath: string) =>
+    invoke<RetreatResult>('undo_retreat', { batchPath }),
   /**
    * #154: クリップ 1 件のサムネイル（キャッシュのフルパス）。
    * 索引外のクリップはパス基準で 1 枚だけ作る。失敗は `null`。

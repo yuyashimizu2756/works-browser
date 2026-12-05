@@ -21,6 +21,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::index::db;
+use crate::promptlab::takes::TakeStatus;
 
 /// `index.json` 1 件のうち、ライブラリに必要な項目だけを読む。
 #[derive(Debug, Default, Deserialize)]
@@ -32,6 +33,9 @@ struct IndexEntry {
     reference: Option<String>,
     #[serde(default)]
     face_sim: Option<f64>,
+    /// #166: テイクの採用 / 却下。未設定は `neutral`。
+    #[serde(default)]
+    status: Option<String>,
 }
 
 /// 1 件分の走査結果。
@@ -58,6 +62,8 @@ pub struct PromptItem {
     pub reference: Option<String>,
     /// `index.json` の `face_sim`。未設定は `None`。
     pub face_sim: Option<f64>,
+    /// #166: 採用 / 却下（`index.json` の `status`）。未設定は `neutral`。
+    pub status: TakeStatus,
 }
 
 /// 件数のまとまり（ルート別・全体で共通）。
@@ -153,6 +159,7 @@ struct ItemBuilder {
     clips: Vec<PathBuf>,
     reference: Option<String>,
     face_sim: Option<f64>,
+    status: TakeStatus,
 }
 
 /// 設定されたプロンプトルートをすべて走査する。
@@ -329,6 +336,12 @@ fn scan_batch(
             .collect();
         clips.sort();
 
+        // #166: 退避済み（却下 + クリップ無し）は一覧に出さない。
+        // 却下してもクリップが残っている間は、取り消せるよう表示する。
+        if builder.status == TakeStatus::Rejected && clips.is_empty() {
+            continue;
+        }
+
         let item = PromptItem {
             id,
             root: root_label.to_string(),
@@ -340,6 +353,7 @@ fn scan_batch(
             clips,
             reference: builder.reference,
             face_sim: builder.face_sim,
+            status: builder.status,
         };
 
         counts.items += 1;
@@ -488,6 +502,9 @@ fn read_index(
         }
         if let Some(face_sim) = entry.face_sim.filter(|value| value.is_finite()) {
             builder.face_sim = Some(face_sim);
+        }
+        if let Some(status) = entry.status.as_deref().and_then(TakeStatus::parse) {
+            builder.status = status;
         }
     }
 }
@@ -898,6 +915,64 @@ mod tests {
         assert_eq!(summary.totals.missing_prompts, 0);
         assert_eq!(summary.totals.missing_clips, 0);
         assert_eq!(summary.entries.len(), 190);
+    }
+
+    #[test]
+    fn reads_take_status_and_keeps_it_across_rescans() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch");
+        write(&batch.join("prompts").join("p01.txt"), "one");
+        touch(&batch.join("clips").join("p01_00001_.mp4"));
+        write(
+            &batch.join("index.json"),
+            r#"[{"id":"p01","status":"adopted"}]"#,
+        );
+
+        let first = scan(&roots(&batch));
+        assert_eq!(first.entries[0].status, TakeStatus::Adopted);
+        let second = scan(&roots(&batch));
+        assert_eq!(second.entries[0].status, TakeStatus::Adopted);
+    }
+
+    #[test]
+    fn rejected_take_without_clips_disappears_from_the_list() {
+        let dir = TempDir::new().unwrap();
+        let batch = dir.path().join("batch");
+        write(&batch.join("prompts").join("p01.txt"), "one");
+        write(&batch.join("prompts").join("p02.txt"), "two");
+        touch(&batch.join("clips").join("p01_00001_.mp4"));
+        touch(&batch.join("clips").join("p02_00001_.mp4"));
+        write(
+            &batch.join("index.json"),
+            r#"[
+              {"id":"p01","status":"rejected"},
+              {"id":"p02","status":"neutral"}
+            ]"#,
+        );
+
+        let before = scan(&roots(&batch));
+        assert_eq!(before.entries.len(), 2, "却下でもクリップがあれば残す");
+
+        // 退避（移動）後は p01 のクリップが無くなる。
+        fs::create_dir_all(batch.join("clips").join("_old")).unwrap();
+        fs::rename(
+            batch.join("clips").join("p01_00001_.mp4"),
+            batch.join("clips").join("_old").join("p01_00001_.mp4"),
+        )
+        .unwrap();
+
+        let after = scan(&roots(&batch));
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(after.entries[0].id, "p02");
+        assert_eq!(after.totals.items, 1);
+        assert_eq!(after.totals.clips, 1);
+        // status は index.json に残っている（再走査で消えない）。
+        assert_eq!(
+            crate::promptlab::takes::read_statuses(&batch)
+                .unwrap()
+                .get("p01"),
+            Some(&TakeStatus::Rejected)
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
-import { Eye, EyeOff } from 'lucide-react'
+import { Ban, Eye, EyeOff, Star } from 'lucide-react'
 import { cn } from 'cn'
+import type { TakeStatus } from '../api'
 import { thumbSrc } from '../library/thumbSrc'
 import { useClipThumb } from './clipThumbs'
 import { useRowVisible } from './useRowVisible'
@@ -35,7 +36,10 @@ export function PromptMediaRow({
   variant = 'list',
   fact,
   selected = false,
+  status = 'neutral',
   onSelect,
+  onToggleAdopt,
+  onToggleReject,
 }: {
   item: PromptMediaItem
   thumbnails: PromptLabThumbnails
@@ -44,7 +48,13 @@ export function PromptMediaRow({
   /** #154: 尺・解像度（取れたときだけ出す）。 */
   fact?: ClipFact | null
   selected?: boolean
+  /** #166: 採用 / 却下の状態。 */
+  status?: TakeStatus
   onSelect?: (item: PromptMediaItem) => void
+  /** #166: 採用（★）の切り替え。未指定ならボタンを出さない。 */
+  onToggleAdopt?: () => void
+  /** #166: 却下の切り替え。未指定ならボタンを出さない。 */
+  onToggleReject?: () => void
 }) {
   const revealed = thumbnails.isRevealed(item.id)
   const label = `「${item.name}」のサムネイルを${revealed ? '隠す' : '表示'}`
@@ -66,11 +76,13 @@ export function PromptMediaRow({
       data-prompt-media-id={String(item.id)}
       data-prompt-media-variant={variant}
       data-selected={selected ? 'true' : undefined}
+      data-take-status={status}
       className={cn(
         'group',
         grid
           ? 'flex min-w-0 flex-col gap-1 rounded-md border border-[var(--line)] p-1.5'
           : 'flex items-center gap-2 rounded-md px-1.5 py-1.5',
+        status === 'rejected' && 'opacity-60',
         selected ? 'bg-[var(--surface)]' : 'hover:bg-[var(--surface)]',
       )}
     >
@@ -106,6 +118,59 @@ export function PromptMediaRow({
           )}
         </span>
       </button>
+
+      {(onToggleAdopt || onToggleReject) && (
+        <div className={cn('flex flex-none items-center gap-0.5', grid && 'self-end')}>
+          {onToggleAdopt && (
+            <button
+              type="button"
+              data-take-adopt
+              aria-pressed={status === 'adopted'}
+              aria-label={
+                status === 'adopted'
+                  ? `「${item.name}」の採用を解除`
+                  : `「${item.name}」を採用`
+              }
+              title={status === 'adopted' ? '採用を解除' : '採用する'}
+              onClick={onToggleAdopt}
+              className={cn(
+                'flex size-6 items-center justify-center rounded-md border border-[var(--line)] transition-colors',
+                status === 'adopted'
+                  ? 'bg-[var(--surface)] text-[var(--brand)]'
+                  : 'text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              <Star
+                className="size-3.5"
+                fill={status === 'adopted' ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+          {onToggleReject && (
+            <button
+              type="button"
+              data-take-reject
+              aria-pressed={status === 'rejected'}
+              aria-label={
+                status === 'rejected'
+                  ? `「${item.name}」の却下を解除`
+                  : `「${item.name}」を却下`
+              }
+              title={status === 'rejected' ? '却下を解除' : '却下する（退避の対象）'}
+              onClick={onToggleReject}
+              className={cn(
+                'flex size-6 items-center justify-center rounded-md border border-[var(--line)] transition-colors',
+                status === 'rejected'
+                  ? 'bg-[var(--surface)] text-[var(--danger,var(--text-primary))]'
+                  : 'text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              <Ban className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
 
       {thumbnails.hidden && (
         <button

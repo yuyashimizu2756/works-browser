@@ -190,6 +190,10 @@ pub fn run() {
             commands::prompt::reorder_collection_items,
             // #121: 同一バッチの候補抽出（#117 のチャンク分割）
             commands::prompt::chunk_prompt,
+            // #166: テイクの採用 / 却下と、却下クリップの一括退避・取り消し
+            commands::prompt::set_take_status,
+            commands::prompt::retreat_rejected_takes,
+            commands::prompt::undo_retreat,
             // #57: お気に入りフォルダ（データと保存操作）
             commands::favorite::list_favorite_folders,
             commands::favorite::favorite_file_counts,
