@@ -176,9 +176,6 @@ function HistoryRow({
             {entry.params.steps} steps
           </span>
           {entry.params.demo && <Badge variant="outline">DEMO</Badge>}
-          {entry.params.prompt_mode === 'manual' && (
-            <Badge variant="outline">直接編集</Badge>
-          )}
         </div>
         <p className="m-0 line-clamp-2 text-[11px] leading-snug break-words text-[var(--text-secondary)]">
           {entry.prompt}

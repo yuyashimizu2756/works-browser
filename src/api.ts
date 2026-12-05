@@ -298,8 +298,6 @@ export type H3Job = {
   eta_secs: number | null
   error: string | null
   demo: boolean
-  /** #203: 生成に使った本文のモード（`chips` | `manual`）。 */
-  prompt_mode: 'chips' | 'manual'
   positive: string
   negative: string
   width: number
@@ -344,8 +342,6 @@ export type H3Result = {
 export type H3JobRequest = {
   positive: string
   negative?: string
-  /** #203: 生成に使う本文のモード。省略時は `chips`。 */
-  prompt_mode?: 'chips' | 'manual'
   width?: number
   height?: number
   frames?: number
@@ -366,8 +362,6 @@ export type H3HistoryParams = {
   steps: number
   seed: number
   demo: boolean
-  /** #203: 生成に使った本文のモード（旧データは `chips`）。 */
-  prompt_mode?: 'chips' | 'manual'
 }
 
 /** #169: 生成履歴 1 行（`h3_history` の要素）。 */

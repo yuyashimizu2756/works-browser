@@ -54,11 +54,7 @@ import {
 } from '../lib/h3'
 import { useGenStatus } from './useGenStatus'
 import type { PromptComposition } from './composition'
-import {
-  effectiveNegativePrompt,
-  effectivePositivePrompt,
-  promptModeOf,
-} from './effectivePrompt'
+import { buildEffectivePrompt } from './effectivePrompt'
 import {
   genPresetSummary,
   genRefsSummary,
@@ -175,10 +171,13 @@ export function H3GenerationPanel({
   const [preview, setPreview] = useState<H3Preview | null>(null)
 
   // #203: 生成に使う本文は effectivePrompt の 1 か所で決める。
-  // 直接編集なら `raw`、チップなら採用チップから組み立てる。
-  const positive = useMemo(() => effectivePositivePrompt(composition), [composition])
-  const negative = useMemo(() => effectiveNegativePrompt(composition), [composition])
-  const promptMode = promptModeOf(composition)
+  const effective = useMemo(() => buildEffectivePrompt(composition), [composition])
+  const positive = effective.positive
+  const negative = effective.negative
+  // #203: 逃げ道の生テキスト。チップには反映せず、「この本文で生成」だけに使う。
+  const [rawOpen, setRawOpen] = useState(false)
+  const [rawText, setRawText] = useState('')
+  const [rawNote, setRawNote] = useState<string | null>(null)
   const busy = starting || isH3Busy(job)
   const status = useGenStatus(job, starting, error)
   const selectedTemplatePath = (templatePath ?? config?.comfy_template_path ?? '').trim()
@@ -372,18 +371,19 @@ export function H3GenerationPanel({
     }
   }, [applyPresetToForm, onFinished, onResults, refreshRecent, reloadResults])
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (overridePositive?: string) => {
     setError(null)
-    if (!positive.trim()) {
+    // #203: 生テキストの逃げ道。渡された本文をそのまま送り、チップは変えない。
+    const bodyText = overridePositive ?? positive
+    if (!bodyText.trim()) {
       setError('採用プロンプトが空です。左のクリップから構成を作ってください。')
       return
     }
     setStarting(true)
     try {
       const next = await api.h3Start({
-        positive,
+        positive: bodyText,
         negative,
-        prompt_mode: promptMode,
         width: clampInt(width, 64, 4_096, H3_DEFAULT_WIDTH),
         height: clampInt(height, 64, 4_096, H3_DEFAULT_HEIGHT),
         frames: clampInt(frames, 1, 1_000, H3_DEFAULT_FRAMES),
@@ -400,7 +400,40 @@ export function H3GenerationPanel({
     } finally {
       setStarting(false)
     }
-  }, [demo, frames, height, negative, onResults, positive, promptMode, seed, steps, width])
+  }, [demo, frames, height, negative, onResults, positive, seed, steps, width])
+
+  /** #203: 最終プロンプトをクリップボードへコピーする。 */
+  const copyEffectivePrompt = useCallback(async () => {
+    setRawNote(null)
+    try {
+      await navigator.clipboard.writeText(effective.text)
+      setRawNote('コピーしました')
+    } catch {
+      setRawNote('コピーできませんでした（本文を選択してコピーしてください）')
+    }
+  }, [effective.text])
+
+  /** #203: 生テキストの編集を開く。初回はチップの本文を入れておく。 */
+  const toggleRawEditor = useCallback(() => {
+    setRawOpen((current) => {
+      if (!current) setRawText(positive)
+      return !current
+    })
+  }, [positive])
+
+  /**
+   * #203: 生テキストで生成する。ポジティブだけを差し替え、ネガティブ・チップ・
+   * 保存済みの構成はそのまま。生成後も構成は変わらない。
+   */
+  const startWithRaw = useCallback(async () => {
+    if (busy || offline) return
+    if (!rawText.trim()) {
+      setRawNote('本文が空です')
+      return
+    }
+    setRawNote('この本文で生成します（チップは変わりません）')
+    await start(rawText)
+  }, [busy, offline, rawText, start])
 
   const cancel = useCallback(async () => {
     setError(null)
@@ -790,13 +823,108 @@ export function H3GenerationPanel({
         <span className="text-[11px] text-[var(--text-tertiary)]">
           採用 {composition.adopted.length} 文 / ネガ {composition.negative.length} 文
         </span>
-        {/* #203: どちらの本文で生成するかを常に見せる。 */}
-        <Badge variant={promptMode === 'manual' ? 'default' : 'outline'} data-h3-prompt-mode>
-          {promptMode === 'manual' ? '直接編集' : 'チップ'}
-        </Badge>
         {offline && <Badge variant="outline">デスクトップ版で生成できます</Badge>}
         {templateButton && <div className="ml-auto min-w-0">{templateButton}</div>}
       </div>
+
+      {/*
+        #203: 最終プロンプトの生テキスト。読み取り専用プレビューとコピーが基本。
+        編集は「この本文で生成」の逃げ道だけで、チップ（構成）には反映しない。
+      */}
+      <section
+        data-h3-raw
+        aria-label="最終プロンプト（生テキスト）"
+        className="mt-2 rounded-md border border-[var(--line)] bg-black/10"
+      >
+        <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5">
+          <button
+            type="button"
+            aria-expanded={rawOpen}
+            aria-controls={rawOpen ? 'h3-raw-body' : undefined}
+            onClick={toggleRawEditor}
+            className="flex min-w-0 items-center gap-1.5 rounded-md text-left hover:text-[var(--text-primary)]"
+          >
+            <ChevronDown
+              className={`size-3.5 flex-none text-[var(--text-tertiary)] transition-transform ${
+                rawOpen ? '' : '-rotate-90'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="flex-none text-[11px] font-semibold text-[var(--text-secondary)]">
+              最終プロンプト（生テキスト）
+            </span>
+          </button>
+          <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">
+            {effective.text.length.toLocaleString()} 文字
+          </span>
+          {rawNote && (
+            <span
+              role="status"
+              data-h3-raw-note
+              className="min-w-0 truncate text-[10px] text-[var(--text-tertiary)]"
+            >
+              {rawNote}
+            </span>
+          )}
+          <Button
+            size="xs"
+            variant="outline"
+            className="ml-auto flex-none"
+            onClick={() => void copyEffectivePrompt()}
+            title="最終プロンプトをコピー（ネガティブを含む）"
+          >
+            <Copy data-icon="inline-start" aria-hidden="true" />
+            コピー
+          </Button>
+        </div>
+        {!rawOpen && (
+          <pre
+            data-testid="h3-raw-preview"
+            className="m-0 max-h-24 overflow-auto border-t border-[var(--line)] px-2 py-1.5 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-secondary)] select-text"
+          >
+            {effective.text || '（プロンプトが空です）'}
+          </pre>
+        )}
+        {rawOpen && (
+          <div id="h3-raw-body" className="border-t border-[var(--line)] p-2">
+            <textarea
+              aria-label="生テキスト"
+              data-testid="h3-raw-editor"
+              value={rawText}
+              onChange={(event) => setRawText(event.target.value)}
+              spellCheck={false}
+              rows={8}
+              className="block w-full resize-y rounded-md border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] select-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+            />
+            <p className="mt-1 mb-0 text-[10px] leading-relaxed text-[var(--text-tertiary)]">
+              この本文は今回の生成だけに使います。チップ（構成）は書き換わりません。
+              ネガティブは末尾に <code>Avoid:</code> で付きます。
+            </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  setRawText(positive)
+                  setRawNote('チップの本文を読み直しました')
+                }}
+              >
+                チップから読み直す
+              </Button>
+              <Button
+                size="xs"
+                onClick={() => void startWithRaw()}
+                disabled={busy || offline || !rawText.trim()}
+                title="チップを変えずに、この本文で生成します"
+                data-h3-raw-generate
+              >
+                <Play data-icon="inline-start" aria-hidden="true" />
+                この本文で生成
+              </Button>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* #180: プリセットと生成パラメータは既定で閉じ、ヘッダーに 1 行で要約する。 */}
       <GenerationSection

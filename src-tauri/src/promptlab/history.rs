@@ -20,24 +20,6 @@ pub const STATUS_ERROR: &str = "error";
 /// 中止。
 pub const STATUS_CANCELED: &str = "canceled";
 
-/// #203: チップから組み立てた本文で生成した。
-pub const PROMPT_MODE_CHIPS: &str = "chips";
-/// #203: 直接編集した本文で生成した。
-pub const PROMPT_MODE_MANUAL: &str = "manual";
-
-/// #203: 未知のモードはチップ扱いにする（旧データ・将来の値で壊れない）。
-pub fn normalize_prompt_mode(value: &str) -> String {
-    if value == PROMPT_MODE_MANUAL {
-        PROMPT_MODE_MANUAL.to_string()
-    } else {
-        PROMPT_MODE_CHIPS.to_string()
-    }
-}
-
-fn default_prompt_mode() -> String {
-    PROMPT_MODE_CHIPS.to_string()
-}
-
 /// 一覧の既定件数。
 pub const DEFAULT_LIMIT: usize = 200;
 /// 一覧の上限。UI が巨大な履歴を一度に要求しても DB を重くしない。
@@ -64,9 +46,6 @@ pub struct HistoryParams {
     pub seed: u64,
     #[serde(default)]
     pub demo: bool,
-    /// #203: `chips` | `manual`。旧データは `chips`。
-    #[serde(default = "default_prompt_mode")]
-    pub prompt_mode: String,
 }
 
 impl Default for HistoryParams {
@@ -78,7 +57,6 @@ impl Default for HistoryParams {
             steps: 4,
             seed: 1,
             demo: false,
-            prompt_mode: default_prompt_mode(),
         }
     }
 }
@@ -286,7 +264,6 @@ mod tests {
                 steps: 4,
                 seed: 42,
                 demo: false,
-                prompt_mode: PROMPT_MODE_CHIPS.to_string(),
             },
             output_path: (status == STATUS_SUCCESS).then(|| "job_1/take.mp4".to_string()),
             error: (status == STATUS_ERROR).then(|| "ComfyUI に接続できません".to_string()),
@@ -433,26 +410,5 @@ mod tests {
         );
         assert_eq!(NewHistoryEntry::status_for("running"), None);
         assert_eq!(NewHistoryEntry::status_for("queued"), None);
-    }
-
-    /// #203: 生成に使った本文のモードも履歴へ残す。旧データはチップ扱い。
-    #[test]
-    fn prompt_mode_roundtrips_and_old_rows_default_to_chips() {
-        let conn = conn();
-        let mut manual = entry("job_m", STATUS_SUCCESS, "custom body", 1);
-        manual.params.prompt_mode = PROMPT_MODE_MANUAL.to_string();
-        insert(&conn, &manual).unwrap();
-        let all = list(&conn, None, None, DEFAULT_LIMIT).unwrap();
-        assert_eq!(all[0].params.prompt_mode, PROMPT_MODE_MANUAL);
-        assert_eq!(all[0].prompt, "custom body");
-
-        // `prompt_mode` を持たない旧い `params_json` はチップモードとして読む。
-        let params: HistoryParams = serde_json::from_str(
-            r#"{"width":576,"height":864,"frames":124,"steps":4,"seed":1,"demo":false}"#,
-        )
-        .unwrap();
-        assert_eq!(params.prompt_mode, PROMPT_MODE_CHIPS);
-        assert_eq!(normalize_prompt_mode("manual"), PROMPT_MODE_MANUAL);
-        assert_eq!(normalize_prompt_mode("unknown"), PROMPT_MODE_CHIPS);
     }
 }

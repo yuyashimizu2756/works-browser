@@ -16,10 +16,6 @@ export type EditableChip = PromptChip & { id: string }
 
 export type EditableDraft = {
   adopted: EditableChip[]
-  /** #203: 直接編集モードの下書き（未指定はチップモード）。 */
-  manual?: boolean
-  /** #203: 直接編集した本文。改行・空行をそのまま保持する。 */
-  raw?: string
 }
 
 const DRAFT_PREFIX = 'works-browser.promptlab-draft:'
@@ -61,22 +57,11 @@ export function isPromptDraftPristine(
   original: readonly PromptChip[],
   draft: EditableDraft,
 ): boolean {
-  // #203: 直接編集モードなら、チップが同じでも下書き（本文）は未保存の変更。
-  if (draft.manual === true) return false
-  // チップへ戻した後も、直接編集した本文は下書きとして残す（再切替で復元）。
-  if (typeof draft.raw === 'string' && draft.raw !== '') return false
   return sameChips(original, draft.adopted)
 }
 
-function pristineDraft(
-  fallback: readonly PromptChip[],
-  options: Pick<EditableDraft, 'manual' | 'raw'> = {},
-): EditableDraft {
-  return {
-    adopted: toEditableChips(fallback),
-    manual: options.manual === true,
-    raw: typeof options.raw === 'string' ? options.raw : '',
-  }
+function pristineDraft(fallback: readonly PromptChip[]): EditableDraft {
+  return { adopted: toEditableChips(fallback) }
 }
 
 /* ------------------------------------------------------------------ reorder */
@@ -196,26 +181,19 @@ function sanitizeChipList(value: unknown, seen: Set<string>): EditableChip[] | n
 export function loadPromptDraft(
   draftId: string,
   fallback: readonly PromptChip[],
-  options: Pick<EditableDraft, 'manual' | 'raw'> = {},
 ): EditableDraft {
-  const fresh = () => pristineDraft(fallback, options)
   const raw = storage()?.getItem(promptDraftKey(draftId))
-  if (!raw) return fresh()
+  if (!raw) return pristineDraft(fallback)
 
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return fresh()
+    if (!parsed || typeof parsed !== 'object') return pristineDraft(fallback)
     const record = parsed as Record<string, unknown>
     const adopted = sanitizeChipList(record.adopted, new Set<string>())
-    if (!adopted) return fresh()
-    return {
-      adopted,
-      manual: record.manual === true,
-      // #203: 改行・空行をそのまま復元する。
-      raw: typeof record.raw === 'string' ? record.raw : '',
-    }
+    if (!adopted) return pristineDraft(fallback)
+    return { adopted }
   } catch {
-    return fresh()
+    return pristineDraft(fallback)
   }
 }
 
@@ -235,10 +213,8 @@ export function savePromptDraft(
     store.setItem(
       promptDraftKey(draftId),
       JSON.stringify({
-        version: 2,
+        version: 1,
         adopted: draft.adopted.map(({ id, text, role, weight }) => ({ id, text, role, weight })),
-        manual: draft.manual === true,
-        raw: typeof draft.raw === 'string' ? draft.raw : '',
         updatedAt: Date.now(),
       }),
     )

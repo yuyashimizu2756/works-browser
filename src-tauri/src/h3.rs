@@ -111,8 +111,6 @@ pub struct H3Job {
     pub eta_secs: Option<u64>,
     pub error: Option<String>,
     pub demo: bool,
-    /// #203: 生成に使った本文のモード（`chips` | `manual`）。
-    pub prompt_mode: String,
     pub positive: String,
     pub negative: String,
     pub width: u32,
@@ -154,9 +152,6 @@ pub struct H3JobRequest {
     /// `Some(true)` で DEMO。省略時は設定の `comfy_demo`。
     #[serde(default)]
     pub demo: Option<bool>,
-    /// #203: `chips` | `manual`。省略時は `chips`。
-    #[serde(default)]
-    pub prompt_mode: Option<String>,
 }
 
 /// 検証済みの生成パラメータ。
@@ -164,8 +159,6 @@ pub struct H3JobRequest {
 pub struct H3Params {
     pub positive: String,
     pub negative: String,
-    /// #203: `chips` | `manual`。
-    pub prompt_mode: String,
     pub width: u32,
     pub height: u32,
     pub frames: u32,
@@ -208,9 +201,6 @@ impl H3Params {
         Ok(Self {
             positive: positive.to_string(),
             negative: request.negative.trim().to_string(),
-            prompt_mode: history::normalize_prompt_mode(
-                request.prompt_mode.as_deref().unwrap_or(""),
-            ),
             width: clamp_dimension(request.width.unwrap_or(576), "幅")?,
             height: clamp_dimension(request.height.unwrap_or(864), "高さ")?,
             frames: clamp_range(request.frames.unwrap_or(124), 1, 1_000, "フレーム数")?,
@@ -1605,7 +1595,6 @@ fn new_job(params: &H3Params, id: String) -> H3Job {
         eta_secs: params.demo.then_some(DEMO_SECONDS as u64),
         error: None,
         demo: params.demo,
-        prompt_mode: params.prompt_mode.clone(),
         positive: params.positive.clone(),
         negative: params.negative.clone(),
         width: params.width,
@@ -1689,7 +1678,6 @@ fn record_history(app: &AppHandle, job: &H3Job) {
             steps: job.steps,
             seed: job.seed,
             demo: job.demo,
-            prompt_mode: job.prompt_mode.clone(),
         },
         // 複数テイクは先頭だけを持つ（出力フォルダからの相対パス）。
         output_path: job.results.first().map(|result| result.rel_path.clone()),
@@ -2229,7 +2217,6 @@ fn retry_request(entry: &HistoryEntry) -> H3JobRequest {
         steps: Some(entry.params.steps),
         seed: Some(entry.params.seed),
         demo: Some(entry.params.demo),
-        prompt_mode: Some(entry.params.prompt_mode.clone()),
     }
 }
 
@@ -2400,7 +2387,6 @@ mod tests {
         H3Params {
             positive: "a woman walks".to_string(),
             negative: "blurry".to_string(),
-            prompt_mode: history::PROMPT_MODE_CHIPS.to_string(),
             width: 576,
             height: 864,
             frames: 124,
@@ -2628,7 +2614,6 @@ mod tests {
                 steps: 6,
                 seed: 123,
                 demo: false,
-                prompt_mode: history::PROMPT_MODE_MANUAL.to_string(),
             },
             output_path: None,
             error: Some("ComfyUI に接続できません".to_string()),
@@ -2643,7 +2628,6 @@ mod tests {
         assert_eq!(request.steps, Some(6));
         assert_eq!(request.seed, Some(123));
         assert_eq!(request.demo, Some(false));
-        assert_eq!(request.prompt_mode.as_deref(), Some("manual"));
     }
 
     #[test]
@@ -2731,12 +2715,10 @@ mod tests {
             steps: None,
             seed: None,
             demo: None,
-            prompt_mode: None,
         };
         let params = H3Params::from_request(&config, &request).unwrap();
         assert_eq!(params.positive, "hello");
         assert_eq!(params.negative, "bad");
-        assert_eq!(params.prompt_mode, history::PROMPT_MODE_CHIPS);
         assert!(params.demo);
         assert!(params.seed > 0);
 
@@ -2747,18 +2729,6 @@ mod tests {
         assert!(H3Params::from_request(&config, &empty)
             .unwrap_err()
             .contains("プロンプトが空"));
-
-        // #203: 直接編集の本文で生成したことを履歴へ残せる。
-        let manual = H3JobRequest {
-            prompt_mode: Some("manual".to_string()),
-            ..request.clone()
-        };
-        assert_eq!(
-            H3Params::from_request(&config, &manual)
-                .unwrap()
-                .prompt_mode,
-            history::PROMPT_MODE_MANUAL
-        );
 
         let too_wide = H3JobRequest {
             width: Some(9_999),

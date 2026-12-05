@@ -357,33 +357,7 @@ export function lintComposition(
   composition: PromptComposition,
   refs: readonly string[] = [],
 ): LintFinding[] {
-  return runRules(createLintContext(composition, refs))
-}
-
-/**
- * #203: 生成に使う本文（effective prompt）を検査する。
- *
- * チップモードは今までどおり `lintComposition`。直接編集モードは、入力した
- * 本文をそのまま 1 本のテキストとして矛盾・参照画像・被覆のルールへ渡す。
- * チップが無いので「重複」「weight 範囲」は採用側では反応しない（ネガティブは
- * チップのままなので、そちらは今までどおり検査する）。
- *
- * `(text:1.25)` の括弧は本文の一部として保持し、分解しない。
- */
-export function lintEffectivePrompt(
-  composition: PromptComposition,
-  refs: readonly string[] = [],
-): LintFinding[] {
-  if (!composition.manual) return lintComposition(composition, refs)
-  return runRules({
-    composition: { ...composition, adopted: [] },
-    refs,
-    adoptedText: normalizeText(composition.raw),
-    negativeText: joinChips(composition.negative),
-  })
-}
-
-function runRules(context: LintContext): LintFinding[] {
+  const context = createLintContext(composition, refs)
   const seen = new Set<string>()
   const findings: LintFinding[] = []
 

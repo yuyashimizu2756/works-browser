@@ -146,7 +146,7 @@ export function PromptBookmarksPanel({
                       </span>
                     )}
                     <span className="flex-none text-[11px] text-[var(--text-tertiary)]">
-                      {bookmark.composition.manual ? '直接編集' : `${chipCount} チップ`}
+                      {chipCount} チップ
                       {negativeCount > 0 ? ` / ネガ ${negativeCount}` : ''}
                     </span>
                   </span>

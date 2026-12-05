@@ -57,7 +57,7 @@ import {
 } from './clipFilters'
 import { H3GenerationPanel } from './H3GenerationPanel'
 import { H3HistoryPanel, type HistoryFilter } from './H3HistoryPanel'
-import { lintEffectivePrompt, lintHighlights } from './lint'
+import { lintComposition, lintHighlights } from './lint'
 import { PromptBookmarksPanel } from './PromptBookmarksPanel'
 import { PromptEditor } from './PromptEditor'
 import { PromptLintBar } from './PromptLintBar'
@@ -328,7 +328,7 @@ export function PromptLabView({
   // #168: 選択中テイクが使った参照（`index.json` の記録）。差し替えとは別物。
   const takeRefs = lintRefs
   const lintFindings = useMemo(
-    () => lintEffectivePrompt(composition, lintRefs),
+    () => lintComposition(composition, lintRefs),
     [composition, lintRefs],
   )
   const lintChips = useMemo(() => lintHighlights(lintFindings), [lintFindings])
@@ -352,7 +352,6 @@ export function PromptLabView({
     !emptyComposition ||
     initial.adopted.length > 0 ||
     initial.negative.length > 0 ||
-    (initial.manual && initial.raw.trim() !== '') ||
     hasPromptDraft(draftId)
   const adoptedTexts = useMemo(
     () => new Set(composition.adopted.map((chip) => normalizeForSearch(chip.text))),
@@ -485,13 +484,7 @@ export function PromptLabView({
 
   /** 履歴の行を押したとき、当時のプロンプト（採用・ネガティブ）を構成へ戻す。 */
   const handleOpenHistoryPrompt = useCallback((entry: H3HistoryEntry) => {
-    const loaded = promptCompositionFromText(entry.prompt, entry.negative)
-    // #203: 直接編集で生成した履歴は、本文とモードごと戻す（チップは下書き）。
-    setComposition(
-      entry.params.prompt_mode === 'manual'
-        ? { ...loaded, manual: true, raw: entry.prompt }
-        : loaded,
-    )
+    setComposition(promptCompositionFromText(entry.prompt, entry.negative))
     setStatus('履歴のプロンプトを開きました')
   }, [])
 
@@ -744,11 +737,7 @@ export function PromptLabView({
         { text: candidate.text, role: candidate.role, weight: 1 },
       ],
     }))
-    setStatus(
-      composition.manual
-        ? `「${candidate.text}」を採用しました（生成には直接編集の本文を使います）`
-        : `「${candidate.text}」を採用しました`,
-    )
+    setStatus(`「${candidate.text}」を採用しました`)
   }
 
   /** 採用 → 候補。構成から外し、同じ本文を候補一覧へ戻す（重複は復元）。 */
@@ -760,11 +749,7 @@ export function PromptLabView({
       ...current,
       adopted: current.adopted.filter((_, chipIndex) => chipIndex !== index),
     }))
-    setStatus(
-      composition.manual
-        ? `「${chip.text}」を候補へ戻しました（生成には直接編集の本文を使います）`
-        : `「${chip.text}」を候補へ戻しました`,
-    )
+    setStatus(`「${chip.text}」を候補へ戻しました`)
   }
 
   /**
@@ -1132,18 +1117,10 @@ export function PromptLabView({
                       negative={composition.negative}
                       original={clipOrigin ?? initial.adopted}
                       draftId={draftId}
-                      manual={composition.manual}
-                      raw={composition.raw}
                       chipLayout="wrap"
                       onCollapse={() => setEditorCollapsed(true)}
                       onAdoptedChange={(adopted) =>
                         setComposition((current) => ({ ...current, adopted }))
-                      }
-                      onManualChange={(raw) =>
-                        setComposition((current) => ({ ...current, raw }))
-                      }
-                      onManualModeChange={(manual) =>
-                        setComposition((current) => ({ ...current, manual }))
                       }
                       onDemote={handleDemoteChip}
                       onSaveBookmark={handleSave}

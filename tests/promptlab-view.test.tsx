@@ -26,8 +26,6 @@ const COMPOSITION: PromptComposition = {
     { text: 'camera slowly pans left', role: 'camera', weight: 1 },
   ],
   negative: [{ text: 'blurry', role: 'action', weight: 1 }],
-  manual: false,
-  raw: '',
 }
 
 function Harness(props: PromptLabViewProps): ReactNode {
