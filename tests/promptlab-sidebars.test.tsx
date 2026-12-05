@@ -244,13 +244,28 @@ describe('#223 工房の折りたたみ', () => {
     const clipPane = screen.getByRole('region', { name: 'クリップ' })
     const clipHeading = clipPane.querySelector('h2') as HTMLElement
     expect(clipHeading).toHaveClass('hidden')
-    expect(clipHeading.className).toContain('@[9rem]:inline')
+    expect(clipHeading.className).toContain('@[12rem]:inline')
+    const clipCount = clipHeading.nextElementSibling as HTMLElement
+    expect(clipCount.className).toContain('@[13rem]:inline')
 
     // 右ペインのタブはアイコン + 幅に応じたラベル。
     const tab = screen.getByRole('tab', { name: '同時表示' })
-    expect(tab.className).toContain('px-2')
+    expect(tab.className).toContain('@[22rem]:px-2')
     const tabLabel = tab.querySelector('span.hidden') as HTMLElement
-    expect(tabLabel.className).toContain('@[18rem]:inline')
+    expect(tabLabel.className).toContain('@[22rem]:inline')
+
+    // タブのスクロールは内側だけ。右端の目はスクロール領域の外に残す。
+    const rightTabs = screen.getByRole('tablist', { name: '右ペイン' })
+    expect(rightTabs.className).not.toContain('overflow-x-auto')
+    const scroller = rightTabs.querySelector('[data-promptlab-tab-scroll]') as HTMLElement
+    expect(scroller.className).toContain('overflow-x-auto')
+    expect(scroller.className).toContain('[scrollbar-width:none]')
+    expect(scroller.className).toContain('[&::-webkit-scrollbar]:hidden')
+    const previewToggle = screen.getByRole('button', {
+      name: /プレビューを(非表示|表示)/,
+    })
+    expect(scroller.contains(previewToggle)).toBe(false)
+    expect(rightTabs.contains(previewToggle)).toBe(true)
 
     // クリップ行は狭いとサムネを縮める。
     const thumb = document.querySelector(
@@ -259,10 +274,17 @@ describe('#223 工房の折りたたみ', () => {
     expect(thumb.className).toContain('size-8')
     expect(thumb.className).toContain('@[14rem]:size-12')
 
-    // 候補のカテゴリチップは折り返さず横スクロールする。
+    // 候補のカテゴリチップは折り返さず・潰さず横スクロールする（バーは出さない）。
     const chips = document.querySelector('[aria-label="候補の絞り込み"]') as HTMLElement
     expect(chips.className).toContain('flex-nowrap')
     expect(chips.className).toContain('overflow-x-auto')
+    expect(chips.className).toContain('[scrollbar-width:none]')
+    expect(chips.className).toContain('[&::-webkit-scrollbar]:hidden')
+    const chip = chips.querySelector('button') as HTMLElement
+    expect(chip.className).toContain('shrink-0')
+    expect(chip.className).toContain('whitespace-nowrap')
+    const chipTools = chips.lastElementChild as HTMLElement
+    expect(chipTools.className).toContain('flex-none')
 
     // 生成バーはコンテナ幅でラベルをアイコンだけにする。
     const bar = (await screen.findByRole('button', { name: '生成' })).closest(
