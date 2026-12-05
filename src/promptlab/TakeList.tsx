@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { FlaskConical } from 'lucide-react'
+import { Eye, EyeOff, FlaskConical } from 'lucide-react'
 import type { H3Result } from '../api'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '../lib/format'
@@ -14,6 +14,9 @@ import { compareKeyForResult } from './takeCompare'
  * （ComfyUI 停止とは無関係に、保存先が消えた場合の案内）。
  *
  * #155: 保存した `prompts/<id>.txt` を工房で開くボタンを各行に足す。
+ *
+ * #187: 生成結果の再生も既定で非表示。非表示中は `<video>` を作らず、
+ * 目のアイコン付きプレースホルダだけを出す。
  */
 export function TakeList({
   results,
@@ -22,6 +25,8 @@ export function TakeList({
   compareSelected = [],
   onToggleCompare,
   compareLimitReached = false,
+  previewVisible = false,
+  onTogglePreview,
 }: {
   results: H3Result[]
   /**
@@ -37,6 +42,10 @@ export function TakeList({
   onToggleCompare?: (take: H3Result) => void
   /** #165: 4 本選ばれている（追加だけ止める）。 */
   compareLimitReached?: boolean
+  /** #187: プレビューの表示状態（既定は非表示）。 */
+  previewVisible?: boolean
+  /** #187: プレースホルダの「表示」から呼ばれる。 */
+  onTogglePreview?: () => void
 }) {
   if (results.length === 0) {
     return (
@@ -63,6 +72,8 @@ export function TakeList({
                 onToggleCompare ? () => onToggleCompare(take) : undefined
               }
               compareLimitReached={compareLimitReached}
+              previewVisible={previewVisible}
+              onTogglePreview={onTogglePreview}
             />
           </li>
         ))}
@@ -78,6 +89,8 @@ function TakeCard({
   compareSelected = false,
   onToggleCompare,
   compareLimitReached = false,
+  previewVisible = false,
+  onTogglePreview,
 }: {
   take: H3Result
   focused?: boolean
@@ -85,8 +98,11 @@ function TakeCard({
   compareSelected?: boolean
   onToggleCompare?: () => void
   compareLimitReached?: boolean
+  previewVisible?: boolean
+  onTogglePreview?: () => void
 }) {
-  const src = takeSrc(take.rel_path)
+  // #187: 非表示中は URL も作らない（`convertFileSrc` を呼ばない）。
+  const src = previewVisible ? takeSrc(take.rel_path) : null
   const cardRef = useRef<HTMLElement | null>(null)
   // #179: 生成直後は新しいテイクを画面内へ。再生は自動で始めない。
   useEffect(() => {
@@ -111,7 +127,23 @@ function TakeCard({
       }
     >
       <div className="aspect-video w-full bg-black">
-        {src ? (
+        {!previewVisible ? (
+          <div
+            data-take-preview-hidden
+            className="flex size-full flex-col items-center justify-center gap-1.5 px-3 text-center"
+          >
+            <EyeOff className="size-4 text-[var(--text-tertiary)]" aria-hidden="true" />
+            <p className="m-0 text-[11px] text-[var(--text-secondary)]">
+              プレビューは非表示です
+            </p>
+            {onTogglePreview && (
+              <Button size="xs" variant="outline" onClick={onTogglePreview}>
+                <Eye aria-hidden="true" />
+                プレビューを表示
+              </Button>
+            )}
+          </div>
+        ) : src ? (
           <video
             className="size-full object-contain"
             src={src}

@@ -6,6 +6,8 @@ import {
   Boxes,
   ChevronDown,
   CircleAlert,
+  Eye,
+  EyeOff,
   FlaskConical,
   Inbox,
   LayoutGrid,
@@ -78,6 +80,7 @@ import { resolvePromptBookmarkTarget } from './bookmarks'
 import { normalizePathForCompare } from './outputRoot'
 import { refreshPromptScan } from './promptScan'
 import { describeError } from '../lib/format'
+import { THUMBNAIL_SHORTCUT } from '../lib/viewMode'
 import type { H3HistoryEntry, H3Result, TemplateEntry } from '../api'
 import { api } from '../api'
 import type { PromptLabClip } from './clipModel'
@@ -1093,6 +1096,26 @@ export function PromptLabView({
             >
               履歴
             </button>
+            {/* #187: プレビュー（ClipPreview / 生成結果）の表示切替。 */}
+            <button
+              type="button"
+              data-preview-toggle
+              aria-pressed={thumbnails.allVisible}
+              aria-label={
+                thumbnails.allVisible
+                  ? 'プレビューを非表示にする'
+                  : 'プレビューを表示する'
+              }
+              title={`プレビューの表示 / 非表示（${THUMBNAIL_SHORTCUT}）`}
+              onClick={thumbnails.toggleAll}
+              className="ml-auto flex size-7 flex-none items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+            >
+              {thumbnails.allVisible ? (
+                <Eye className="size-3.5" aria-hidden="true" />
+              ) : (
+                <EyeOff className="size-3.5" aria-hidden="true" />
+              )}
+            </button>
           </div>
           {rightTab === 'results' && (
             <div
@@ -1168,6 +1191,8 @@ export function PromptLabView({
                           handleToggleCompare(compareKeyForResult(take))
                         }
                         compareLimitReached={compareKeys.length >= MAX_COMPARE_TAKES}
+                        previewVisible={thumbnails.allVisible}
+                        onTogglePreview={thumbnails.toggleAll}
                       />
                     )}
                   </div>
@@ -1182,7 +1207,12 @@ export function PromptLabView({
               aria-labelledby="promptlab-tab-preview"
               className="flex min-h-0 flex-1 flex-col"
             >
-              <ClipPreview clip={selectedClip} onStep={handleStepClip} />
+              <ClipPreview
+                clip={selectedClip}
+                onStep={handleStepClip}
+                previewVisible={thumbnails.allVisible}
+                onTogglePreview={thumbnails.toggleAll}
+              />
             </div>
           )}
           {rightTab === 'history' && (
