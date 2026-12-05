@@ -9,6 +9,8 @@ export type PromptMediaItem = {
   /** 変換済みのサムネ URL。非表示中は `<img>` に渡さない。 */
   thumbSrc: string | null
   detail?: string
+  /** 参照元の絶対パス（#147 のブクマ紐づけ）。分かる場合だけ入る。 */
+  path?: string | null
 }
 
 /**

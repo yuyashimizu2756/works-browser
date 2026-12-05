@@ -14,6 +14,7 @@ export function PromptBookmarksPanel({
   open,
   bookmarks,
   activeId,
+  unresolvedIds,
   onRestore,
   onRename,
   onDelete,
@@ -21,6 +22,8 @@ export function PromptBookmarksPanel({
   open: boolean
   bookmarks: readonly PromptBookmark[]
   activeId: string | null
+  /** #147: 参照先が見つからないブクマ。行は消さず、その旨を出す。 */
+  unresolvedIds?: ReadonlySet<string>
   onRestore: (id: string) => void
   onRename: (id: string, name: string) => void
   onDelete: (id: string) => void
@@ -129,9 +132,20 @@ export function PromptBookmarksPanel({
                     </button>
                   </form>
                 ) : (
-                  <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-primary)]">
-                    {bookmark.name}
-                    <span className="ml-2 text-[11px] text-[var(--text-tertiary)]">
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="min-w-0 truncate text-xs text-[var(--text-primary)]">
+                      {bookmark.name}
+                    </span>
+                    {unresolvedIds?.has(bookmark.id) && (
+                      <span
+                        data-prompt-bookmark-missing
+                        title="参照先のファイルが見つかりません。ブクマは消さずに残しています。"
+                        className="flex-none text-[11px] text-[var(--warning)]"
+                      >
+                        参照先が見つかりません
+                      </span>
+                    )}
+                    <span className="flex-none text-[11px] text-[var(--text-tertiary)]">
                       {chipCount} チップ
                       {negativeCount > 0 ? ` / ネガ ${negativeCount}` : ''}
                     </span>

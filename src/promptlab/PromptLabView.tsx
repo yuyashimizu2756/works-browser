@@ -33,6 +33,7 @@ import { useCandidateBoard } from './useCandidateBoard'
 import { TakeList } from './TakeList'
 import { usePromptBookmarks } from './usePromptBookmarks'
 import { usePromptLabThumbnails } from './usePromptLabThumbnails'
+import { resolvePromptBookmarkTarget } from './bookmarks'
 import type { H3Result, TemplateEntry } from '../api'
 import { api } from '../api'
 
@@ -98,6 +99,20 @@ export function PromptLabView({
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
+  // #147: ブクマの参照先はパス優先で探す。移動・再スキャンで ID が変わっても追える。
+  const bookmarkTargets = useMemo(() => [...clips, ...takes], [clips, takes])
+  const unresolvedBookmarkIds = useMemo(() => {
+    const unresolved = new Set<string>()
+    // 一覧が 1 件も無いときは「未読み込み」と区別できないため、欠落表示はしない。
+    if (bookmarkTargets.length === 0) return unresolved
+    for (const bookmark of bookmarks) {
+      if (!bookmark.sourcePath) continue
+      if (!resolvePromptBookmarkTarget(bookmark, bookmarkTargets)) {
+        unresolved.add(bookmark.id)
+      }
+    }
+    return unresolved
+  }, [bookmarkTargets, bookmarks])
   const draftId = selectedClip ? `clip:${selectedClip.id}` : 'composition'
   // 下書きだけが残っている場合も編集画面を出す（再起動後の並び・weight の復元）。
   const showEditor =
@@ -148,17 +163,41 @@ export function PromptLabView({
   }
 
   const handleSave = () => {
-    const saved = save(composition)
+    // #147: 選択中のクリップがあれば、その絶対パスを参照元として必ず保存する。
+    const saved = save(
+      composition,
+      undefined,
+      selectedClip
+        ? {
+            sourceItemId:
+              typeof selectedClip.id === 'number' ? selectedClip.id : null,
+            sourcePath: selectedClip.path ?? null,
+          }
+        : undefined,
+    )
     setBookmarksOpen(true)
     setStatus(`「${saved.name}」をブクマに保存しました`)
   }
 
   const handleRestore = (id: string) => {
-    const restored = restore(id)
-    if (!restored) return
     const bookmark = bookmarks.find((item) => item.id === id)
+    const restored = restore(id)
+    if (!bookmark || !restored) return
+    // パスが一致する項目へ追従する（見つからなければ ID → 何も選ばない）。
+    const target = resolvePromptBookmarkTarget(bookmark, bookmarkTargets)
+    // テイクに一致した場合はクリップ選択を動かさない。
+    const targetClip = target ? clips.find((clip) => clip === target) ?? null : null
+    if (targetClip) setSelectedClipId(String(targetClip.id))
     setComposition(restored)
-    setStatus(`「${bookmark?.name ?? 'ブクマ'}」を復元しました`)
+    const missing =
+      Boolean(bookmark.sourcePath) &&
+      bookmarkTargets.length > 0 &&
+      target === null
+    setStatus(
+      missing
+        ? `「${bookmark.name}」を復元しました（参照先が見つかりません）`
+        : `「${bookmark.name}」を復元しました`,
+    )
   }
 
   const handleRename = (id: string, name: string) => {
@@ -273,6 +312,7 @@ export function PromptLabView({
         open={bookmarksOpen}
         bookmarks={bookmarks}
         activeId={activeId}
+        unresolvedIds={unresolvedBookmarkIds}
         onRestore={handleRestore}
         onRename={handleRename}
         onDelete={handleDelete}
