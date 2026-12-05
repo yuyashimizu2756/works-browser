@@ -178,6 +178,8 @@ function renderPanel(options: {
       takeRefs={options.takeRefs}
     />,
   )
+  // #180: 参照・LoRA は既定で閉じている。テストでは開いてから操作する。
+  fireEvent.click(screen.getByRole('button', { name: /^参照・LoRA/ }))
 }
 
 function slot(number: number): HTMLElement | null {
@@ -185,6 +187,7 @@ function slot(number: number): HTMLElement | null {
 }
 
 beforeEach(() => {
+  window.localStorage.clear()
   vi.clearAllMocks()
   resetRefThumbsForTests()
   mocks.state.config = makeConfig() as unknown as Record<string, unknown>

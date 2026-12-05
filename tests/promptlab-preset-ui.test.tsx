@@ -93,10 +93,13 @@ function renderPanel(onTemplateSelected = vi.fn()) {
       onTemplateSelected={onTemplateSelected}
     />,
   )
+  // #180: プリセットは既定で閉じている。テストでは開いてから操作する。
+  fireEvent.click(screen.getByRole('button', { name: /^プリセット・パラメータ/ }))
   return onTemplateSelected
 }
 
 beforeEach(() => {
+  window.localStorage.clear()
   updateSettings.mockClear()
   state.config = makeConfig() as unknown as Record<string, unknown>
 })
