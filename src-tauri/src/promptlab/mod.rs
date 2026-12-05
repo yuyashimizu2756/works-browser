@@ -5,5 +5,6 @@
 
 pub mod chunk;
 pub mod library;
+pub mod media;
 
 pub use chunk::{chunk_prompt, role_of, Chunk, Role};

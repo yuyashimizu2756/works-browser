@@ -1,7 +1,12 @@
 import { Eye, EyeOff } from 'lucide-react'
 import { cn } from 'cn'
+import { thumbSrc } from '../library/thumbSrc'
+import { useClipThumb } from './clipThumbs'
+import { useRowVisible } from './useRowVisible'
 import { PromptLabThumb } from './PromptLabThumb'
 import type { PromptLabThumbnails } from './usePromptLabThumbnails'
+import type { ClipFact } from './clipFacts'
+import { clipFactLabel, useClipFact } from './clipFacts'
 
 export type PromptMediaItem = {
   id: number | string
@@ -13,51 +18,90 @@ export type PromptMediaItem = {
   path?: string | null
 }
 
+/** 一覧の見た目（#154）。`grid` はサムネイル中心のカード。 */
+export type PromptMediaVariant = 'list' | 'grid'
+
 /**
  * 工房の一覧 1 行（クリップ / 生成結果）。行末の目で 1 件だけ表示できる（#122）。
  * 全体が非表示のときだけ目アイコンを出す（ライブラリの #52 と同じ作法）。
+ *
+ * #154: サムネイルは「画面に入っていて、かつ表示 ON」の行だけ遅延で要求する。
+ * 非表示中は `convertFileSrc` も `thumb_for_path` も呼ばない。
  */
 export function PromptMediaRow({
   item,
   thumbnails,
   kind,
+  variant = 'list',
+  fact,
   selected = false,
   onSelect,
 }: {
   item: PromptMediaItem
   thumbnails: PromptLabThumbnails
   kind: 'クリップ' | 'テイク'
+  variant?: PromptMediaVariant
+  /** #154: 尺・解像度（取れたときだけ出す）。 */
+  fact?: ClipFact | null
   selected?: boolean
   onSelect?: (item: PromptMediaItem) => void
 }) {
   const revealed = thumbnails.isRevealed(item.id)
   const label = `「${item.name}」のサムネイルを${revealed ? '隠す' : '表示'}`
+  const visible = thumbnails.visibleFor(item.id)
+  const [rowRef, inView] = useRowVisible<HTMLLIElement>()
+  // 表示 ON の行だけサムネイルを要求する（非表示中はリクエストを出さない）。
+  const fetched = useClipThumb(item.path, visible && inView)
+  // 尺・解像度は画像の表示状態と無関係に、見えている行だけ遅延で取る。
+  const requestedFact = useClipFact(item.path, inView && Boolean(item.path))
+  // `thumbSrc` は変換済みかパスのどちらか。渡された値はそのまま使う（既存の作法）。
+  const src = visible ? (item.thumbSrc ?? thumbSrc(fetched)) : null
+  const factLabel = clipFactLabel(fact ?? requestedFact)
+  const grid = variant === 'grid'
+
   return (
     <li
+      ref={rowRef}
       data-prompt-media={kind === 'クリップ' ? 'clip' : 'take'}
       data-prompt-media-id={String(item.id)}
+      data-prompt-media-variant={variant}
       data-selected={selected ? 'true' : undefined}
       className={cn(
-        'group flex items-center gap-2 rounded-md px-1.5 py-1.5',
+        'group',
+        grid
+          ? 'flex min-w-0 flex-col gap-1 rounded-md border border-[var(--line)] p-1.5'
+          : 'flex items-center gap-2 rounded-md px-1.5 py-1.5',
         selected ? 'bg-[var(--surface)]' : 'hover:bg-[var(--surface)]',
       )}
     >
       <button
         type="button"
-        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        className={cn(
+          'flex min-w-0 flex-1 gap-2 text-left',
+          grid ? 'flex-col' : 'items-center',
+        )}
         onClick={() => onSelect?.(item)}
         title={item.name}
       >
         <PromptLabThumb
-          src={item.thumbSrc}
+          src={src}
           alt={`${item.name} のサムネイル`}
-          visible={thumbnails.visibleFor(item.id)}
+          visible={visible}
+          className={grid ? 'aspect-video h-auto w-full' : undefined}
         />
-        <span className="flex min-w-0 flex-col">
+        <span className={cn('flex min-w-0 flex-col', grid && 'w-full')}>
           <span className="truncate text-xs text-[var(--text-primary)]">{item.name}</span>
           {item.detail && (
             <span className="truncate text-[11px] text-[var(--text-tertiary)]">
               {item.detail}
+            </span>
+          )}
+          {factLabel && (
+            <span
+              data-clip-fact
+              className="truncate text-[11px] tabular-nums text-[var(--text-tertiary)]"
+            >
+              {factLabel}
             </span>
           )}
         </span>
@@ -73,6 +117,7 @@ export function PromptMediaRow({
           onClick={() => thumbnails.toggleReveal(item.id)}
           className={cn(
             'flex size-6 flex-none items-center justify-center rounded-md border border-[var(--line)] transition-colors',
+            grid && 'self-end',
             revealed
               ? 'bg-[var(--surface)] text-[var(--text-primary)]'
               : 'text-[var(--text-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',

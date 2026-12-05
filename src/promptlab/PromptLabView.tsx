@@ -8,7 +8,9 @@ import {
   CircleAlert,
   FlaskConical,
   Inbox,
+  LayoutGrid,
   LayoutTemplate,
+  List,
   Loader2,
   PlaySquare,
   RotateCw,
@@ -24,13 +26,15 @@ import {
   isEmptyPromptComposition,
   normalizePromptComposition,
   promptCompositionFromText,
+  type PromptChip,
   type PromptComposition,
 } from './composition'
+import { ClipPreview } from './ClipPreview'
 import { H3GenerationPanel } from './H3GenerationPanel'
 import { PromptBookmarksPanel } from './PromptBookmarksPanel'
 import { PromptEditor } from './PromptEditor'
 import { hasPromptDraft } from './editing'
-import { PromptMediaRow, type PromptMediaItem } from './PromptMediaRow'
+import { PromptMediaRow, type PromptMediaItem, type PromptMediaVariant } from './PromptMediaRow'
 import { TemplatePickerDialog } from './TemplatePickerDialog'
 import { templateLabelForPath } from './templates'
 import { useCandidateBoard } from './useCandidateBoard'
@@ -67,6 +71,26 @@ export type PromptLabViewProps = {
 }
 
 const CANDIDATE_DRAG_TYPE = 'application/x-promptlab-candidate'
+
+/** #154: 一覧の見た目（リスト / グリッド）の保存キー。 */
+const LIST_VIEW_STORAGE_KEY = 'works-browser.promptlab-list-view'
+
+function readListViewMode(): PromptMediaVariant {
+  if (typeof window === 'undefined') return 'list'
+  try {
+    return window.localStorage.getItem(LIST_VIEW_STORAGE_KEY) === 'grid' ? 'grid' : 'list'
+  } catch {
+    return 'list'
+  }
+}
+
+function saveListViewMode(mode: PromptMediaVariant) {
+  try {
+    window.localStorage.setItem(LIST_VIEW_STORAGE_KEY, mode)
+  } catch {
+    // 保存できなくても表示は切り替わる。
+  }
+}
 
 function hasDragType(event: DragEvent<HTMLElement>, type: string): boolean {
   const types = event.dataTransfer.types
@@ -112,6 +136,11 @@ export function PromptLabView({
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [status, setStatus] = useState('')
   const [adoptDropActive, setAdoptDropActive] = useState(false)
+  // #154: 一覧の見た目（リスト / グリッド）と、右ペインのタブ。
+  const [listView, setListView] = useState<PromptMediaVariant>(readListViewMode)
+  const [rightTab, setRightTab] = useState<'results' | 'preview'>('results')
+  // #154: 選んだクリップの元プロンプト（「元に戻す」の戻り先）。
+  const [clipOrigin, setClipOrigin] = useState<PromptChip[] | null>(null)
 
   const emptyComposition = isEmptyPromptComposition(composition)
   const selectedClip = clips.find((clip) => String(clip.id) === selectedClipId) ?? null
@@ -176,6 +205,41 @@ export function PromptLabView({
     setTemplateEntries((current) =>
       current.some((item) => item.path === entry.path) ? current : [...current, entry],
     )
+  }
+
+  /**
+   * #154: 行を選ぶ＝プロンプトの読み込みと再生をまとめて行う。
+   *
+   * 画像（サムネイル）の表示 ON/OFF とは別扱いで、明示的に選んだクリップは
+   * そのまま再生する。右ペインはプレビューへ切り替える。
+   */
+  const handleSelectClip = (item: PromptMediaItem) => {
+    const clip = clips.find((entry) => String(entry.id) === String(item.id)) ?? null
+    setSelectedClipId(String(item.id))
+    setRightTab('preview')
+    if (!clip) return
+    const loaded = promptCompositionFromText(clip.prompt ?? '')
+    if (loaded.adopted.length === 0) {
+      setStatus(`「${clip.name}」にはプロンプトがありません`)
+      return
+    }
+    setClipOrigin(loaded.adopted)
+    setComposition(loaded)
+    setStatus(`「${clip.name}」のプロンプトを読み込みました`)
+  }
+
+  /** #154: `J` / `K`。一覧の順で次の / 前のクリップへ移る（端は循環）。 */
+  const handleStepClip = (delta: number) => {
+    if (clips.length === 0) return
+    const index = clips.findIndex((clip) => String(clip.id) === selectedClipId)
+    const from = index < 0 ? (delta > 0 ? -1 : 0) : index
+    const next = clips[(from + delta + clips.length) % clips.length]
+    if (next) handleSelectClip(next)
+  }
+
+  const handleListViewChange = (mode: PromptMediaVariant) => {
+    setListView(mode)
+    saveListViewMode(mode)
   }
 
   const handleSave = () => {
@@ -381,22 +445,46 @@ export function PromptLabView({
             title="クリップ"
             count={clips.length}
             action={
-              onRescan ? (
+              <div className="flex items-center gap-0.5">
                 <Button
                   size="xs"
                   variant="ghost"
-                  aria-label="プロンプトを再走査"
-                  title="プロンプトのフォルダを走査し直す"
-                  disabled={scanLoading}
-                  onClick={onRescan}
+                  aria-label="リスト表示"
+                  title="リスト表示"
+                  aria-pressed={listView === 'list'}
+                  onClick={() => handleListViewChange('list')}
+                  className={listView === 'list' ? 'bg-[var(--surface)]' : undefined}
                 >
-                  <RotateCw
-                    className={scanStatus === 'loading' ? 'animate-spin' : undefined}
-                    aria-hidden="true"
-                  />
-                  再走査
+                  <List aria-hidden="true" />
                 </Button>
-              ) : undefined
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label="グリッド表示"
+                  title="グリッド表示（サムネイル中心）"
+                  aria-pressed={listView === 'grid'}
+                  onClick={() => handleListViewChange('grid')}
+                  className={listView === 'grid' ? 'bg-[var(--surface)]' : undefined}
+                >
+                  <LayoutGrid aria-hidden="true" />
+                </Button>
+                {onRescan && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label="プロンプトを再走査"
+                    title="プロンプトのフォルダを走査し直す"
+                    disabled={scanLoading}
+                    onClick={onRescan}
+                  >
+                    <RotateCw
+                      className={scanStatus === 'loading' ? 'animate-spin' : undefined}
+                      aria-hidden="true"
+                    />
+                    再走査
+                  </Button>
+                )}
+              </div>
             }
           />
           {scanStatus === 'error' && clips.length === 0 ? (
@@ -414,15 +502,22 @@ export function PromptLabView({
               detail="プロンプトのフォルダを追加すると、ここに一覧が出ます。"
             />
           ) : (
-            <ul className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto p-1.5">
+            <ul
+              className={cn(
+                'm-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto p-1.5',
+                listView === 'grid' &&
+                  'grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] items-start gap-1.5',
+              )}
+            >
               {clips.map((clip) => (
                 <PromptMediaRow
                   key={clip.id}
                   item={clip}
                   kind="クリップ"
+                  variant={listView}
                   thumbnails={thumbnails}
                   selected={selectedClipId === String(clip.id)}
-                  onSelect={(item) => setSelectedClipId(String(item.id))}
+                  onSelect={handleSelectClip}
                 />
               ))}
             </ul>
@@ -449,7 +544,7 @@ export function PromptLabView({
                   key={draftId}
                   adopted={composition.adopted}
                   negative={composition.negative}
-                  original={initial.adopted}
+                  original={clipOrigin ?? initial.adopted}
                   draftId={draftId}
                   onAdoptedChange={(adopted) =>
                     setComposition((current) => ({ ...current, adopted }))
@@ -511,34 +606,93 @@ export function PromptLabView({
           />
         </section>
 
-        <section className="flex min-h-0 flex-col" aria-label="生成結果">
-          <PaneHeader title="生成結果" count={resultCount} />
-          {resultCount === 0 ? (
-            <PaneEmpty
-              icon={<PlaySquare className="size-6" aria-hidden="true" />}
-              title="まだ生成していません"
-              detail="生成したテイクがここに積まれます。"
-            />
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
-              {takes.length > 0 && (
-                <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-                  {takes.map((take) => (
-                    <PromptMediaRow
-                      key={take.id}
-                      item={take}
-                      kind="テイク"
-                      thumbnails={thumbnails}
-                    />
-                  ))}
-                </ul>
+        <section className="flex min-h-0 flex-col" aria-label="プレビューと生成結果">
+          {/* #154: 生成結果とプレビューをタブで切り替える。クリップを選ぶとプレビューへ。 */}
+          <div
+            role="tablist"
+            aria-label="右ペイン"
+            className="flex h-9 flex-none items-center gap-1 border-b border-[var(--line)] px-2"
+          >
+            <button
+              type="button"
+              role="tab"
+              id="promptlab-tab-results"
+              aria-selected={rightTab === 'results'}
+              aria-controls="promptlab-panel-results"
+              onClick={() => setRightTab('results')}
+              className={cn(
+                'flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
+                rightTab === 'results'
+                  ? 'bg-[var(--surface)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
               )}
-              {jobResults.length > 0 && (
-                <TakeList
-                  results={jobResults}
-                  onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
+            >
+              生成結果
+              <span className="text-[11px] font-normal tabular-nums text-[var(--text-tertiary)]">
+                {resultCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="promptlab-tab-preview"
+              aria-selected={rightTab === 'preview'}
+              aria-controls="promptlab-panel-preview"
+              onClick={() => setRightTab('preview')}
+              className={cn(
+                'flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold',
+                rightTab === 'preview'
+                  ? 'bg-[var(--surface)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              プレビュー
+            </button>
+          </div>
+          {rightTab === 'results' ? (
+            <div
+              role="tabpanel"
+              id="promptlab-panel-results"
+              aria-labelledby="promptlab-tab-results"
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              {resultCount === 0 ? (
+                <PaneEmpty
+                  icon={<PlaySquare className="size-6" aria-hidden="true" />}
+                  title="まだ生成していません"
+                  detail="生成したテイクがここに積まれます。"
                 />
+              ) : (
+                <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
+                  {takes.length > 0 && (
+                    <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                      {takes.map((take) => (
+                        <PromptMediaRow
+                          key={take.id}
+                          item={take}
+                          kind="テイク"
+                          thumbnails={thumbnails}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                  {jobResults.length > 0 && (
+                    <TakeList
+                      results={jobResults}
+                      onOpenPrompt={(take) => void handleOpenTakePrompt(take)}
+                    />
+                  )}
+                </div>
               )}
+            </div>
+          ) : (
+            <div
+              role="tabpanel"
+              id="promptlab-panel-preview"
+              aria-labelledby="promptlab-tab-preview"
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <ClipPreview clip={selectedClip} onStep={handleStepClip} />
             </div>
           )}
         </section>

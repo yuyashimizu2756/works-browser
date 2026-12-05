@@ -729,6 +729,13 @@ export type PromptScanSummary = {
   entries: PromptItem[]
 }
 
+/** #154: `probe_clip` の戻り値（一覧の行に出す尺・解像度）。 */
+export type ClipProbe = {
+  duration_ms: number | null
+  width: number | null
+  height: number | null
+}
+
 /** サムネイルキャッシュの使用量（#8）。 */
 export type CacheUsage = {
   path: string
@@ -1025,6 +1032,14 @@ export const api = {
   updateSettings: (patch: SettingsPatch) => invoke<AppSettings>('update_settings', { patch }),
   /** #116: プロンプト工房のライブラリ（`prompt_roots`）を走査して件数を返す。 */
   scanPromptRoots: () => invoke<PromptScanSummary>('scan_prompt_roots'),
+  /**
+   * #154: クリップ 1 件のサムネイル（キャッシュのフルパス）。
+   * 索引外のクリップはパス基準で 1 枚だけ作る。失敗は `null`。
+   * 画像非表示中は呼ばないこと（呼ぶのは表示 ON になった行だけ）。
+   */
+  thumbForPath: (path: string) => invoke<string | null>('thumb_for_path', { path }),
+  /** #154: クリップの尺・解像度。読めなければ `null`。 */
+  probeClip: (path: string) => invoke<ClipProbe | null>('probe_clip', { path }),
   /** #8: サムネイルキャッシュを削除する（DB の参照も外す）。 */
   clearThumbCache: () => invoke<ClearThumbCacheResult>('clear_thumb_cache'),
   /** #8: ffmpeg を確認する。`path` 省略で自動検出。 */

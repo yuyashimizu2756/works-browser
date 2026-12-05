@@ -314,6 +314,30 @@ pub fn cache_path(cache_dir: &Path, root_real_path: &str, rel_path: &str) -> Pat
     cache_dir.join(format!("{}.webp", cache_key(root_real_path, rel_path)))
 }
 
+/// #154: 索引に無いファイル（プロンプト工房のクリップなど）用のキャッシュキー。
+///
+/// 索引済みのファイルは `files.thumb_mtime` / `thumb_bytes` で鮮度を見られるが、
+/// 索引外のパスにはその行が無い。パスに加えて mtime とサイズも混ぜ、
+/// 元ファイルが書き換わったら別のキー（＝作り直し）になるようにする。
+pub fn path_cache_key(abs_path: &Path, mtime: i64, bytes: u64) -> String {
+    let normalized = db::normalize_path_key(&db::normalize_path(abs_path));
+    let mut hasher = Sha1::new();
+    hasher.update(b"promptlab\0");
+    hasher.update(normalized.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(mtime.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(bytes.to_string().as_bytes());
+    let digest = hasher.finalize();
+
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(40);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 /// 一時ファイルに書いてから rename する（生成中に落ちても壊れた WebP を残さない）。
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), ThumbError> {
     if let Some(parent) = target.parent() {
@@ -683,6 +707,47 @@ enum Outcome {
     Failed,
 }
 
+/// 種別に応じてサムネイルを作る（`process_job` と [`thumb_for_path`] の共通処理）。
+///
+/// `clip_frame` が true のとき、動画は 10% 地点ではなく固定 1.2 秒を使う（#154）。
+/// 返り値の 2 つ目は ffmpeg から読めた尺（画像では常に `None`）。
+fn render(
+    config: &ThumbConfig,
+    kind: &str,
+    path: &Path,
+    duration_ms: Option<i64>,
+    clip_frame: bool,
+) -> (Result<Vec<u8>, ThumbError>, Option<i64>) {
+    match kind {
+        "image" => (
+            photo::thumbnail(path, config.max_edge, config.quality),
+            None,
+        ),
+        "video" => match config.ffmpeg.as_deref() {
+            Some(ffmpeg) if clip_frame => video::thumbnail_clip(
+                ffmpeg,
+                path,
+                config.max_edge,
+                config.quality,
+                &config.cache_dir,
+            ),
+            Some(ffmpeg) => video::thumbnail(
+                ffmpeg,
+                path,
+                duration_ms,
+                config.max_edge,
+                config.quality,
+                &config.cache_dir,
+            ),
+            None => (Err(ThumbError::FfmpegNotFound), duration_ms),
+        },
+        other => (
+            Err(ThumbError::VideoFrame(format!("未対応の種別です: {other}"))),
+            duration_ms,
+        ),
+    }
+}
+
 fn process_job(job: &PendingThumb, config: &ThumbConfig, placeholder: &[u8]) -> Processed {
     let target = cache_path(&config.cache_dir, &job.root_real_path, &job.rel_path);
 
@@ -696,26 +761,7 @@ fn process_job(job: &PendingThumb, config: &ThumbConfig, placeholder: &[u8]) -> 
         };
     }
 
-    let mut duration_ms = None;
-    let rendered = match job.kind.as_str() {
-        "image" => photo::thumbnail(&job.abs_path, config.max_edge, config.quality),
-        "video" => match config.ffmpeg.as_deref() {
-            Some(ffmpeg) => {
-                let (result, probed) = video::thumbnail(
-                    ffmpeg,
-                    &job.abs_path,
-                    job.duration_ms,
-                    config.max_edge,
-                    config.quality,
-                    &config.cache_dir,
-                );
-                duration_ms = probed;
-                result
-            }
-            None => Err(ThumbError::FfmpegNotFound),
-        },
-        other => Err(ThumbError::VideoFrame(format!("未対応の種別です: {other}"))),
-    };
+    let (rendered, duration_ms) = render(config, &job.kind, &job.abs_path, job.duration_ms, false);
 
     let (bytes, outcome, error) = match rendered {
         Ok(bytes) => (bytes, Outcome::Generated, None),
@@ -778,6 +824,126 @@ fn record(
         ],
     )?;
     Ok(())
+}
+
+/// 索引済みファイルのサムネイル情報（`files` + `roots`）。
+struct IndexedFile {
+    file_id: i64,
+    kind: String,
+    rel_path: String,
+    root_real_path: String,
+    bytes: i64,
+    mtime: i64,
+    duration_ms: Option<i64>,
+    thumb_mtime: Option<i64>,
+    thumb_bytes: Option<i64>,
+}
+
+/// 絶対パスに一致する `files` の行を 1 件探す。
+///
+/// 索引は `root.real_path` + `files.rel_path` でパスを持つため、まず同名の
+/// ファイル行（`idx_files_name`）に絞り、組み立てたパスで照合する。
+fn indexed_file(
+    conn: &Connection,
+    path: &Path,
+    path_key: &str,
+) -> Result<Option<IndexedFile>, ThumbError> {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return Ok(None);
+    };
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.kind, f.rel_path, r.real_path, f.bytes, f.mtime, f.duration_ms,
+                f.thumb_mtime, f.thumb_bytes
+           FROM files f
+           JOIN works w ON w.id = f.work_id
+           JOIN roots r ON r.id = w.root_id
+          WHERE f.name = ?1 COLLATE NOCASE",
+    )?;
+    let rows = stmt.query_map([name], |row| {
+        Ok(IndexedFile {
+            file_id: row.get(0)?,
+            kind: row.get(1)?,
+            rel_path: row.get(2)?,
+            root_real_path: row.get(3)?,
+            bytes: row.get(4)?,
+            mtime: row.get(5)?,
+            duration_ms: row.get(6)?,
+            thumb_mtime: row.get(7)?,
+            thumb_bytes: row.get(8)?,
+        })
+    })?;
+
+    for row in rows {
+        let row = row?;
+        let candidate = db::joined_path(Path::new(&row.root_real_path), &row.rel_path);
+        if db::normalize_path_key(&candidate) == path_key {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
+}
+
+/// #154: 任意のパス（索引外を含む）のサムネイルを作り、キャッシュのフルパスを返す。
+///
+/// - `files` に行があれば、その行の `root + rel_path`（＝ライブラリと同じ絵）を使い、
+///   生成結果を `thumb_path` に書き戻す（バックグラウンドのキューとも共有できる）。
+/// - 索引に無ければパス基準のキーでキャッシュする（mtime / サイズ込み）。
+/// - 動画は 10% 地点ではなく固定 1.2 秒のフレームを使う（#154。短いクリップでも顔が入る）。
+/// - 生成できない（元ファイルが無い・ffmpeg が無い・壊れている）ときは `None`。
+///   一覧を壊さないよう、呼び出し側は `None` をプレースホルダとして扱う。
+pub fn thumb_for_path(conn: &Connection, config: &ThumbConfig, path: &Path) -> Option<PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    // ルートの `real_path` は走査時に canonicalize 済み。8.3 の短い名前
+    // （`RUNNER~1` など）やシンボリックリンク経由でも同じ行に当たるよう、
+    // こちらも実体パスへそろえてから照合する。
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let meta = fs::metadata(&canonical).ok()?;
+    let bytes = meta.len();
+    let mtime = db::modified_ms(&meta);
+    let path_key = db::normalize_path_key(&db::normalize_path(&canonical));
+
+    if let Ok(Some(row)) = indexed_file(conn, &canonical, &path_key) {
+        let target = cache_path(&config.cache_dir, &row.root_real_path, &row.rel_path);
+        // 元ファイルが変わっていなければ、そのままライブラリのサムネイルを返す。
+        if target.is_file()
+            && row.thumb_mtime == Some(row.mtime)
+            && row.thumb_bytes == Some(row.bytes)
+        {
+            return Some(target);
+        }
+        let (rendered, probed) = render(config, &row.kind, &canonical, row.duration_ms, true);
+        let rendered = rendered.ok()?;
+        write_atomic(&target, &rendered).ok()?;
+        let job = PendingThumb {
+            file_id: row.file_id,
+            kind: row.kind,
+            rel_path: row.rel_path,
+            abs_path: canonical.clone(),
+            bytes: row.bytes,
+            mtime: row.mtime,
+            duration_ms: row.duration_ms,
+            root_real_path: row.root_real_path,
+        };
+        if let Err(error) = record(conn, &job, &target, probed, None) {
+            eprintln!("サムネイルの状態を保存できませんでした: {error}");
+        }
+        return Some(target);
+    }
+
+    // 索引外: パス基準のキャッシュ。プロンプトのクリップは索引に載らない。
+    let kind = crate::index::file_kind(&canonical, false)?;
+    let target = config
+        .cache_dir
+        .join(format!("{}.webp", path_cache_key(&canonical, mtime, bytes)));
+    if target.is_file() {
+        return Some(target);
+    }
+    let (rendered, _) = render(config, kind, &canonical, None, true);
+    let rendered = rendered.ok()?;
+    write_atomic(&target, &rendered).ok()?;
+    Some(target)
 }
 
 /// サムネイルのキャッシュ状態を捨てる（`delete_files` ならディスク上のファイルも消す）。

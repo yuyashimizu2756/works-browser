@@ -35,6 +35,10 @@ pub struct MediaProbe {
     pub audio_codec: Option<String>,
     /// 尺（ミリ秒）。読めなければ `None`。
     pub duration_ms: Option<i64>,
+    /// 映像の幅（px）。読めなければ `None`。
+    pub width: Option<u32>,
+    /// 映像の高さ（px）。読めなければ `None`。
+    pub height: Option<u32>,
 }
 
 /// `convert://progress` のペイロード。
@@ -73,6 +77,10 @@ pub fn parse_input(stderr: &str) -> MediaProbe {
         if !video_seen && line.contains("Video:") && !line.contains("attached pic") {
             if let Some(codec) = parse_codec(line, "Video:") {
                 probe.video_codec = Some(codec);
+                if let Some((width, height)) = parse_dimensions(line) {
+                    probe.width = Some(width);
+                    probe.height = Some(height);
+                }
                 video_seen = true;
             }
         }
@@ -108,6 +116,32 @@ fn parse_codec(line: &str, label: &str) -> Option<String> {
     } else {
         Some(token.to_ascii_lowercase())
     }
+}
+
+/// `Stream ... Video: hevc ..., yuv420p, 1080x1920, 30 fps` から解像度を読む。
+///
+/// ffmpeg は `1080x1920` の形で出す。`0x10` のような16進や `1:1` は拾わない。
+fn parse_dimensions(line: &str) -> Option<(u32, u32)> {
+    for token in line.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == '[' || ch == ']') {
+        let Some((width, height)) = token.split_once('x') else {
+            continue;
+        };
+        if width.is_empty()
+            || height.is_empty()
+            || !width.chars().all(|ch| ch.is_ascii_digit())
+            || !height.chars().all(|ch| ch.is_ascii_digit())
+        {
+            continue;
+        }
+        let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>()) else {
+            continue;
+        };
+        // 8K より大きい値は解像度として扱わない（誤検出よけ）。
+        if width > 0 && height > 0 && width <= 8192 && height <= 8192 {
+            return Some((width, height));
+        }
+    }
+    None
 }
 
 fn ffmpeg_command(ffmpeg: &Path) -> Command {
@@ -447,6 +481,21 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
         assert_eq!(probe.video_codec.as_deref(), Some("hevc"));
         assert_eq!(probe.audio_codec.as_deref(), Some("aac"));
         assert_eq!(probe.duration_ms, Some(88_860));
+    }
+
+    #[test]
+    fn parses_video_dimensions() {
+        let probe = parse_input(HEVC_OUTPUT);
+        assert_eq!((probe.width, probe.height), (Some(480), Some(540)));
+
+        let probe = parse_input(H264_OUTPUT);
+        assert_eq!((probe.width, probe.height), (Some(1920), Some(1080)));
+
+        // `0x31637668` のような16進は解像度として拾わない
+        let probe = parse_input(
+            "  Stream #0:0(und): Video: h264 (avc1 / 0x31637661), yuv420p, 1080x1920, 30 fps\n",
+        );
+        assert_eq!((probe.width, probe.height), (Some(1080), Some(1920)));
     }
 
     #[test]
